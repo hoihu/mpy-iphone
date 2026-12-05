@@ -1,15 +1,31 @@
 #!/bin/sh
-# Boot the modem (MDM9625M) when its ticket is present, then keep the GPS
-# daemon running. The ticket comes from /run/bbticket.der (pushed at runtime)
-# or the image (secrets/bbticket.der, baked in by tools/stage.sh).
-#   modem-up          boot + GPS daemon loop (init starts it)
-#   modem-up boot     only boot the modem
+# Bring the modem (MDM9625M) up and keep the GPS daemon running:
+#   1. firmware: fetched from Apple's CDN over Wi-Fi into $fw (fetch_fw.py)
+#   2. ticket: /run/bbticket.der (pushed at runtime) or the image's copy
+#   3. power, Sahara upload, QMI (n61-baseband-boot)
+#   4. gpsd.py, restarted when it exits
+#   modem-up          all of it (init starts it)
+#   modem-up boot     steps 1-3 only
 set -u
 fw=/lib/firmware/apple/mav10
+share=/usr/share/mpy-modem
 gps() { echo "{\"state\": \"$1\", \"fix\": false}" > /run/gps.json; }
-[ ! -f /run/bbticket.der ] || cp /run/bbticket.der "$fw/bbticket.der"
-if [ ! -f "$fw/sbl1.mbn" ]; then echo "modem-up: no modem firmware in $fw"; gps "no firmware"; exit 0; fi
-if [ ! -f "$fw/bbticket.der" ]; then echo "modem-up: no bbticket.der"; gps "no ticket"; exit 0; fi
+
+ticket=
+for t in /run/bbticket.der "$share/bbticket.der"; do [ -f "$t" ] && { ticket=$t; break; }; done
+if [ -z "$ticket" ]; then echo "modem-up: no bbticket.der"; gps "no ticket"; exit 0; fi
+
+while [ ! -f "$fw/sbl1.mbn" ]; do
+    if [ "$(cat /run/net/wifi-state 2>/dev/null)" != connected ]; then
+        gps "waiting for Wi-Fi"
+        sleep 5
+        continue
+    fi
+    gps "fetching firmware"
+    micropython -X heapsize=8M "$share/fetch_fw.py" "$share/firmware.json" "$fw" || { gps "firmware fetch failed"; sleep 30; }
+done
+cp "$ticket" "$fw/bbticket.der"
+
 gps "modem booting"
 if ! N61_BB_FW_DIR=$fw N61_SAHARA_BIN=/usr/libexec/n61-sahara /usr/libexec/n61-baseband-boot start; then
     echo "modem-up: modem boot failed"
@@ -18,6 +34,6 @@ if ! N61_BB_FW_DIR=$fw N61_SAHARA_BIN=/usr/libexec/n61-sahara /usr/libexec/n61-b
 fi
 [ "${1:-}" = boot ] && exit 0
 while :; do
-    micropython /usr/share/mpy-modem/gpsd.py /dev/cdc-wdm0 >> /run/gpsd.log 2>&1
+    micropython "$share/gpsd.py" /dev/cdc-wdm0 >> /run/gpsd.log 2>&1
     sleep 5
 done

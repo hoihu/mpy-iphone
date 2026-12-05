@@ -1,0 +1,9 @@
+{
+ "url": "https://updates.cdn-apple.com/2026WinterFCS/fullrestores/047-28352/B80B4A86-C206-4C4F-8D35-65579694AEE9/iPhone_4.7_12.5.8_16H88_Restore.ipsw",
+ "member": "Firmware/Mav10-13.00.00.Release.bbfw",
+ "data_offset": 74663595,
+ "csize": 26319099,
+ "usize": 26380490,
+ "method": 8,
+ "sha256": "d5cbd4538fdf06e9174e3deba629c9861302c4650c307007f10715dbe753d2c3"
+}

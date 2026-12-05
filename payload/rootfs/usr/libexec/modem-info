@@ -1,0 +1,25 @@
+#!/bin/sh
+# Power the modem into its Sahara boot ROM and ask it who it is (no firmware
+# sent), then power it off: modem-info [command|apple]
+set -u
+BB=/sys/bus/platform/devices/baseband
+EHCI_DRV=/sys/bus/platform/drivers/ehci-platform
+EHCI_DEV=20c500000.usb-ehci
+for m in apple-baseband qcserial qmi_wwan; do modprobe "$m" 2>/dev/null; done
+[ -w "$BB/control" ] || { echo "modem-info: no $BB/control (apple-baseband not bound?)"; ls /sys/bus/platform/devices | grep -i -E "base|ehci"; exit 1; }
+cat "$BB/status" 2>/dev/null
+echo off > "$BB/control"; sleep 1
+[ -e "$EHCI_DRV/$EHCI_DEV" ] && echo "$EHCI_DEV" > "$EHCI_DRV/unbind"
+sleep 1
+echo "$EHCI_DEV" > "$EHCI_DRV/bind"
+sleep 1
+echo on > "$BB/control"
+i=0; while [ ! -e /dev/ttyUSB0 ] && [ "$i" -lt 50 ]; do sleep 1; i=$((i + 1)); done
+if [ ! -e /dev/ttyUSB0 ]; then
+    echo "modem-info: no /dev/ttyUSB0 after ${i}s"; cat "$BB/status"; dmesg | tail -20
+else
+    for d in /sys/bus/usb/devices/*/idVendor; do echo "usb $(cat $d):$(cat ${d%/*}/idProduct)"; done
+    micropython /usr/share/mpy-modem/sahara_info.py "${1:-command}" /dev/ttyUSB0
+fi
+echo off > "$BB/control"
+cat "$BB/status"

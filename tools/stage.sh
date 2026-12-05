@@ -10,21 +10,22 @@ rm -rf "$root/usr/share/mpy-app"
 mkdir -p "$root/usr/share/mpy-app"
 cp "$repo"/app/*.py "$root/usr/share/mpy-app/"
 # Modem: tcballard's Sahara loader and QMI probe (static builds), the boot
-# script, our probes, and the Mav10 firmware from the iOS 12.5.8 restore image
-# (tools/modem/fetch-firmware.sh). The per-device bbticket.der is not baked in.
+# script and our MicroPython tools. The firmware is NOT baked in: it would push
+# the image past the size m1n1 takes in one upload (the proxy upload hangs on
+# the A8); modem-up fetches it from Apple's CDN over Wi-Fi (modem/fetch_fw.py).
+# The per-device ticket from Apple (tools/modem/bbticket.py) is small: baked in
+# when we have it.
+rm -rf "$root/lib/firmware/apple/mav10"
 if [ -x "$repo/build/n61-sahara" ]; then
     install -m 755 "$repo/build/n61-sahara" "$repo/build/n61-qmi-probe" "$root/usr/libexec/"
     install -m 755 "$repo/modem/n61-baseband-boot" "$root/usr/libexec/"
     mkdir -p "$root/usr/share/mpy-modem"
-    cp "$repo"/modem/*.py "$root/usr/share/mpy-modem/"
-fi
-bbfw=$(ls "$repo"/build/ipsw-*/Mav10-*.bbfw 2>/dev/null | tail -1)
-if [ -n "$bbfw" ]; then
-    rm -rf "$root/lib/firmware/apple/mav10"
-    mkdir -p "$root/lib/firmware/apple/mav10"
-    unzip -q -o "$bbfw" '*.mbn' -d "$root/lib/firmware/apple/mav10"
-    # the per-device ticket from Apple (tools/modem/bbticket.py), if we have one
-    [ ! -f "$repo/secrets/bbticket.der" ] || install -m 600 "$repo/secrets/bbticket.der" "$root/lib/firmware/apple/mav10/"
+    cp "$repo"/modem/*.py "$repo"/modem/*.json "$root/usr/share/mpy-modem/"
+    if [ -f "$repo/secrets/bbticket.der" ]; then
+        install -m 600 "$repo/secrets/bbticket.der" "$root/usr/share/mpy-modem/bbticket.der"
+    else
+        rm -f "$root/usr/share/mpy-modem/bbticket.der"
+    fi
 fi
 if [ -f "$repo/secrets/wpa_supplicant.conf" ]; then
     install -m 600 "$repo/secrets/wpa_supplicant.conf" "$root/etc/wpa_supplicant.conf"
