@@ -165,17 +165,22 @@ def main():
     fb = hw.open_screen(sim=bool(sim_out))
     screen = Screen(fb)
     light = hw.Backlight(level=0.4) if not sim_out else None
-    touch = None if sim_out else hw.Touch.find()
+    touch = None
     poller = select.poll()
-    if touch:
-        poller.register(touch.f, select.POLLIN)
-    print("screen %dx%d %dbpp, touch %s" % (fb.width, fb.height, fb.bpp, touch.path if touch else "none"))
+    print("screen %dx%d %dbpp" % (fb.width, fb.height, fb.bpp))
 
     last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9}
     frame_ms = 0
     frames = 0
     while True:
         now = time.time()
+        if touch is None and not sim_out and now - last.get("touch", -1e9) >= 2:
+            # the touchscreen's driver loads after its firmware: look again until it is there
+            last["touch"] = now
+            touch = hw.Touch.find()
+            if touch:
+                poller.register(touch.f, select.POLLIN)
+                print("touch", touch.path)
         if light is None or light.is_on:
             t0 = time.ticks_ms()
             screen.clock_tick()
@@ -209,7 +214,7 @@ def main():
                     light.toggle()
                     if light.is_on:
                         # force a full refresh of the data on wake
-                        last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9}
+                        last.update(bat=-1e9, wifi=-1e9, sys=-1e9)
         else:
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
 

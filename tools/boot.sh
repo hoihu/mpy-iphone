@@ -6,4 +6,4 @@ set -eu
 . "$(dirname "$0")/env.sh"
 "$repo/tools/stage.sh"
 exec "$ORCHARD" run "$repo/payload" --device n61 --ibss \
-    --m1n1 "$M1N1_MACHO" --loader "$M1N1_BIN" --wait "${DFU_WAIT:-900}" --yes "$@"
+    --m1n1 "$M1N1_MACHO" --loader "$M1N1_BIN" --wait "${DFU_WAIT:-900}" "$@"

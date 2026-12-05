@@ -25,15 +25,32 @@ the phone has been off. Everything else happens on the running system, so the
 development loop never needs DFU:
 
 ```sh
-tools/sim.sh          # preview the app without the phone: build/screen.png
-tools/deploy.sh       # push app/ to the running phone, restart the app (~3 s)
-tools/deploy.sh --rootfs   # also push MicroPython and the system scripts
-tools/shell.sh        # root shell on the phone (USB SSH); tools/shell.sh CMD runs one command
+tools/sim.sh               # preview the app without the phone: build/screen.png
+tools/deploy.sh            # push app/ to the running phone, restart the app (~4 s)
+tools/deploy.sh --rootfs   # also push MicroPython and the system scripts (~25 s over serial)
+tools/screenshot.sh        # what the phone shows now: build/phone-screen.png
+tools/shell.sh 'mpy-app log 20'   # run commands on the phone; no argument: interactive SSH shell
 tools/wifi.sh SSID_FILE PASSWORD_FILE   # set Wi-Fi (applied live when the phone runs)
 ```
 
 On the phone, `mpy-app restart|stop|start|reset|log [N]` controls the app.
 Its output goes to `/run/app.log`. A crashing app is restarted after 1 s.
+
+### Reaching the phone
+
+The tools pick the first route that works (`MPY_TRANSPORT=auto`, see
+`tools/env.sh`):
+
+| Route | How | Notes |
+|---|---|---|
+| Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | Works with the cable unplugged. `wifi-up` starts SSH on the Wi-Fi address once there is a lease. |
+| USB SSH | default when 172.16.42.1:22 answers | Orchard's USB session (NCM network + Dropbear). |
+| USB serial | fallback, `tools/serial.py 'CMD'` | Root shell on the phone's `/dev/ttyGS0`; needs no network. Files go with `orchard push/pull --serial`. |
+
+**macOS Local Network permission:** an app without it gets "No route to
+host" for every address on the LAN and on the phone's USB network, even
+though Terminal reaches them. Turn the app on under System Settings → Privacy &
+Security → Local Network (and restart it); until then the tools use serial.
 
 Only a new kernel or new kernel modules need a cold boot:
 
@@ -43,11 +60,13 @@ tools/boot.sh         # build, then wait up to 15 min for DFU mode and boot
 ```
 
 `boot.sh` uses Orchard's `ibss` route (the Pongo routes fail for this
-phone on this Mac) and a patched m1n1.
+phone on this Mac) and a patched m1n1. A boot takes about a minute, 21 s of
+it on the device.
 
 ## The app
 
-`app/main.py` is a status screen: clock (set over NTP once Wi-Fi is up),
+`app/main.py` is a status screen: clock (from the boot chain's RTC; set
+`TZ` in `/etc/mpy-iphone.env`, default Central European time),
 battery (level, status, voltage, current, temperature), Wi-Fi (state, SSID,
 signal, address) and system (uptime, load, free memory, draw time). It redraws
 only what changed and wakes once a second; a tap switches the backlight off,

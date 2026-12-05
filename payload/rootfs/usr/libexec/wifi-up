@@ -31,7 +31,18 @@ echo joining > /run/net/wifi-state
 wpa_supplicant -B -i "$ifc" -c "$conf" -P /run/wpa_supplicant.pid
 # -b: keep retrying in the background; the script records the address.
 udhcpc -i "$ifc" -b -S -p /run/udhcpc.pid -s /usr/share/udhcpc/default.script
-# Set the clock once there is a route; BusyBox ntpd keeps it in step.
 i=0
 while [ ! -s "/run/net/$ifc" ] && [ "$i" -lt 120 ]; do sleep 1; i=$((i + 1)); done
-pidof ntpd >/dev/null || ntpd -p pool.ntp.org
+[ -s "/run/net/$ifc" ] || { echo "wifi-up: no address yet; udhcpc keeps trying"; exit 0; }
+echo connected > /run/net/wifi-state
+ip=$(cat "/run/net/$ifc")
+echo "wifi-up: $ip"
+# SSH on the Wi-Fi address too (same key-only root login and host key as the
+# USB session), so `MPY_HOST=$ip tools/deploy.sh` works without the cable.
+key=/run/orchard/ssh_host_ed25519_key
+if [ -s "$key" ] && [ -s /root/.ssh/authorized_keys ]; then
+    [ ! -f /run/orchard/dropbear-wifi.pid ] || kill "$(cat /run/orchard/dropbear-wifi.pid)" 2>/dev/null || true
+    dropbear -E -s -g -j -k -W 4194304 -P /run/orchard/dropbear-wifi.pid -r "$key" -p "$ip:22" \
+        2>>/run/orchard/ssh-wifi.log && echo "wifi-up: SSH on $ip"
+fi
+# The clock comes from the boot chain (iBoot's RTC); BusyBox here has no ntpd.

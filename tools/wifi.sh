@@ -17,13 +17,12 @@ psk = hashlib.pbkdf2_hmac("sha1", pw.encode(), ssid.encode(), 4096, 32).hex()
 esc = ssid.replace("\\", "\\\\").replace('"', '\\"')
 fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
-    f.write('ctrl_interface=/run/wpa_supplicant\nupdate_config=0\n\n')
+    f.write('ctrl_interface=/run/wpa_supplicant\n\n')
     f.write('network={\n\tssid="%s"\n\tpsk=%s\n\tscan_ssid=1\n}\n' % (esc, psk))
 print("wrote", sys.argv[3])
 PY
 fi
-if "$ORCHARD" exec -- true >/dev/null 2>&1; then
-    "$ORCHARD" push "$conf" /run/wpa_supplicant.conf >/dev/null
-    "$ORCHARD" exec -- sh -c 'chmod 600 /run/wpa_supplicant.conf; /usr/libexec/wifi-up >/run/wifi.log 2>&1 &'
-    echo "applied on the phone"
+if "$ORCHARD" devices 2>/dev/null | grep -q '^│ linux'; then
+    phone_push "$conf" /run/wpa_supplicant.conf
+    phone_run 'chmod 600 /run/wpa_supplicant.conf; (/usr/libexec/wifi-up >/run/wifi.log 2>&1 &); echo "applied on the phone"'
 fi
