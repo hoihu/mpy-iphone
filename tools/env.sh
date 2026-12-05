@@ -5,6 +5,13 @@ ORCHARD=${ORCHARD:-$(command -v orchard || echo "$HOME/.local/bin/orchard")}
 # USB on the A8). Mach-O for the ibss route, plain build as the payload loader.
 M1N1_MACHO=${M1N1_MACHO:-$repo/vendor/m1n1/m1n1-idevice.macho}
 M1N1_BIN=${M1N1_BIN:-$repo/vendor/m1n1/m1n1.bin}
+# Our kernel: Orchard's published kernel source plus kernel/patches (the iPhone
+# 6 modem). tools/kernel.sh prepares it in build/linux; without it the build
+# uses Orchard's published kernel.
+KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
+kernel_args() {
+    if [ -d "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
+}
 
 # How to reach the running phone:
 #   MPY_TRANSPORT=usb     SSH over the USB network (orchard's default)

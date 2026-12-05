@@ -1,0 +1,23 @@
+#!/bin/sh
+# Boot the modem (MDM9625M) when its ticket is present, then keep the GPS
+# daemon running. The ticket comes from /run/bbticket.der (pushed at runtime)
+# or the image (secrets/bbticket.der, baked in by tools/stage.sh).
+#   modem-up          boot + GPS daemon loop (init starts it)
+#   modem-up boot     only boot the modem
+set -u
+fw=/lib/firmware/apple/mav10
+gps() { echo "{\"state\": \"$1\", \"fix\": false}" > /run/gps.json; }
+[ ! -f /run/bbticket.der ] || cp /run/bbticket.der "$fw/bbticket.der"
+if [ ! -f "$fw/sbl1.mbn" ]; then echo "modem-up: no modem firmware in $fw"; gps "no firmware"; exit 0; fi
+if [ ! -f "$fw/bbticket.der" ]; then echo "modem-up: no bbticket.der"; gps "no ticket"; exit 0; fi
+gps "modem booting"
+if ! N61_BB_FW_DIR=$fw N61_SAHARA_BIN=/usr/libexec/n61-sahara /usr/libexec/n61-baseband-boot start; then
+    echo "modem-up: modem boot failed"
+    gps "modem boot failed"
+    exit 1
+fi
+[ "${1:-}" = boot ] && exit 0
+while :; do
+    micropython /usr/share/mpy-modem/gpsd.py /dev/cdc-wdm0 >> /run/gpsd.log 2>&1
+    sleep 5
+done

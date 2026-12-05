@@ -84,22 +84,28 @@ class Screen:
         self.clock = Field(fb, (W - 8 * 8 * 11) // 2, 120, 8, 11, BG)
         self.date = Field(fb, MARGIN, 240, 20, 4, BG)
 
-        y = card(fb, 310, 250, "BATTERY")
+        y = card(fb, 296, 196, "BATTERY")
         self.bat_main = Field(fb, MARGIN, y, 16, 5, CARD)
-        self.bat_bar = Bar(fb, MARGIN, y + 60, W - 2 * MARGIN, 28)
-        self.bat_detail = Field(fb, MARGIN, y + 110, 26, 3, CARD)
+        self.bat_bar = Bar(fb, MARGIN, y + 52, W - 2 * MARGIN, 24)
+        self.bat_detail = Field(fb, MARGIN, y + 90, 26, 3, CARD)
 
-        y = card(fb, 590, 290, "WI-FI")
+        y = card(fb, 508, 222, "WI-FI")
         self.wifi_state = Field(fb, MARGIN, y, 20, 4, CARD)
-        self.wifi_ssid = Field(fb, MARGIN, y + 52, 20, 4, CARD)
-        self.wifi_bar = Bar(fb, MARGIN, y + 104, W - 2 * MARGIN, 20)
-        self.wifi_detail = Field(fb, MARGIN, y + 144, 26, 3, CARD)
+        self.wifi_ssid = Field(fb, MARGIN, y + 44, 20, 4, CARD)
+        self.wifi_bar = Bar(fb, MARGIN, y + 88, W - 2 * MARGIN, 16)
+        self.wifi_detail = Field(fb, MARGIN, y + 116, 26, 3, CARD)
 
-        y = card(fb, 910, 250, "SYSTEM")
+        y = card(fb, 746, 222, "GPS")
+        self.gps_state = Field(fb, MARGIN, y, 20, 4, CARD)
+        self.gps_pos = Field(fb, MARGIN, y + 44, 26, 3, CARD)
+        self.gps_detail = Field(fb, MARGIN, y + 80, 26, 3, CARD)
+        self.gps_age = Field(fb, MARGIN, y + 116, 26, 3, CARD)
+
+        y = card(fb, 984, 180, "SYSTEM")
         self.sys_up = Field(fb, MARGIN, y, 26, 3, CARD)
-        self.sys_load = Field(fb, MARGIN, y + 40, 26, 3, CARD)
-        self.sys_mem = Field(fb, MARGIN, y + 80, 26, 3, CARD)
-        self.sys_app = Field(fb, MARGIN, y + 120, 26, 3, CARD)
+        self.sys_load = Field(fb, MARGIN, y + 36, 26, 3, CARD)
+        self.sys_mem = Field(fb, MARGIN, y + 72, 26, 3, CARD)
+        self.sys_app = Field(fb, W - MARGIN - 9 * 8 * 3, H - 70, 9, 3, BG)
 
         fb.text("tap: display on/off", MARGIN, H - 70, DIM, 3, BG)
         fb.show(True)
@@ -157,7 +163,32 @@ class Screen:
         self.sys_load.set("load  " + (s["load"] or "n/a"), FG)
         if s["mem_free_mb"] is not None:
             self.sys_mem.set("mem   %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
-        self.sys_app.set("draw  %d ms" % frame_ms, DIM)
+        self.sys_app.set("%3d ms" % frame_ms, DIM)
+
+    def gps(self, g, now):
+        if g is None:
+            self.gps_state.set("no GPS daemon", DIM)
+            return
+        state = g.get("state") or "?"
+        if g.get("fix") and g.get("lat") is not None:
+            self.gps_state.set("fix (%s sats)" % (g.get("sats_used") or "?"), GOOD)
+            lat, lon = g["lat"], g["lon"]
+            self.gps_pos.set("%.5f %s  %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
+                                                   abs(lon), "E" if lon >= 0 else "W"), FG)
+        else:
+            color = WARN if state in ("searching", "starting") else (DIM if state in ("no ticket", "no modem") else BAD)
+            self.gps_state.set(state, color)
+            self.gps_pos.set("", FG)
+        parts = []
+        if g.get("sats_seen") is not None:
+            parts.append("%d in view" % g["sats_seen"])
+        if g.get("acc") is not None:
+            parts.append("+-%dm" % g["acc"])
+        if g.get("alt") is not None:
+            parts.append("%dm alt" % g["alt"])
+        self.gps_detail.set("  ".join(parts), DIM)
+        upd = g.get("updated")
+        self.gps_age.set(("updated %ds ago" % (now - upd)) if upd else "", DIM)
 
 
 def main():
@@ -169,7 +200,7 @@ def main():
     poller = select.poll()
     print("screen %dx%d %dbpp" % (fb.width, fb.height, fb.bpp))
 
-    last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9}
+    last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9, "gps": -1e9}
     frame_ms = 0
     frames = 0
     while True:
@@ -190,6 +221,9 @@ def main():
             if now - last["wifi"] >= 3:
                 last["wifi"] = now
                 screen.wifi(sysinfo.wifi(now))
+            if now - last["gps"] >= 2:
+                last["gps"] = now
+                screen.gps(sysinfo.gps(), now)
             if now - last["sys"] >= 5:
                 last["sys"] = now
                 screen.system(sysinfo.system(), frame_ms)
@@ -214,7 +248,7 @@ def main():
                     light.toggle()
                     if light.is_on:
                         # force a full refresh of the data on wake
-                        last.update(bat=-1e9, wifi=-1e9, sys=-1e9)
+                        last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
         else:
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
 

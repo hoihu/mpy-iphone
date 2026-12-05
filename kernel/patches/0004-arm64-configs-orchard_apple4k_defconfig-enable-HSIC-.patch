@@ -1,0 +1,57 @@
+From 96be5206f93a0837ffcc43ae61a5273b379fcebd Mon Sep 17 00:00:00 2001
+From: Tom Ballard <tom.ballard08@googlemail.com>
+Date: Wed, 2 Dec 2026 07:14:49 +0000
+Subject: [PATCH 4/5] arm64: configs: orchard_apple4k_defconfig: enable HSIC
+ PHY, baseband, and QMI WWAN
+
+Enable PHY_APPLE_HSIC, APPLE_BASEBAND, USB_NET_QMI_WWAN, RMNET, USB_WDM,
+and USB serial Qualcomm/option drivers for cellular baseband bring-up.
+
+Assisted-by: LLM
+---
+ arch/arm64/configs/orchard_apple4k_defconfig | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
+index 9e3e07598..27df404bd 100644
+--- a/arch/arm64/configs/orchard_apple4k_defconfig
++++ b/arch/arm64/configs/orchard_apple4k_defconfig
+@@ -237,6 +237,8 @@ CONFIG_USB_NET_CDC_EEM=m
+ CONFIG_USB_NET_RNDIS_HOST=m
+ # CONFIG_USB_NET_CDC_SUBSET is not set
+ # CONFIG_USB_NET_ZAURUS is not set
++CONFIG_USB_NET_QMI_WWAN=m
++CONFIG_RMNET=m
+ CONFIG_BRCMFMAC=m
+ CONFIG_BRCMFMAC_USB=y
+ CONFIG_BRCMFMAC_PCIE=y
+@@ -347,6 +349,10 @@ CONFIG_USB_OHCI_HCD_PLATFORM=y
+ CONFIG_APPLE_A7_WLAN=m
+ CONFIG_USB_STORAGE=m
+ CONFIG_USB_UAS=m
++CONFIG_USB_WDM=m
++CONFIG_USB_SERIAL=m
++CONFIG_USB_SERIAL_OPTION=m
++CONFIG_USB_SERIAL_QUALCOMM=m
+ CONFIG_USB_DWC2=y
+ CONFIG_USB_ULPI=y
+ CONFIG_USB_GADGET=y
+@@ -379,6 +385,7 @@ CONFIG_APPLE_PMP_T8015_V1=y
+ CONFIG_APPLE_SIO=m
+ CONFIG_APPLE_T8010_WLAN=y
+ CONFIG_APPLE_SART=y
++CONFIG_APPLE_BASEBAND=m
+ CONFIG_PM_DEVFREQ=y
+ CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
+ CONFIG_IIO=m
+@@ -388,6 +395,7 @@ CONFIG_APPLE_D2186_ADC=m
+ CONFIG_APPLE_OSCAR=m
+ CONFIG_TSL2583=m
+ CONFIG_PHY_APPLE_AUSB=y
++CONFIG_PHY_APPLE_HSIC=y
+ # CONFIG_ARM64_BRBE is not set
+ CONFIG_APPLE_M1_CPU_PMU=y
+ CONFIG_ANDROID_BINDER_IPC=y
+-- 
+2.50.1 (Apple Git-155)
+

@@ -4,4 +4,4 @@
 set -eu
 . "$(dirname "$0")/env.sh"
 "$repo/tools/stage.sh"
-"$ORCHARD" build "$repo/payload" --device n61 --loader "$M1N1_BIN" "$@"
+"$ORCHARD" build "$repo/payload" --device n61 --loader "$M1N1_BIN" $(kernel_args) "$@"

@@ -55,6 +55,7 @@ echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
 
 /usr/libexec/wifi-up >/run/wifi.log 2>&1 &
 /usr/libexec/mpy-app run </dev/null >/dev/null 2>&1 &
+/usr/libexec/modem-up </dev/null >/run/modem.log 2>&1 &
 
 echo "$name: RAM-only. USB root shell is unauthenticated; trusted host only."
 [ ! -f /etc/motd ] || cat /etc/motd

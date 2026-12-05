@@ -1,6 +1,7 @@
 # Readers for what the status screen shows. Everything comes from sysfs,
 # procfs and the small files the system scripts keep in /run/net; a missing
 # file means "not available", never an exception.
+import json
 import os
 
 POWER = "/sys/class/power_supply"
@@ -114,3 +115,12 @@ def system():
             elif len(parts) >= 2 and parts[0] == "MemTotal:":
                 out["mem_total_mb"] = int(parts[1]) // 1024
     return out
+
+
+def gps():
+    """The GPS daemon's last state (/run/gps.json), or None when it isn't running."""
+    try:
+        with open("/run/gps.json") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None

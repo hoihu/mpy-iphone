@@ -10,3 +10,8 @@
 *.ppm
 .DS_Store
 *.log
+/payload/rootfs/lib/firmware/apple/mav10/
+/payload/rootfs/usr/libexec/n61-sahara
+/payload/rootfs/usr/libexec/n61-qmi-probe
+/payload/rootfs/usr/libexec/n61-baseband-boot
+/payload/rootfs/usr/share/mpy-modem/
