@@ -1,0 +1,15 @@
+# How `orchard build`/`orchard run` turn this directory into a RAM payload:
+# `init` becomes /init, `rootfs/` is copied over the RAM root. Nothing here
+# names a board; the attached iPhone 6 (n61) picks the apple-4k platform.
+name = "mpy-iphone"
+
+[payload]
+# Stage the kernel's modules; init loads what the hardware asks for
+# (Wi-Fi, touch, battery, backlight).
+modules = true
+# The board's peripheral firmware (Wi-Fi, touch), read once from Apple's
+# restore image into Orchard's private cache; never lands in out/.
+firmware = true
+# Static tools besides BusyBox. Dropbear serves `orchard shell/exec/push/pull`
+# over USB; iw and wpa_supplicant run Wi-Fi.
+tools = ["dropbear", "dropbearkey", "iw", "wpa_supplicant", "wpa_cli"]

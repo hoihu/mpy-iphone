@@ -1,0 +1,64 @@
+#!/bin/busybox sh
+# PID 1 of the mpy-iphone RAM system. Loads drivers, starts the USB session
+# (serial shell, USB network, SSH for `orchard exec/push`), Wi-Fi, and the
+# MicroPython app under its supervisor. Runs entirely from RAM: the phone's
+# internal storage is never mounted and is set read-only when it appears.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+/bin/busybox --install -s /bin
+mount -t proc -o nosuid,nodev,noexec proc /proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+mount -t devtmpfs -o nosuid devtmpfs /dev
+mount -t tmpfs -o nosuid,nodev tmpfs /run
+mkdir -p /dev/pts /var/run /tmp /root /run/net
+mount -t devpts devpts /dev/pts
+exec </dev/console >/dev/console 2>&1
+
+# Settings shared by everything started below (the app reads TZ for its clock).
+[ ! -f /etc/mpy-iphone.env ] || . /etc/mpy-iphone.env
+export TZ="${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}"
+
+# Drivers ask for helper modules (brcmfmac its vendor module) through the
+# kernel's module loader; devices that appear later (touch behind SmartIO)
+# get theirs from the uevent helper. Then load drivers for what is present.
+echo /bin/modprobe > /proc/sys/kernel/modprobe
+[ ! -e /proc/sys/kernel/hotplug ] || echo /usr/libexec/module-hotplug > /proc/sys/kernel/hotplug
+coldplug() {
+    for alias in /sys/bus/*/devices/*/modalias; do
+        [ -r "$alias" ] && modprobe -qb "$(cat "$alias")" 2>/dev/null || true
+    done
+}
+
+# Storage fence: this system never needs the internal disk (Omarchy lives
+# there). Mark it read-only as soon as the driver shows it.
+(
+    i=0
+    while [ "$i" -lt 90 ]; do
+        for d in /sys/class/block/asp* /sys/class/block/nvme*; do
+            [ -e "$d" ] && blockdev --setro "/dev/${d##*/}" 2>/dev/null || true
+        done
+        sleep 2
+        i=$((i + 1))
+    done
+) &
+# A second pass picks up devices whose parents needed a module first.
+( coldplug; sleep 3; coldplug ) &
+
+sh /usr/libexec/orchard/usb-session || echo 'USB session failed; see above'
+name=$(cat /etc/hostname)
+
+# The app owns the screen: stop the kernel's text console drawing over it.
+for v in /sys/class/vtconsole/vtcon*; do
+    grep -qi 'frame buffer' "$v/name" 2>/dev/null && echo 0 > "$v/bind" 2>/dev/null || true
+done
+echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
+
+/usr/libexec/wifi-up >/run/wifi.log 2>&1 &
+/usr/libexec/mpy-app run </dev/null >/dev/null 2>&1 &
+
+echo "$name: RAM-only. USB root shell is unauthenticated; trusted host only."
+[ ! -f /etc/motd ] || cat /etc/motd
+while :; do
+    setsid -c sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1 || true
+    sleep 1
+done

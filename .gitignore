@@ -1,0 +1,12 @@
+/build/
+/payload/out/
+/payload/rootfs/usr/bin/micropython
+/payload/rootfs/usr/share/mpy-app/
+/payload/rootfs/etc/wpa_supplicant.conf
+/secrets/*
+!/secrets/README.md
+/vendor/m1n1/*.macho
+/vendor/m1n1/*.bin
+*.ppm
+.DS_Store
+*.log

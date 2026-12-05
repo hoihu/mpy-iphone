@@ -1,0 +1,47 @@
+#!/bin/sh
+# Supervisor for the MicroPython app: runs /run/app/main.py and restarts it
+# whenever it exits, so a crash or a deploy never needs a reboot.
+#   mpy-app run        (init) loop forever
+#   mpy-app restart    restart the app (after a deploy)
+#   mpy-app stop|start pause/resume the app (the screen keeps its last frame)
+#   mpy-app reset      go back to the app built into the image
+#   mpy-app log [N]    last N lines of the app's output
+APP=/run/app
+BUILTIN=/usr/share/mpy-app
+LOG=/run/app.log
+PID=/run/app.pid
+STOP=/run/app.stopped
+HEAP=${MPY_HEAP:-16M}
+
+kill_app() {
+    [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null
+    return 0
+}
+
+case "${1:-run}" in
+run)
+    mkdir -p "$APP"
+    [ -f "$APP/main.py" ] || cp -a "$BUILTIN/." "$APP/"
+    while :; do
+        if [ -e "$STOP" ]; then
+            sleep 1
+            continue
+        fi
+        if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+            mv "$LOG" "$LOG.1"
+        fi
+        echo "--- start $(date '+%F %T')" >> "$LOG"
+        ( cd "$APP" && exec micropython -X heapsize="$HEAP" main.py ) >> "$LOG" 2>&1 &
+        echo $! > "$PID"
+        wait $!
+        echo "--- exit $? $(date '+%F %T')" >> "$LOG"
+        sleep 1
+    done
+    ;;
+restart) rm -f "$STOP"; kill_app ;;
+stop) touch "$STOP"; kill_app ;;
+start) rm -f "$STOP" ;;
+reset) rm -rf "$APP"; mkdir -p "$APP"; cp -a "$BUILTIN/." "$APP/"; rm -f "$STOP"; kill_app ;;
+log) tail -n "${2:-50}" "$LOG" ;;
+*) echo "usage: mpy-app run|restart|stop|start|reset|log [N]" >&2; exit 2 ;;
+esac

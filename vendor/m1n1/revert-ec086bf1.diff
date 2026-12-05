@@ -1,0 +1,36 @@
+diff --git a/src/usb_dwc2.c b/src/usb_dwc2.c
+--- a/src/usb_dwc2.c
++++ b/src/usb_dwc2.c
+@@ -696,22 +696,7 @@ static void usb_build_serial(void)
+         return;
+     }
+ 
+-    /*
+-     * The serial number, then the ECID as iBoot writes it ("ECID:" and
+-     * upper-case hex), so a host can tell which device this is by the same
+-     * id it saw in DFU and recovery mode.
+-     */
+-    char text[64];
+-    u64 ecid = 0;
+-    int chosen = adt_path_offset(adt, "/chosen");
+-    if (chosen < 0 || ADT_GETPROP(adt, chosen, "unique-chip-id", &ecid) < 0)
+-        ecid = 0;
+-    if (ecid)
+-        snprintf(text, sizeof(text), "%s ECID:%llX", serial, (unsigned long long)ecid);
+-    else
+-        snprintf(text, sizeof(text), "%s", serial);
+-
+-    size_t len = strlen(text);
++    size_t len = strlen(serial);
+     size_t size = sizeof(struct usb_string_descriptor) + 2 * len;
+ 
+     struct usb_string_descriptor *desc = calloc(1, size);
+@@ -719,7 +704,7 @@ static void usb_build_serial(void)
+     desc->bLength = size;
+     desc->bDescriptorType = USB_STRING_DESCRIPTOR;
+     for (size_t i = 0; i < len; i++)
+-        desc->bString[i] = text[i];
++        desc->bString[i] = serial[i];
+ 
+     str_serial = desc;
+ }

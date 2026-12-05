@@ -1,0 +1,37 @@
+#!/bin/sh
+# Join Wi-Fi when a network is configured, and keep the lease. The network
+# comes from /run/wpa_supplicant.conf (pushed at runtime) or, failing that,
+# /etc/wpa_supplicant.conf (baked into the image from secrets/). Re-run it
+# after pushing a new config: it stops the old supplicant first.
+set -u
+conf=/run/wpa_supplicant.conf
+[ -f "$conf" ] || conf=/etc/wpa_supplicant.conf
+
+i=0
+while ! ls /sys/class/net | grep -q '^wlan' && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+ifc=$(ls /sys/class/net | grep -m1 '^wlan' || true)
+if [ -z "$ifc" ]; then
+    echo "wifi-up: no Wi-Fi interface after ${i}s"
+    echo nodev > /run/net/wifi-state
+    exit 1
+fi
+echo "$ifc" > /run/net/wifi-ifc
+ip link set "$ifc" up
+
+if [ ! -f "$conf" ]; then
+    echo "wifi-up: no network configured"
+    echo noconfig > /run/net/wifi-state
+    exit 0
+fi
+
+[ ! -f /run/wpa_supplicant.pid ] || kill "$(cat /run/wpa_supplicant.pid)" 2>/dev/null || true
+[ ! -f /run/udhcpc.pid ] || kill "$(cat /run/udhcpc.pid)" 2>/dev/null || true
+sleep 1
+echo joining > /run/net/wifi-state
+wpa_supplicant -B -i "$ifc" -c "$conf" -P /run/wpa_supplicant.pid
+# -b: keep retrying in the background; the script records the address.
+udhcpc -i "$ifc" -b -S -p /run/udhcpc.pid -s /usr/share/udhcpc/default.script
+# Set the clock once there is a route; BusyBox ntpd keeps it in step.
+i=0
+while [ ! -s "/run/net/$ifc" ] && [ "$i" -lt 120 ]; do sleep 1; i=$((i + 1)); done
+pidof ntpd >/dev/null || ntpd -p pool.ntp.org

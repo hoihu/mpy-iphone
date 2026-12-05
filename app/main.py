@@ -1,0 +1,217 @@
+# mpy-iphone status screen: clock, battery, Wi-Fi and system, redrawn only
+# where something changed. A tap switches the display off and on; while it is
+# off the app only waits for the next tap.
+#
+# Runs under /usr/libexec/mpy-app, which restarts it whenever it exits.
+# MPY_SIM=path.ppm renders a few frames off-screen, saves them and exits.
+import os
+import select
+import time
+
+import hw
+import sysinfo
+
+W, H = 750, 1334
+MARGIN = 40
+BG = 0x0B0E14
+CARD = 0x151A24
+LINE = 0x2A3242
+FG = 0xE8ECF2
+DIM = 0x8A94A6
+ACCENT = 0x4FB3FF
+GOOD = 0x3DDC84
+WARN = 0xFFB020
+BAD = 0xFF5A5F
+
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+class Field:
+    """A fixed-width text cell: draws only when its text or colour changes."""
+
+    def __init__(self, fb, x, y, chars, scale, bg):
+        self.fb, self.x, self.y, self.chars, self.scale, self.bg = fb, x, y, chars, scale, bg
+        self.shown = None
+
+    def set(self, text, color=FG):
+        text = str(text)[: self.chars]
+        if (text, color) == self.shown:
+            return
+        self.shown = (text, color)
+        self.fb.text(text + " " * (self.chars - len(text)), self.x, self.y, color, self.scale, self.bg)
+
+
+class Bar:
+    """A horizontal level bar, 0..1."""
+
+    def __init__(self, fb, x, y, w, h):
+        self.fb, self.x, self.y, self.w, self.h = fb, x, y, w, h
+        self.shown = None
+
+    def set(self, frac, color):
+        filled = 0 if frac is None else int(self.w * min(1.0, max(0.0, frac)))
+        if (filled, color) == self.shown:
+            return
+        self.shown = (filled, color)
+        self.fb.rect(self.x, self.y, filled, self.h, color)
+        self.fb.rect(self.x + filled, self.y, self.w - filled, self.h, LINE)
+
+
+def card(fb, y, h, title):
+    fb.rect(MARGIN - 16, y, W - 2 * (MARGIN - 16), h, CARD)
+    fb.text(title, MARGIN, y + 20, DIM, 3, CARD)
+    return y + 64
+
+
+def fmt_uptime(s):
+    if s is None:
+        return "n/a"
+    s = int(s)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return ("%dd %02d:%02d" % (d, h, m)) if d else ("%02d:%02d:%02d" % (h, m, s))
+
+
+class Screen:
+    def __init__(self, fb):
+        self.fb = fb
+        fb.fill(BG)
+        fb.text("mpy-iphone", MARGIN, 40, ACCENT, 4, BG)
+        self.top_right = Field(fb, W - MARGIN - 6 * 8 * 3, 46, 6, 3, BG)
+        # 8 chars at scale 11 = 704 px: the widest that fits 750 px.
+        self.clock = Field(fb, (W - 8 * 8 * 11) // 2, 120, 8, 11, BG)
+        self.date = Field(fb, MARGIN, 240, 20, 4, BG)
+
+        y = card(fb, 310, 250, "BATTERY")
+        self.bat_main = Field(fb, MARGIN, y, 16, 5, CARD)
+        self.bat_bar = Bar(fb, MARGIN, y + 60, W - 2 * MARGIN, 28)
+        self.bat_detail = Field(fb, MARGIN, y + 110, 26, 3, CARD)
+
+        y = card(fb, 590, 290, "WI-FI")
+        self.wifi_state = Field(fb, MARGIN, y, 20, 4, CARD)
+        self.wifi_ssid = Field(fb, MARGIN, y + 52, 20, 4, CARD)
+        self.wifi_bar = Bar(fb, MARGIN, y + 104, W - 2 * MARGIN, 20)
+        self.wifi_detail = Field(fb, MARGIN, y + 144, 26, 3, CARD)
+
+        y = card(fb, 910, 250, "SYSTEM")
+        self.sys_up = Field(fb, MARGIN, y, 26, 3, CARD)
+        self.sys_load = Field(fb, MARGIN, y + 40, 26, 3, CARD)
+        self.sys_mem = Field(fb, MARGIN, y + 80, 26, 3, CARD)
+        self.sys_app = Field(fb, MARGIN, y + 120, 26, 3, CARD)
+
+        fb.text("tap: display on/off", MARGIN, H - 70, DIM, 3, BG)
+        fb.show(True)
+
+    def clock_tick(self):
+        t = time.localtime()
+        if t[0] < 2025:
+            self.clock.set("%02d:%02d:%02d" % t[3:6], DIM)
+            self.date.set("clock not set yet", DIM)
+        else:
+            self.clock.set("%02d:%02d:%02d" % t[3:6], FG)
+            self.date.set("%s %02d %s %d" % (DAYS[t[6]], t[2], MONTHS[t[1] - 1], t[0]), DIM)
+
+    def battery(self, b):
+        cap = b["capacity"]
+        if cap is None:
+            self.bat_main.set("no battery data", DIM)
+            self.bat_bar.set(None, LINE)
+            self.top_right.set("", DIM)
+        else:
+            color = GOOD if cap > 40 else (WARN if cap > 15 else BAD)
+            status = (b["status"] or "").lower()
+            self.bat_main.set("%d%% %s" % (cap, status), color)
+            self.bat_bar.set(cap / 100, color)
+            self.top_right.set("%3d%%" % cap, color)
+        parts = []
+        if b["volts"] is not None:
+            parts.append("%.2f V" % b["volts"])
+        if b["milliamps"] is not None:
+            parts.append("%d mA" % b["milliamps"])
+        if b["celsius"] is not None:
+            parts.append("%.1f C" % b["celsius"])
+        self.bat_detail.set("  ".join(parts) or "", DIM)
+
+    def wifi(self, w):
+        state = w["state"]
+        labels = {"nodev": ("no Wi-Fi hardware", BAD), "noconfig": ("no network set", WARN),
+                  "joining": ("joining...", WARN), "starting": ("starting...", DIM),
+                  "connected": ("connected", GOOD), "no address": ("waiting for DHCP", WARN)}
+        text, color = labels.get(state, (state, WARN))
+        self.wifi_state.set(text, color)
+        self.wifi_ssid.set(w["ssid"] or "", FG)
+        dbm = w["dbm"]
+        if dbm is None:
+            self.wifi_bar.set(None, LINE)
+        else:
+            # -90 dBm (unusable) .. -40 dBm (excellent)
+            q = (dbm + 90) / 50
+            self.wifi_bar.set(q, GOOD if q > 0.5 else (WARN if q > 0.2 else BAD))
+        parts = [p for p in (w["ip"], ("%d dBm" % dbm) if dbm is not None else None, w["bitrate"]) if p]
+        self.wifi_detail.set("  ".join(parts), DIM)
+
+    def system(self, s, frame_ms):
+        self.sys_up.set("up    " + fmt_uptime(s["uptime"]), FG)
+        self.sys_load.set("load  " + (s["load"] or "n/a"), FG)
+        if s["mem_free_mb"] is not None:
+            self.sys_mem.set("mem   %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
+        self.sys_app.set("draw  %d ms" % frame_ms, DIM)
+
+
+def main():
+    sim_out = os.getenv("MPY_SIM")
+    fb = hw.open_screen(sim=bool(sim_out))
+    screen = Screen(fb)
+    light = hw.Backlight(level=0.4) if not sim_out else None
+    touch = None if sim_out else hw.Touch.find()
+    poller = select.poll()
+    if touch:
+        poller.register(touch.f, select.POLLIN)
+    print("screen %dx%d %dbpp, touch %s" % (fb.width, fb.height, fb.bpp, touch.path if touch else "none"))
+
+    last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9}
+    frame_ms = 0
+    frames = 0
+    while True:
+        now = time.time()
+        if light is None or light.is_on:
+            t0 = time.ticks_ms()
+            screen.clock_tick()
+            if now - last["bat"] >= 10:
+                last["bat"] = now
+                screen.battery(sysinfo.battery())
+            if now - last["wifi"] >= 3:
+                last["wifi"] = now
+                screen.wifi(sysinfo.wifi(now))
+            if now - last["sys"] >= 5:
+                last["sys"] = now
+                screen.system(sysinfo.system(), frame_ms)
+            fb.show()
+            frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+            # wake at the next full second, for the clock
+            timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
+        else:
+            timeout = -1  # display off: sleep until a tap
+
+        frames += 1
+        if sim_out:
+            if frames >= 3:
+                fb.save_ppm(sim_out)
+                print("saved", sim_out)
+                return
+            continue
+
+        if touch:
+            if poller.poll(timeout):
+                if touch.read():
+                    light.toggle()
+                    if light.is_on:
+                        # force a full refresh of the data on wake
+                        last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9}
+        else:
+            time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
+
+
+main()
