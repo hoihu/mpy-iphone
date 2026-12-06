@@ -264,6 +264,38 @@ static mp_obj_t fbdev_text(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_text_obj, 5, 7, fbdev_text);
 
+// blit(src, dx, dy): copy another FB's back buffer into this one at (dx, dy), clipped.
+static mp_obj_t fbdev_blit(size_t n_args, const mp_obj_t *args) {
+    fbdev_obj_t *dst = get_fb(args[0]);
+    if (!mp_obj_is_type(args[1], &fbdev_type)) {
+        mp_raise_TypeError(MP_ERROR_TEXT("expected FB"));
+    }
+    fbdev_obj_t *src = get_fb(args[1]);
+    if (dst->bpp != src->bpp) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bpp mismatch"));
+    }
+    int dx = mp_obj_get_int(args[2]);
+    int dy = mp_obj_get_int(args[3]);
+    int sx = 0, sy = 0, w = src->width, h = src->height;
+    if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+    if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+    if (dx + w > dst->width) { w = dst->width - dx; }
+    if (dy + h > dst->height) { h = dst->height - dy; }
+    if (w <= 0 || h <= 0) {
+        return mp_const_none;
+    }
+    int bytes = dst->bpp / 8;
+    size_t row_bytes = (size_t)w * bytes;
+    for (int y = 0; y < h; y++) {
+        memcpy(dst->back + (size_t)(dy + y) * dst->stride + (size_t)dx * bytes,
+            src->back + (size_t)(sy + y) * src->stride + (size_t)sx * bytes,
+            row_bytes);
+    }
+    mark(dst, dx, dy, dx + w, dy + h);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_blit_obj, 4, 4, fbdev_blit);
+
 // show(full=False): copy the changed rectangle (or everything) to the screen.
 static mp_obj_t fbdev_show(size_t n_args, const mp_obj_t *args) {
     fbdev_obj_t *s = get_fb(args[0]);
@@ -351,6 +383,7 @@ static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rect), MP_ROM_PTR(&fbdev_rect_obj) },
     { MP_ROM_QSTR(MP_QSTR_frame), MP_ROM_PTR(&fbdev_frame_obj) },
     { MP_ROM_QSTR(MP_QSTR_text), MP_ROM_PTR(&fbdev_text_obj) },
+    { MP_ROM_QSTR(MP_QSTR_blit), MP_ROM_PTR(&fbdev_blit_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },
     { MP_ROM_QSTR(MP_QSTR_save_ppm), MP_ROM_PTR(&fbdev_save_ppm_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&fbdev_close_obj) },

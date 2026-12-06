@@ -135,8 +135,9 @@ class Buttons:
 
 
 class Touch:
-    """The touchscreen's evdev device. read() returns gestures on release:
-    ('tap', x, y), ('swipe_left', dx, dy), or ('swipe_right', dx, dy)."""
+    """The touchscreen's evdev device. read() returns:
+    ('drag', dx) while moving horizontally, ('drag_end', dx, dy) on release
+    after a drag, or ('tap', x, y) on a quick tap."""
 
     def __init__(self, path):
         self.path = path
@@ -146,6 +147,7 @@ class Touch:
         self.x = self.y = None
         self.sx = self.sy = None
         self.down = False
+        self.dragging = False
 
     @staticmethod
     def find():
@@ -169,8 +171,9 @@ class Touch:
         return self.f.fileno()
 
     def read(self):
-        """Read what is pending without blocking; list of finished gestures."""
+        """Read what is pending without blocking; list of gestures."""
         gestures = []
+        moved = False
         while self.poll.poll(0):
             data = self.f.read(EVENT_SIZE)
             if not data or len(data) < EVENT_SIZE:
@@ -179,8 +182,11 @@ class Touch:
             if typ == EV_ABS:
                 if code == ABS_MT_POSITION_X:
                     self.x = value
-                    if self.down and self.sx is None:
-                        self.sx = value
+                    if self.down:
+                        if self.sx is None:
+                            self.sx = value
+                        else:
+                            moved = True
                 elif code == ABS_MT_POSITION_Y:
                     self.y = value
                     if self.down and self.sy is None:
@@ -188,16 +194,22 @@ class Touch:
             elif typ == EV_KEY and code == BTN_TOUCH:
                 if value:
                     self.down = True
+                    self.dragging = False
                     self.sx = self.sy = None
                 elif self.down:
                     self.down = False
-                    if self.sx is not None and self.x is not None:
-                        dx = self.x - self.sx
-                        dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
-                        if abs(dx) >= 80 and abs(dx) > abs(dy):
-                            gestures.append(("swipe_left" if dx < 0 else "swipe_right", dx, dy))
-                        else:
-                            gestures.append(("tap", self.x, self.y))
+                    dx = (self.x - self.sx) if (self.sx is not None and self.x is not None) else 0
+                    dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
+                    if self.dragging or (abs(dx) >= 24 and abs(dx) > abs(dy)):
+                        gestures.append(("drag_end", dx, dy))
                     else:
                         gestures.append(("tap", self.x, self.y))
+                    self.dragging = False
+                    moved = False
+        if moved and self.down and self.sx is not None and self.x is not None:
+            dx = self.x - self.sx
+            dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
+            if self.dragging or (abs(dx) >= 16 and abs(dx) > abs(dy)):
+                self.dragging = True
+                gestures.append(("drag", dx))
         return gestures

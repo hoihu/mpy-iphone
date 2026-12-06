@@ -9,6 +9,7 @@ import select
 import time
 
 import demo
+import fbdev
 import hw
 import sysinfo
 
@@ -222,27 +223,52 @@ def draw_dots(fb, page, total):
         fb.rect(x0 + i * step - sz // 2, y + (16 - sz) // 2, sz, sz, col)
 
 
-def slide_wipe(fb, direction):
-    """Fast horizontal slide curtain across the 750px screen (~100 ms)."""
-    steps = 8
-    stripe = W // steps
-    for i in range(steps):
-        x = (W - (i + 1) * stripe) if direction > 0 else (i * stripe)
-        fb.rect(x, 0, stripe + 2, H, BG)
-        fb.rect(x if direction > 0 else x + stripe - 4, 0, 4, H, ACCENT)
-        fb.show()
-        time.sleep_ms(10)
+def composite_pages(fb, bufs, offset_x, active_page):
+    """Composite adjacent off-screen page buffers side by side at offset_x."""
+    fb.fill(BG)
+    for i, b in enumerate(bufs):
+        x = offset_x + i * W
+        if -W < x < W:
+            fb.blit(b, x, 0)
+            if i > 0 and 0 < x < W:
+                fb.rect(x - 1, 0, 2, H, LINE)
+    draw_dots(fb, active_page, len(bufs))
+    fb.show()
+
+
+def animate_to_page(fb, bufs, start_x, target_page):
+    """Smooth ease-out cubic slide from start_x to -target_page * W."""
+    end_x = -target_page * W
+    dist = end_x - start_x
+    if abs(dist) < 2:
+        composite_pages(fb, bufs, end_x, target_page)
+        return
+    steps = 12
+    for i in range(1, steps + 1):
+        t0 = time.ticks_ms()
+        u = i / steps
+        ease = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+        cur = int(start_x + dist * ease)
+        composite_pages(fb, bufs, cur, target_page)
+        dt = time.ticks_diff(time.ticks_ms(), t0)
+        if dt < 15:
+            time.sleep_ms(15 - dt)
 
 
 def main():
     sim_out = os.getenv("MPY_SIM")
     fb = hw.open_screen(sim=bool(sim_out))
-    screen = Screen(fb)
-    gfx = demo.DemoScreen(fb)
+    buf0 = fbdev.FB(None, W, H)
+    buf1 = fbdev.FB(None, W, H)
+    bufs = (buf0, buf1)
+    screen = Screen(buf0)
+    gfx = demo.DemoScreen(buf1)
+    gfx.draw_chrome()
+    gfx.tick()
+
     page = 0
-    num_pages = 2
-    draw_dots(fb, page, num_pages)
-    fb.show(True)
+    num_pages = len(bufs)
+    drag_offset = None  # live horizontal offset while finger is dragging
 
     light = hw.Backlight(level=0.4) if not sim_out else None
     touch = None
@@ -257,20 +283,20 @@ def main():
     frame_ms = 0
     frames = 0
 
-    def switch_page(new_page, direction):
-        nonlocal page
-        new_page = max(0, min(num_pages - 1, new_page))
-        if new_page == page:
-            return
-        slide_wipe(fb, direction)
-        page = new_page
-        if page == 0:
-            screen.draw_chrome()
-            last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
-        else:
-            gfx.draw_chrome()
-        draw_dots(fb, page, num_pages)
-        fb.show(True)
+    def update_status(now):
+        screen.clock_tick()
+        if now - last["bat"] >= 10:
+            last["bat"] = now
+            screen.battery(sysinfo.battery())
+        if now - last["wifi"] >= 3:
+            last["wifi"] = now
+            screen.wifi(sysinfo.wifi(now))
+        if now - last["gps"] >= 2:
+            last["gps"] = now
+            screen.gps(sysinfo.gps(), now)
+        if now - last["sys"] >= 5:
+            last["sys"] = now
+            screen.system(sysinfo.system(), frame_ms)
 
     while True:
         now = time.time()
@@ -283,25 +309,21 @@ def main():
                 print("touch", touch.path)
         if light is None or light.is_on:
             t0 = time.ticks_ms()
-            if page == 0:
-                screen.clock_tick()
-                if now - last["bat"] >= 10:
-                    last["bat"] = now
-                    screen.battery(sysinfo.battery())
-                if now - last["wifi"] >= 3:
-                    last["wifi"] = now
-                    screen.wifi(sysinfo.wifi(now))
-                if now - last["gps"] >= 2:
-                    last["gps"] = now
-                    screen.gps(sysinfo.gps(), now)
-                if now - last["sys"] >= 5:
-                    last["sys"] = now
-                    screen.system(sysinfo.system(), frame_ms)
+            if drag_offset is not None:
+                composite_pages(fb, bufs, drag_offset, page)
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = 12
+            elif page == 0:
+                update_status(now)
+                fb.blit(buf0, 0, 0)
+                draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
             else:
                 gfx.tick()
+                fb.blit(buf1, 0, 0)
+                draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)  # ~30 FPS on demo screen
@@ -332,10 +354,34 @@ def main():
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
-                        if kind == "swipe_left":
-                            switch_page(page + 1, +1)
-                        elif kind == "swipe_right":
-                            switch_page(page - 1, -1)
+                        if kind == "drag":
+                            if drag_offset is None:
+                                # Refresh off-screen neighbor before sliding
+                                if page == 0:
+                                    gfx.tick()
+                                else:
+                                    update_status(time.time())
+                            dx = g[1]
+                            raw = -page * W + dx
+                            # iOS-style rubber-band resistance past first/last page
+                            if raw > 0:
+                                raw = raw // 3
+                            elif raw < -(num_pages - 1) * W:
+                                over = raw + (num_pages - 1) * W
+                                raw = -(num_pages - 1) * W + over // 3
+                            drag_offset = raw
+                            composite_pages(fb, bufs, drag_offset, page)
+                        elif kind == "drag_end":
+                            dx = g[1]
+                            cur = drag_offset if drag_offset is not None else (-page * W + dx)
+                            drag_offset = None
+                            target = page
+                            if dx <= -150 and page + 1 < num_pages:
+                                target = page + 1
+                            elif dx >= 150 and page - 1 >= 0:
+                                target = page - 1
+                            animate_to_page(fb, bufs, cur, target)
+                            page = target
                         elif kind == "tap":
                             x, y = g[1], g[2]
                             if page == 0 and x is not None and y is not None:
