@@ -135,7 +135,8 @@ class Buttons:
 
 
 class Touch:
-    """The touchscreen's evdev device. read() returns taps as (x, y) on release."""
+    """The touchscreen's evdev device. read() returns gestures on release:
+    ('tap', x, y), ('swipe_left', dx, dy), or ('swipe_right', dx, dy)."""
 
     def __init__(self, path):
         self.path = path
@@ -143,6 +144,7 @@ class Touch:
         self.poll = select.poll()
         self.poll.register(self.f, select.POLLIN)
         self.x = self.y = None
+        self.sx = self.sy = None
         self.down = False
 
     @staticmethod
@@ -167,8 +169,8 @@ class Touch:
         return self.f.fileno()
 
     def read(self):
-        """Read what is pending without blocking; list of finished taps."""
-        taps = []
+        """Read what is pending without blocking; list of finished gestures."""
+        gestures = []
         while self.poll.poll(0):
             data = self.f.read(EVENT_SIZE)
             if not data or len(data) < EVENT_SIZE:
@@ -177,12 +179,25 @@ class Touch:
             if typ == EV_ABS:
                 if code == ABS_MT_POSITION_X:
                     self.x = value
+                    if self.down and self.sx is None:
+                        self.sx = value
                 elif code == ABS_MT_POSITION_Y:
                     self.y = value
+                    if self.down and self.sy is None:
+                        self.sy = value
             elif typ == EV_KEY and code == BTN_TOUCH:
                 if value:
                     self.down = True
+                    self.sx = self.sy = None
                 elif self.down:
                     self.down = False
-                    taps.append((self.x, self.y))
-        return taps
+                    if self.sx is not None and self.x is not None:
+                        dx = self.x - self.sx
+                        dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
+                        if abs(dx) >= 80 and abs(dx) > abs(dy):
+                            gestures.append(("swipe_left" if dx < 0 else "swipe_right", dx, dy))
+                        else:
+                            gestures.append(("tap", self.x, self.y))
+                    else:
+                        gestures.append(("tap", self.x, self.y))
+        return gestures

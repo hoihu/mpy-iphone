@@ -8,6 +8,7 @@ import os
 import select
 import time
 
+import demo
 import hw
 import sysinfo
 
@@ -77,6 +78,10 @@ def fmt_uptime(s):
 class Screen:
     def __init__(self, fb):
         self.fb = fb
+        self._build()
+
+    def _build(self):
+        fb = self.fb
         fb.fill(BG)
         fb.text("mpy-iphone", MARGIN, 40, ACCENT, 4, BG)
         self.top_right = Field(fb, W - MARGIN - 6 * 8 * 3, 46, 6, 3, BG)
@@ -105,11 +110,13 @@ class Screen:
         self.sys_up = Field(fb, MARGIN, y, 26, 3, CARD)
         self.sys_load = Field(fb, MARGIN, y + 36, 26, 3, CARD)
         self.sys_mem = Field(fb, MARGIN, y + 72, 26, 3, CARD)
-        self.sys_app = Field(fb, W - MARGIN - 9 * 8 * 3, H - 70, 9, 3, BG)
+        self.sys_app = Field(fb, W - MARGIN - 9 * 8 * 3, H - 96, 9, 3, BG)
 
-        self.footer = Field(fb, MARGIN, H - 70, 18, 3, BG)
-        self.footer.set("home: screen", DIM)
-        fb.show(True)
+        self.footer = Field(fb, MARGIN, H - 96, 18, 3, BG)
+        self.footer.set("swipe -> demo", DIM)
+
+    def draw_chrome(self):
+        self._build()
 
     def clock_tick(self):
         t = time.localtime()
@@ -202,10 +209,41 @@ def power_off(fb, light):
     os.system("sync; umount /data 2>/dev/null; poweroff -f")
 
 
+def draw_dots(fb, page, total):
+    """iOS-style page indicator dots at the bottom of the screen."""
+    y = H - 42
+    fb.rect(0, y - 6, W, 32, BG)
+    step = 34
+    x0 = (W - (total - 1) * step) // 2
+    for i in range(total):
+        active = (i == page)
+        sz = 16 if active else 10
+        col = ACCENT if active else LINE
+        fb.rect(x0 + i * step - sz // 2, y + (16 - sz) // 2, sz, sz, col)
+
+
+def slide_wipe(fb, direction):
+    """Fast horizontal slide curtain across the 750px screen (~100 ms)."""
+    steps = 8
+    stripe = W // steps
+    for i in range(steps):
+        x = (W - (i + 1) * stripe) if direction > 0 else (i * stripe)
+        fb.rect(x, 0, stripe + 2, H, BG)
+        fb.rect(x if direction > 0 else x + stripe - 4, 0, 4, H, ACCENT)
+        fb.show()
+        time.sleep_ms(10)
+
+
 def main():
     sim_out = os.getenv("MPY_SIM")
     fb = hw.open_screen(sim=bool(sim_out))
     screen = Screen(fb)
+    gfx = demo.DemoScreen(fb)
+    page = 0
+    num_pages = 2
+    draw_dots(fb, page, num_pages)
+    fb.show(True)
+
     light = hw.Backlight(level=0.4) if not sim_out else None
     touch = None
     buttons = hw.Buttons.find() if not sim_out else None
@@ -218,6 +256,22 @@ def main():
     last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9, "gps": -1e9}
     frame_ms = 0
     frames = 0
+
+    def switch_page(new_page, direction):
+        nonlocal page
+        new_page = max(0, min(num_pages - 1, new_page))
+        if new_page == page:
+            return
+        slide_wipe(fb, direction)
+        page = new_page
+        if page == 0:
+            screen.draw_chrome()
+            last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+        else:
+            gfx.draw_chrome()
+        draw_dots(fb, page, num_pages)
+        fb.show(True)
+
     while True:
         now = time.time()
         if touch is None and not sim_out and now - last.get("touch", -1e9) >= 2:
@@ -229,25 +283,30 @@ def main():
                 print("touch", touch.path)
         if light is None or light.is_on:
             t0 = time.ticks_ms()
-            screen.clock_tick()
-            if now - last["bat"] >= 10:
-                last["bat"] = now
-                screen.battery(sysinfo.battery())
-            if now - last["wifi"] >= 3:
-                last["wifi"] = now
-                screen.wifi(sysinfo.wifi(now))
-            if now - last["gps"] >= 2:
-                last["gps"] = now
-                screen.gps(sysinfo.gps(), now)
-            if now - last["sys"] >= 5:
-                last["sys"] = now
-                screen.system(sysinfo.system(), frame_ms)
-            fb.show()
-            frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-            # wake at the next full second, for the clock
-            timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
+            if page == 0:
+                screen.clock_tick()
+                if now - last["bat"] >= 10:
+                    last["bat"] = now
+                    screen.battery(sysinfo.battery())
+                if now - last["wifi"] >= 3:
+                    last["wifi"] = now
+                    screen.wifi(sysinfo.wifi(now))
+                if now - last["gps"] >= 2:
+                    last["gps"] = now
+                    screen.gps(sysinfo.gps(), now)
+                if now - last["sys"] >= 5:
+                    last["sys"] = now
+                    screen.system(sysinfo.system(), frame_ms)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
+            else:
+                gfx.tick()
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = max(5, 33 - frame_ms)  # ~30 FPS on demo screen
         else:
-            timeout = -1  # display off: sleep until a tap or button
+            timeout = -1  # display off: sleep until a button
 
         frames += 1
         if sim_out:
@@ -269,20 +328,32 @@ def main():
         if touch or buttons:
             for obj, _ in poller.poll(timeout):
                 if touch and obj == touch.f:
-                    taps = touch.read()
-                    if taps and (light is None or light.is_on):
-                        x, y = taps[-1]
-                        if x is not None and y is not None:
-                            screen.footer.set("tap %d,%d" % (x, y), DIM)
+                    for g in touch.read():
+                        if light is not None and not light.is_on:
+                            continue
+                        kind = g[0]
+                        if kind == "swipe_left":
+                            switch_page(page + 1, +1)
+                        elif kind == "swipe_right":
+                            switch_page(page - 1, -1)
+                        elif kind == "tap":
+                            x, y = g[1], g[2]
+                            if page == 0 and x is not None and y is not None:
+                                screen.footer.set("tap %d,%d" % (x, y), DIM)
+                            elif page == 1:
+                                gfx.on_tap(x, y)
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
                         print("button", name, "down" if val else "up")
-                        screen.footer.set("%s %s" % (name, "down" if val else "up"), ACCENT if val else DIM)
+                        if page == 0:
+                            screen.footer.set("%s %s" % (name, "down" if val else "up"), ACCENT if val else DIM)
                         if code == hw.KEY_HOMEPAGE and val == 1 and light:
                             light.toggle()
                             if light.is_on:
                                 last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+                        elif page == 1 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
                     power_off(fb, light)
