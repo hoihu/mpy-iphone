@@ -5,6 +5,7 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 root=$repo/payload/rootfs
 [ -x "$repo/build/micropython" ] || "$repo/micropython/build.sh"
+mkdir -p "$root/usr/bin" "$root/usr/libexec"
 install -m 755 "$repo/build/micropython" "$root/usr/bin/micropython"
 rm -rf "$root/usr/share/mpy-app"
 mkdir -p "$root/usr/share/mpy-app"

@@ -10,7 +10,7 @@ M1N1_BIN=${M1N1_BIN:-$repo/vendor/m1n1/m1n1.bin}
 # uses Orchard's published kernel.
 KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
 kernel_args() {
-    if [ -d "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
+    if [ -e "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
 }
 
 # How to reach the running phone:
