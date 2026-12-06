@@ -191,13 +191,27 @@ class Screen:
         self.gps_age.set(("updated %ds ago" % (now - upd)) if upd else "", DIM)
 
 
+def power_off(fb, light):
+    print("power button held 2s: powering off")
+    if light:
+        light.on()
+    fb.fill(BG)
+    fb.text("powering off...", MARGIN, H // 2 - 20, WARN, 5, BG)
+    fb.show(True)
+    os.system("sync; umount /data 2>/dev/null; poweroff -f")
+
+
 def main():
     sim_out = os.getenv("MPY_SIM")
     fb = hw.open_screen(sim=bool(sim_out))
     screen = Screen(fb)
     light = hw.Backlight(level=0.4) if not sim_out else None
     touch = None
+    buttons = hw.Buttons.find() if not sim_out else None
     poller = select.poll()
+    if buttons:
+        poller.register(buttons.f, select.POLLIN)
+        print("buttons", buttons.path)
     print("screen %dx%d %dbpp" % (fb.width, fb.height, fb.bpp))
 
     last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9, "gps": -1e9}
@@ -232,7 +246,7 @@ def main():
             # wake at the next full second, for the clock
             timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
         else:
-            timeout = -1  # display off: sleep until a tap
+            timeout = -1  # display off: sleep until a tap or button
 
         frames += 1
         if sim_out:
@@ -242,13 +256,28 @@ def main():
                 return
             continue
 
-        if touch:
-            if poller.poll(timeout):
-                if touch.read():
-                    light.toggle()
-                    if light.is_on:
-                        # force a full refresh of the data on wake
-                        last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+        # Poll frequently while Power is held so 2 s shutdown fires promptly.
+        if buttons and hw.KEY_POWER in buttons.pressed:
+            held = time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER])
+            if held >= 2000:
+                power_off(fb, light)
+                return
+            rem = 2000 - held
+            timeout = rem if timeout < 0 else min(timeout, rem)
+
+        if touch or buttons:
+            for obj, _ in poller.poll(timeout):
+                if touch and obj == touch.f:
+                    if touch.read():
+                        light.toggle()
+                        if light.is_on:
+                            last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+                elif buttons and obj == buttons.f:
+                    buttons.read(time.ticks_ms())
+            if buttons and hw.KEY_POWER in buttons.pressed:
+                if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
+                    power_off(fb, light)
+                    return
         else:
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
 

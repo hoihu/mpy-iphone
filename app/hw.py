@@ -1,5 +1,6 @@
 # The phone's screen, backlight and touchscreen.
 import os
+import select
 import struct
 
 import fbdev
@@ -64,9 +65,65 @@ EVENT = "qqHHi"
 EVENT_SIZE = struct.calcsize(EVENT)
 EV_KEY = 0x01
 EV_ABS = 0x03
+KEY_VOLUMEDOWN = 114
+KEY_VOLUMEUP = 115
+KEY_POWER = 116
+KEY_HOMEPAGE = 172
 BTN_TOUCH = 0x14A
 ABS_MT_POSITION_X = 0x35
 ABS_MT_POSITION_Y = 0x36
+
+
+class Buttons:
+    """Hardware buttons (gpio-keys): tracks press/release events (code, value)."""
+
+    def __init__(self, path):
+        self.path = path
+        self.f = open(path, "rb")
+        self.poll = select.poll()
+        self.poll.register(self.f, select.POLLIN)
+        self.pressed = {}  # keycode -> ticks_ms when pressed
+
+    @staticmethod
+    def find():
+        try:
+            names = sorted(os.listdir("/sys/class/input"))
+        except OSError:
+            return None
+        for n in names:
+            if not n.startswith("event"):
+                continue
+            try:
+                with open("/sys/class/input/%s/device/name" % n) as f:
+                    name = f.read().strip()
+            except OSError:
+                continue
+            if "gpio-keys" in name.lower():
+                return Buttons("/dev/input/" + n)
+        return None
+
+    def fileno(self):
+        return self.f.fileno()
+
+    def read(self, now_ms):
+        """Read pending key events without blocking; returns list of (code, value)."""
+        events = []
+        while self.poll.poll(0):
+            data = self.f.read(EVENT_SIZE)
+            if not data or len(data) < EVENT_SIZE:
+                break
+            _, _, typ, code, value = struct.unpack_from(EVENT, data, 0)
+            if typ == EV_KEY:
+                if value == 1:
+                    self.pressed[code] = now_ms
+                elif value == 0:
+                    self.pressed.pop(code, None)
+                events.append((code, value))
+        return events
+
+    def held_ms(self, code, now_ms):
+        t0 = self.pressed.get(code)
+        return None if t0 is None else (now_ms - t0)
 
 
 class Touch:
