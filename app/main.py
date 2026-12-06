@@ -1,9 +1,8 @@
-# mpy-iphone status screen: clock, battery, Wi-Fi and system, redrawn only
-# where something changed. A tap switches the display off and on; while it is
-# off the app only waits for the next tap.
-#
-# Runs under /usr/libexec/mpy-app, which restarts it whenever it exits.
-# MPY_SIM=path.ppm renders a few frames off-screen, saves them and exits.
+# mpy-iphone multi-screen UI:
+#   Page 0: sleek anti-aliased status screen (clock, battery, Wi-Fi, GPS, system/storage)
+#   Page 1: interactive 3-mode fbdev graphics demo
+# Swipe left/right to slide smoothly between pages; Home toggles display;
+# hold Power 2s for clean shutdown.
 import os
 import select
 import time
@@ -14,12 +13,15 @@ import hw
 import sysinfo
 
 W, H = 750, 1334
-MARGIN = 40
-BG = 0x0B0E14
-CARD = 0x151A24
-LINE = 0x2A3242
-FG = 0xE8ECF2
-DIM = 0x8A94A6
+MARGIN = 32
+BG_TOP = 0x060A14
+BG_BOT = 0x0E182B
+BG = 0x090F1D
+CARD = 0x131B2B
+CARD_HI = 0x22304A
+LINE = 0x222D42
+FG = 0xF0F4FA
+DIM = 0x7E8CA4
 ACCENT = 0x4FB3FF
 GOOD = 0x3DDC84
 WARN = 0xFFB020
@@ -29,26 +31,38 @@ DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-class Field:
-    """A fixed-width text cell: draws only when its text or colour changes."""
+class Label:
+    """Anti-aliased text field inside a solid-background rectangle."""
 
-    def __init__(self, fb, x, y, chars, scale, bg):
-        self.fb, self.x, self.y, self.chars, self.scale, self.bg = fb, x, y, chars, scale, bg
+    def __init__(self, fb, x, y, w, h, font, bg, align="left"):
+        self.fb, self.x, self.y, self.w, self.h = fb, x, y, w, h
+        self.font, self.bg, self.align = font, bg, align
         self.shown = None
 
     def set(self, text, color=FG):
-        text = str(text)[: self.chars]
+        text = str(text)
         if (text, color) == self.shown:
             return
         self.shown = (text, color)
-        self.fb.text(text + " " * (self.chars - len(text)), self.x, self.y, color, self.scale, self.bg)
+        self.fb.rect(self.x, self.y, self.w, self.h, self.bg)
+        if not text:
+            return
+        tw, th = self.fb.measure(text, self.font)
+        if self.align == "center":
+            tx = self.x + (self.w - tw) // 2
+        elif self.align == "right":
+            tx = self.x + self.w - tw
+        else:
+            tx = self.x
+        ty = self.y + (self.h - th) // 2
+        self.fb.text(text, tx, ty, color, 1, None, self.font)
 
 
-class Bar:
-    """A horizontal level bar, 0..1."""
+class PillBar:
+    """Rounded horizontal progress bar, 0..1."""
 
-    def __init__(self, fb, x, y, w, h):
-        self.fb, self.x, self.y, self.w, self.h = fb, x, y, w, h
+    def __init__(self, fb, x, y, w, h, bg=CARD):
+        self.fb, self.x, self.y, self.w, self.h, self.bg = fb, x, y, w, h, bg
         self.shown = None
 
     def set(self, frac, color):
@@ -56,14 +70,25 @@ class Bar:
         if (filled, color) == self.shown:
             return
         self.shown = (filled, color)
-        self.fb.rect(self.x, self.y, filled, self.h, color)
-        self.fb.rect(self.x + filled, self.y, self.w - filled, self.h, LINE)
+        r = self.h // 2
+        self.fb.rect(self.x, self.y, self.w, self.h, self.bg)
+        self.fb.rrect(self.x, self.y, self.w, self.h, r, LINE)
+        if filled >= self.h:
+            self.fb.rrect(self.x, self.y, filled, self.h, r, color)
+        elif filled > 0:
+            self.fb.rrect(self.x, self.y, self.h, self.h, r, color)
 
 
-def card(fb, y, h, title):
-    fb.rect(MARGIN - 16, y, W - 2 * (MARGIN - 16), h, CARD)
-    fb.text(title, MARGIN, y + 20, DIM, 3, CARD)
-    return y + 64
+def rcard(fb, y, h, title, accent=ACCENT):
+    x = MARGIN
+    w = W - 2 * MARGIN
+    # 1px top border highlight + rounded glass card
+    fb.rrect(x, y, w, h, 24, CARD_HI)
+    fb.rrect(x + 1, y + 1, w - 2, h - 2, 23, CARD)
+    # small colored accent pill beside card title
+    fb.rrect(x + 22, y + 24, 6, 22, 3, accent)
+    fb.text(title, x + 38, y + 18, DIM, 1, None, "sans")
+    return x + 24, y + 60, w - 48
 
 
 def fmt_uptime(s):
@@ -83,38 +108,51 @@ class Screen:
 
     def _build(self):
         fb = self.fb
-        fb.fill(BG)
-        fb.text("mpy-iphone", MARGIN, 40, ACCENT, 4, BG)
-        self.top_right = Field(fb, W - MARGIN - 6 * 8 * 3, 46, 6, 3, BG)
-        # 8 chars at scale 11 = 704 px: the widest that fits 750 px.
-        self.clock = Field(fb, (W - 8 * 8 * 11) // 2, 120, 8, 11, BG)
-        self.date = Field(fb, MARGIN, 240, 20, 4, BG)
+        fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
+        # Subtle glowing top bar
+        fb.rect(0, 0, W, 3, ACCENT)
 
-        y = card(fb, 296, 196, "BATTERY")
-        self.bat_main = Field(fb, MARGIN, y, 16, 5, CARD)
-        self.bat_bar = Bar(fb, MARGIN, y + 52, W - 2 * MARGIN, 24)
-        self.bat_detail = Field(fb, MARGIN, y + 90, 26, 3, CARD)
+        # Header strip
+        fb.text("mpy-iphone", MARGIN, 24, ACCENT, 1, None, "sans")
+        self.top_badge_shown = None
 
-        y = card(fb, 508, 222, "WI-FI")
-        self.wifi_state = Field(fb, MARGIN, y, 20, 4, CARD)
-        self.wifi_ssid = Field(fb, MARGIN, y + 44, 20, 4, CARD)
-        self.wifi_bar = Bar(fb, MARGIN, y + 88, W - 2 * MARGIN, 16)
-        self.wifi_detail = Field(fb, MARGIN, y + 116, 26, 3, CARD)
+        # Hero Retina Clock area (solid dark-blue rounded backdrop for flicker-free updates)
+        fb.rrect(MARGIN, 74, W - 2 * MARGIN, 218, 28, 0x0D1526)
+        self.clock_hm = Label(fb, MARGIN + 20, 80, W - 2 * MARGIN - 110, 166, "clock", 0x0D1526, "center")
+        self.clock_sec = Label(fb, W - MARGIN - 102, 164, 84, 52, "sans_lg", 0x0D1526, "left")
+        self.date = Label(fb, MARGIN + 20, 244, W - 2 * MARGIN - 40, 38, "sans", 0x0D1526, "center")
 
-        y = card(fb, 746, 222, "GPS")
-        self.gps_state = Field(fb, MARGIN, y, 20, 4, CARD)
-        self.gps_pos = Field(fb, MARGIN, y + 44, 26, 3, CARD)
-        self.gps_detail = Field(fb, MARGIN, y + 80, 26, 3, CARD)
-        self.gps_age = Field(fb, MARGIN, y + 116, 26, 3, CARD)
+        # Card 1: BATTERY
+        cx, cy, cw = rcard(fb, 312, 192, "BATTERY", GOOD)
+        self.bat_main = Label(fb, cx, cy, cw // 2, 52, "sans_lg", CARD, "left")
+        self.bat_status = Label(fb, cx + cw // 2, cy + 8, cw // 2, 38, "sans", CARD, "right")
+        self.bat_bar = PillBar(fb, cx, cy + 60, cw, 16)
+        self.bat_detail = Label(fb, cx, cy + 88, cw, 34, "mono", CARD, "left")
 
-        y = card(fb, 984, 180, "SYSTEM")
-        self.sys_up = Field(fb, MARGIN, y, 26, 3, CARD)
-        self.sys_load = Field(fb, MARGIN, y + 36, 26, 3, CARD)
-        self.sys_mem = Field(fb, MARGIN, y + 72, 26, 3, CARD)
-        self.sys_app = Field(fb, W - MARGIN - 9 * 8 * 3, H - 96, 9, 3, BG)
+        # Card 2: WI-FI
+        cx, cy, cw = rcard(fb, 522, 206, "WI-FI", ACCENT)
+        self.wifi_ssid = Label(fb, cx, cy, cw - 170, 52, "sans_lg", CARD, "left")
+        self.wifi_state = Label(fb, cx + cw - 170, cy + 8, 170, 38, "sans", CARD, "right")
+        self.wifi_bar = PillBar(fb, cx, cy + 62, cw, 14)
+        self.wifi_detail = Label(fb, cx, cy + 92, cw, 34, "mono", CARD, "left")
 
-        self.footer = Field(fb, MARGIN, H - 96, 18, 3, BG)
-        self.footer.set("swipe -> demo", DIM)
+        # Card 3: GPS
+        cx, cy, cw = rcard(fb, 746, 206, "GPS", WARN)
+        self.gps_state = Label(fb, cx, cy, cw - 160, 52, "sans_lg", CARD, "left")
+        self.gps_age = Label(fb, cx + cw - 160, cy + 8, 160, 38, "mono", CARD, "right")
+        self.gps_pos = Label(fb, cx, cy + 60, cw, 36, "mono", CARD, "left")
+        self.gps_detail = Label(fb, cx, cy + 100, cw, 34, "mono", CARD, "left")
+
+        # Card 4: SYSTEM & STORAGE
+        cx, cy, cw = rcard(fb, 970, 206, "SYSTEM", 0xA78BFA)
+        self.sys_up = Label(fb, cx, cy, cw, 34, "mono", CARD, "left")
+        self.sys_mem = Label(fb, cx, cy + 38, cw, 34, "mono", CARD, "left")
+        self.sys_disk = Label(fb, cx, cy + 76, cw, 34, "mono", CARD, "left")
+        self.sys_app = Label(fb, cx, cy + 110, cw, 30, "mono", CARD, "right")
+
+        # Footer pill
+        self.footer = Label(fb, MARGIN, H - 104, W - 2 * MARGIN, 38, "sans", BG_BOT, "center")
+        self.footer.set("Swipe left for graphics demo", DIM)
 
     def draw_chrome(self):
         self._build()
@@ -122,116 +160,135 @@ class Screen:
     def clock_tick(self):
         t = time.localtime()
         if t[0] < 2025:
-            self.clock.set("%02d:%02d:%02d" % t[3:6], DIM)
-            self.date.set("clock not set yet", DIM)
+            self.clock_hm.set("%02d:%02d" % t[3:5], DIM)
+            self.clock_sec.set(":%02d" % t[5], DIM)
+            self.date.set("Clock not set yet", DIM)
         else:
-            self.clock.set("%02d:%02d:%02d" % t[3:6], FG)
-            self.date.set("%s %02d %s %d" % (DAYS[t[6]], t[2], MONTHS[t[1] - 1], t[0]), DIM)
+            self.clock_hm.set("%02d:%02d" % t[3:5], FG)
+            self.clock_sec.set(":%02d" % t[5], DIM)
+            self.date.set("%s, %s %d, %d" % (DAYS[t[6]], MONTHS[t[1] - 1], t[2], t[0]), DIM)
 
     def battery(self, b):
         cap = b["capacity"]
+        color = GOOD if (cap or 0) >= 35 else (WARN if (cap or 0) >= 15 else BAD)
         if cap is None:
-            self.bat_main.set("no battery data", DIM)
+            self.bat_main.set("n/a", DIM)
+            self.bat_status.set("", DIM)
             self.bat_bar.set(None, LINE)
-            self.top_right.set("", DIM)
         else:
-            color = GOOD if cap > 40 else (WARN if cap > 15 else BAD)
-            status = (b["status"] or "").lower()
-            self.bat_main.set("%d%% %s" % (cap, status), color)
+            self.bat_main.set("%d%%" % cap, FG)
+            st = b["status"] or ""
+            self.bat_status.set(st, GOOD if st == "Charging" else DIM)
             self.bat_bar.set(cap / 100, color)
-            self.top_right.set("%3d%%" % cap, color)
+            badge = (cap, st == "Charging")
+            if badge != self.top_badge_shown:
+                self.top_badge_shown = badge
+                txt = ("%d%% +" % cap) if st == "Charging" else ("%d%%" % cap)
+                tw, _ = self.fb.measure(txt, "mono")
+                bw = tw + 24
+                self.fb.rect(W - MARGIN - 130, 20, 130, 38, BG_TOP)
+                self.fb.rrect(W - MARGIN - bw, 20, bw, 38, 12, CARD)
+                self.fb.text(txt, W - MARGIN - bw + 12, 25, color, 1, None, "mono")
         parts = []
         if b["volts"] is not None:
-            parts.append("%.2f V" % b["volts"])
+            parts.append("%.2fV" % b["volts"])
         if b["milliamps"] is not None:
-            parts.append("%d mA" % b["milliamps"])
+            parts.append("%+.0fmA" % b["milliamps"])
         if b["celsius"] is not None:
-            parts.append("%.1f C" % b["celsius"])
-        self.bat_detail.set("  ".join(parts) or "", DIM)
+            parts.append("%.1fC" % b["celsius"])
+        self.bat_detail.set("   ".join(parts), DIM)
 
     def wifi(self, w):
         state = w["state"]
-        labels = {"nodev": ("no Wi-Fi hardware", BAD), "noconfig": ("no network set", WARN),
-                  "joining": ("joining...", WARN), "starting": ("starting...", DIM),
-                  "connected": ("connected", GOOD), "no address": ("waiting for DHCP", WARN)}
+        labels = {"nodev": ("No Wi-Fi", BAD), "noconfig": ("Not set", WARN),
+                  "joining": ("Joining...", WARN), "starting": ("Starting", DIM),
+                  "connected": ("Connected", GOOD), "no address": ("DHCP...", WARN)}
         text, color = labels.get(state, (state, WARN))
         self.wifi_state.set(text, color)
-        self.wifi_ssid.set(w["ssid"] or "", FG)
+        self.wifi_ssid.set(w["ssid"] or (text if state != "connected" else "Wi-Fi"), FG if w["ssid"] else DIM)
         dbm = w["dbm"]
         if dbm is None:
             self.wifi_bar.set(None, LINE)
         else:
-            # -90 dBm (unusable) .. -40 dBm (excellent)
             q = (dbm + 90) / 50
             self.wifi_bar.set(q, GOOD if q > 0.5 else (WARN if q > 0.2 else BAD))
         parts = [p for p in (w["ip"], ("%d dBm" % dbm) if dbm is not None else None, w["bitrate"]) if p]
         self.wifi_detail.set("  ".join(parts), DIM)
 
-    def system(self, s, frame_ms):
-        self.sys_up.set("up    " + fmt_uptime(s["uptime"]), FG)
-        self.sys_load.set("load  " + (s["load"] or "n/a"), FG)
-        if s["mem_free_mb"] is not None:
-            self.sys_mem.set("mem   %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
-        self.sys_app.set("%3d ms" % frame_ms, DIM)
-
     def gps(self, g, now):
         if g is None:
-            self.gps_state.set("no GPS daemon", DIM)
+            self.gps_state.set("No daemon", DIM)
+            self.gps_pos.set("", DIM)
+            self.gps_detail.set("", DIM)
+            self.gps_age.set("", DIM)
             return
         state = g.get("state") or "?"
         if g.get("fix") and g.get("lat") is not None:
-            self.gps_state.set("fix (%s sats)" % (g.get("sats_used") or "?"), GOOD)
+            self.gps_state.set("Fix (%s sats)" % (g.get("sats_used") or "?"), GOOD)
             lat, lon = g["lat"], g["lon"]
-            self.gps_pos.set("%.5f %s  %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
-                                                   abs(lon), "E" if lon >= 0 else "W"), FG)
+            self.gps_pos.set("%.5f %s   %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
+                                                    abs(lon), "E" if lon >= 0 else "W"), FG)
         else:
             color = WARN if state in ("searching", "starting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
-            self.gps_state.set(state, color)
-            self.gps_pos.set("", FG)
+            self.gps_state.set((state[0].upper() + state[1:]) if state else "?", color)
+            self.gps_pos.set("Waiting for satellites...", DIM)
         parts = []
         if g.get("sats_seen") is not None:
             parts.append("%d in view" % g["sats_seen"])
         if g.get("acc") is not None:
-            parts.append("+-%dm" % g["acc"])
+            parts.append("+/-%dm" % g["acc"])
         if g.get("alt") is not None:
             parts.append("%dm alt" % g["alt"])
-        self.gps_detail.set("  ".join(parts), DIM)
+        self.gps_detail.set("   ".join(parts), DIM)
         upd = g.get("updated")
-        self.gps_age.set(("updated %ds ago" % (now - upd)) if upd else "", DIM)
+        self.gps_age.set(("%ds ago" % max(0, int(now - upd))) if upd else "", DIM)
+
+    def system(self, s, st, frame_ms):
+        self.sys_up.set("up   %s   load %s" % (fmt_uptime(s["uptime"]), s["load"] or "n/a"), FG)
+        if s["mem_free_mb"] is not None:
+            self.sys_mem.set("ram  %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
+        if st and st.get("mounted") and st.get("free_gb") is not None:
+            self.sys_disk.set("disk %.1f / %.1f GB free" % (st["free_gb"], st["total_gb"]), GOOD)
+        else:
+            self.sys_disk.set("disk /data not mounted", DIM)
+        self.sys_app.set("%2d ms" % frame_ms, DIM)
 
 
 def power_off(fb, light):
     print("power button held 2s: powering off")
     if light:
         light.on()
-    fb.fill(BG)
-    fb.text("powering off...", MARGIN, H // 2 - 20, WARN, 5, BG)
+    fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
+    tw, th = fb.measure("Powering off...", "sans_lg")
+    fb.text("Powering off...", (W - tw) // 2, (H - th) // 2, WARN, 1, None, "sans_lg")
     fb.show(True)
     os.system("sync; umount /data 2>/dev/null; poweroff -f")
 
 
 def draw_dots(fb, page, total):
-    """iOS-style page indicator dots at the bottom of the screen."""
-    y = H - 42
-    fb.rect(0, y - 6, W, 32, BG)
-    step = 34
-    x0 = (W - (total - 1) * step) // 2
+    """Modern iOS-style pill page indicator at the bottom of the screen."""
+    y = H - 38
+    pill_w, dot_w, gap = 36, 10, 14
+    total_w = (total - 1) * dot_w + pill_w + (total - 1) * gap
+    x = (W - total_w) // 2
     for i in range(total):
-        active = (i == page)
-        sz = 16 if active else 10
-        col = ACCENT if active else LINE
-        fb.rect(x0 + i * step - sz // 2, y + (16 - sz) // 2, sz, sz, col)
+        if i == page:
+            fb.rrect(x, y, pill_w, 10, 5, ACCENT)
+            x += pill_w + gap
+        else:
+            fb.rrect(x, y, dot_w, 10, 5, CARD_HI)
+            x += dot_w + gap
 
 
 def composite_pages(fb, bufs, offset_x, active_page):
     """Composite adjacent off-screen page buffers side by side at offset_x."""
-    fb.fill(BG)
+    fb.fill(BG_TOP)
     for i, b in enumerate(bufs):
         x = offset_x + i * W
         if -W < x < W:
             fb.blit(b, x, 0)
             if i > 0 and 0 < x < W:
-                fb.rect(x - 1, 0, 2, H, LINE)
+                fb.rect(x - 1, 0, 2, H, CARD_HI)
     draw_dots(fb, active_page, len(bufs))
     fb.show()
 
@@ -268,7 +325,7 @@ def main():
 
     page = 0
     num_pages = len(bufs)
-    drag_offset = None  # live horizontal offset while finger is dragging
+    drag_offset = None
 
     light = hw.Backlight(level=0.4) if not sim_out else None
     touch = None
@@ -296,12 +353,11 @@ def main():
             screen.gps(sysinfo.gps(), now)
         if now - last["sys"] >= 5:
             last["sys"] = now
-            screen.system(sysinfo.system(), frame_ms)
+            screen.system(sysinfo.system(), sysinfo.storage(), frame_ms)
 
     while True:
         now = time.time()
         if touch is None and not sim_out and now - last.get("touch", -1e9) >= 2:
-            # the touchscreen's driver loads after its firmware: look again until it is there
             last["touch"] = now
             touch = hw.Touch.find()
             if touch:
@@ -326,9 +382,9 @@ def main():
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-                timeout = max(5, 33 - frame_ms)  # ~30 FPS on demo screen
+                timeout = max(5, 33 - frame_ms)
         else:
-            timeout = -1  # display off: sleep until a button
+            timeout = -1
 
         frames += 1
         if sim_out:
@@ -338,7 +394,6 @@ def main():
                 return
             continue
 
-        # Poll frequently while Power is held so 2 s shutdown fires promptly.
         if buttons and hw.KEY_POWER in buttons.pressed:
             held = time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER])
             if held >= 2000:
@@ -356,14 +411,12 @@ def main():
                         kind = g[0]
                         if kind == "drag":
                             if drag_offset is None:
-                                # Refresh off-screen neighbor before sliding
                                 if page == 0:
                                     gfx.tick()
                                 else:
                                     update_status(time.time())
                             dx = g[1]
                             raw = -page * W + dx
-                            # iOS-style rubber-band resistance past first/last page
                             if raw > 0:
                                 raw = raw // 3
                             elif raw < -(num_pages - 1) * W:
@@ -385,7 +438,7 @@ def main():
                         elif kind == "tap":
                             x, y = g[1], g[2]
                             if page == 0 and x is not None and y is not None:
-                                screen.footer.set("tap %d,%d" % (x, y), DIM)
+                                screen.footer.set("Tap %d, %d" % (x, y), DIM)
                             elif page == 1:
                                 gfx.on_tap(x, y)
                 elif buttons and obj == buttons.f:

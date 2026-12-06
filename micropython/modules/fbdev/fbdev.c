@@ -28,6 +28,7 @@
 #include "py/runtime.h"
 #include "py/mperrno.h"
 #include "extmod/font_petme128_8x8.h"
+#include "fonts_data.h"
 
 typedef struct _fbdev_obj_t {
     mp_obj_base_t base;
@@ -209,20 +210,230 @@ static mp_obj_t fbdev_frame(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_frame_obj, 6, 7, fbdev_frame);
 
-// text(s, x, y, color, scale=1, bg=None) -> x after the last character.
-// Characters outside ASCII 32..126 are drawn as '?'; '\n' is not handled.
+static inline void blend_px32(const fbdev_obj_t *s, uint32_t *dst, uint32_t sr, uint32_t sg, uint32_t sb, uint32_t a) {
+    if (a == 0) return;
+    if (a >= 15) {
+        uint32_t px = (sr << s->roff) | (sg << s->goff) | (sb << s->boff);
+        if (s->alen) px |= ((1u << s->alen) - 1) << s->aoff;
+        *dst = px;
+        return;
+    }
+    uint32_t d = *dst;
+    uint32_t dr = (d >> s->roff) & 0xff;
+    uint32_t dg = (d >> s->goff) & 0xff;
+    uint32_t db = (d >> s->boff) & 0xff;
+    uint32_t inv = 15 - a;
+    uint32_t or_ = (dr * inv + sr * a + 7) / 15;
+    uint32_t og = (dg * inv + sg * a + 7) / 15;
+    uint32_t ob = (db * inv + sb * a + 7) / 15;
+    uint32_t px = (or_ << s->roff) | (og << s->goff) | (ob << s->boff);
+    if (s->alen) px |= ((1u << s->alen) - 1) << s->aoff;
+    *dst = px;
+}
+
+static const fb_font_t *resolve_font(mp_obj_t obj) {
+    if (obj == mp_const_none) return NULL;
+    if (mp_obj_is_int(obj)) {
+        mp_int_t idx = mp_obj_get_int(obj);
+        if (idx <= 0) return NULL;
+        if (idx > FB_FONT_COUNT) mp_raise_ValueError(MP_ERROR_TEXT("bad font id"));
+        return &fb_fonts[idx - 1];
+    }
+    if (mp_obj_is_str(obj)) {
+        const char *name = mp_obj_str_get_str(obj);
+        if (strcmp(name, "pixel") == 0) return NULL;
+        for (int i = 0; i < FB_FONT_COUNT; i++) {
+            if (strcmp(name, fb_fonts[i].name) == 0) return &fb_fonts[i];
+        }
+        mp_raise_ValueError(MP_ERROR_TEXT("unknown font"));
+    }
+    mp_raise_TypeError(MP_ERROR_TEXT("font must be int or str"));
+}
+
+static const fb_glyph_t *find_glyph(const fb_font_t *f, uint8_t c) {
+    int lo = 0, hi = f->count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) >> 1;
+        uint8_t mc = f->glyphs[mid].code;
+        if (mc == c) return &f->glyphs[mid];
+        if (mc < c) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return NULL;
+}
+
+// rrect(x, y, w, h, r, color): filled rounded rectangle with anti-aliased corners
+static mp_obj_t fbdev_rrect(size_t n_args, const mp_obj_t *args) {
+    fbdev_obj_t *s = get_fb(args[0]);
+    int x = mp_obj_get_int(args[1]), y = mp_obj_get_int(args[2]);
+    int w = mp_obj_get_int(args[3]), h = mp_obj_get_int(args[4]);
+    int r = mp_obj_get_int(args[5]);
+    mp_int_t rgb = mp_obj_get_int(args[6]);
+    if (w <= 0 || h <= 0) return mp_const_none;
+    if (r < 0) r = 0;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    uint32_t px = pack(s, rgb);
+    if (r == 0 || s->bpp != 32) {
+        fill_rect(s, x, y, w, h, px);
+        return mp_const_none;
+    }
+    // Center solid band + top/bottom inner bands
+    fill_rect(s, x, y + r, w, h - 2 * r, px);
+    fill_rect(s, x + r, y, w - 2 * r, r, px);
+    fill_rect(s, x + r, y + h - r, w - 2 * r, r, px);
+    uint32_t sr = (rgb >> 16) & 0xff, sg = (rgb >> 8) & 0xff, sb = rgb & 0xff;
+    int r2 = r * r;
+    int r_in2 = (r - 1) * (r - 1);
+    int span = r2 - r_in2;
+    if (span < 1) span = 1;
+    for (int dy = 0; dy < r; dy++) {
+        int cy = r - 1 - dy;
+        for (int dx = 0; dx < r; dx++) {
+            int cx = r - 1 - dx;
+            int d2 = cx * cx + cy * cy;
+            if (d2 >= r2) continue;
+            uint32_t a = (d2 <= r_in2) ? 15 : (uint32_t)((r2 - d2) * 15 / span);
+            int pts[4][2] = {
+                {x + dx, y + dy},
+                {x + w - 1 - dx, y + dy},
+                {x + dx, y + h - 1 - dy},
+                {x + w - 1 - dx, y + h - 1 - dy},
+            };
+            for (int k = 0; k < 4; k++) {
+                int px_x = pts[k][0], px_y = pts[k][1];
+                if (px_x >= 0 && px_x < s->width && px_y >= 0 && px_y < s->height) {
+                    uint32_t *dst = (uint32_t *)(s->back + (size_t)px_y * s->stride) + px_x;
+                    blend_px32(s, dst, sr, sg, sb, a);
+                }
+            }
+        }
+    }
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > s->width ? s->width : x + w;
+    int y1 = y + h > s->height ? s->height : y + h;
+    if (x1 > x0 && y1 > y0) mark(s, x0, y0, x1, y1);
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_rrect_obj, 7, 7, fbdev_rrect);
+
+// gradient(x, y, w, h, c0, c1): smooth vertical RGB gradient
+static mp_obj_t fbdev_gradient(size_t n_args, const mp_obj_t *args) {
+    fbdev_obj_t *s = get_fb(args[0]);
+    int x = mp_obj_get_int(args[1]), y = mp_obj_get_int(args[2]);
+    int w = mp_obj_get_int(args[3]), h = mp_obj_get_int(args[4]);
+    mp_int_t c0 = mp_obj_get_int(args[5]), c1 = mp_obj_get_int(args[6]);
+    if (w <= 0 || h <= 0) return mp_const_none;
+    int r0 = (c0 >> 16) & 0xff, g0 = (c0 >> 8) & 0xff, b0 = c0 & 0xff;
+    int r1 = (c1 >> 16) & 0xff, g1 = (c1 >> 8) & 0xff, b1 = c1 & 0xff;
+    int denom = h > 1 ? h - 1 : 1;
+    for (int row = 0; row < h; row++) {
+        int r = r0 + (r1 - r0) * row / denom;
+        int g = g0 + (g1 - g0) * row / denom;
+        int b = b0 + (b1 - b0) * row / denom;
+        fill_rect(s, x, y + row, w, 1, pack(s, (r << 16) | (g << 8) | b));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_gradient_obj, 7, 7, fbdev_gradient);
+
+// measure(s, font=0, scale=1) -> (w, h)
+static mp_obj_t fbdev_measure(size_t n_args, const mp_obj_t *args) {
+    size_t len;
+    const char *str = mp_obj_str_get_data(args[1], &len);
+    const fb_font_t *ft = n_args > 2 ? resolve_font(args[2]) : NULL;
+    int scale = n_args > 3 ? mp_obj_get_int(args[3]) : 1;
+    if (scale < 1) scale = 1;
+    int w = 0, h = 0;
+    if (ft == NULL) {
+        for (size_t i = 0; i < len; i++) {
+            if (((uint8_t)str[i] & 0xc0) != 0x80) w += 8 * scale;
+        }
+        h = 8 * scale;
+    } else {
+        for (size_t i = 0; i < len; i++) {
+            uint8_t c = (uint8_t)str[i];
+            if ((c & 0xc0) == 0x80) continue;
+            const fb_glyph_t *g = find_glyph(ft, c);
+            if (g) w += g->adv;
+        }
+        h = ft->height;
+    }
+    mp_obj_t tup[2] = { mp_obj_new_int(w), mp_obj_new_int(h) };
+    return mp_obj_new_tuple(2, tup);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_measure_obj, 2, 4, fbdev_measure);
+
+// text(s, x, y, color, scale=1, bg=None, font=0) -> x after the last character.
+// font=0/"pixel": 8x8 bitmap scaled by `scale`.
+// font=1..4 or "sans"/"sans_lg"/"mono"/"clock": anti-aliased alpha-blended font.
 static mp_obj_t fbdev_text(size_t n_args, const mp_obj_t *args) {
     fbdev_obj_t *s = get_fb(args[0]);
     size_t len;
     const char *str = mp_obj_str_get_data(args[1], &len);
     int x = mp_obj_get_int(args[2]), y = mp_obj_get_int(args[3]);
-    uint32_t fg = pack(s, mp_obj_get_int(args[4]));
+    mp_int_t rgb = mp_obj_get_int(args[4]);
+    uint32_t fg = pack(s, rgb);
     int scale = n_args > 5 ? mp_obj_get_int(args[5]) : 1;
     if (scale < 1) {
         scale = 1;
     }
     bool has_bg = n_args > 6 && args[6] != mp_const_none;
     uint32_t bg = has_bg ? pack(s, mp_obj_get_int(args[6])) : 0;
+    const fb_font_t *ft = n_args > 7 ? resolve_font(args[7]) : NULL;
+
+    if (ft != NULL && s->bpp == 32) {
+        int total_w = 0;
+        for (size_t i = 0; i < len; i++) {
+            uint8_t c = (uint8_t)str[i];
+            if ((c & 0xc0) == 0x80) continue;
+            const fb_glyph_t *g = find_glyph(ft, c);
+            if (g) total_w += g->adv;
+        }
+        if (has_bg && total_w > 0) {
+            fill_rect(s, x, y, total_w, ft->height, bg);
+        }
+        uint32_t sr = (rgb >> 16) & 0xff, sg = (rgb >> 8) & 0xff, sb = rgb & 0xff;
+        int pen_x = x;
+        int min_x = s->width, min_y = s->height, max_x = 0, max_y = 0;
+        for (size_t i = 0; i < len; i++) {
+            uint8_t c = (uint8_t)str[i];
+            if ((c & 0xc0) == 0x80) continue;
+            const fb_glyph_t *g = find_glyph(ft, c);
+            if (!g) continue;
+            if (g->w > 0 && g->h > 0) {
+                int gx0 = pen_x + g->xoff;
+                int gy0 = y + g->yoff;
+                const uint8_t *bmp = ft->bitmap + g->offset;
+                int pix = 0;
+                for (int row = 0; row < g->h; row++) {
+                    int py = gy0 + row;
+                    if (py < 0 || py >= s->height) {
+                        pix += g->w;
+                        continue;
+                    }
+                    uint32_t *line = (uint32_t *)(s->back + (size_t)py * s->stride);
+                    for (int col = 0; col < g->w; col++, pix++) {
+                        int px = gx0 + col;
+                        if (px < 0 || px >= s->width) continue;
+                        uint8_t byte = bmp[pix >> 1];
+                        uint32_t a = (pix & 1) ? (byte & 0x0f) : (byte >> 4);
+                        if (a) {
+                            blend_px32(s, &line[px], sr, sg, sb, a);
+                            if (px < min_x) min_x = px;
+                            if (py < min_y) min_y = py;
+                            if (px + 1 > max_x) max_x = px + 1;
+                            if (py + 1 > max_y) max_y = py + 1;
+                        }
+                    }
+                }
+            }
+            pen_x += g->adv;
+        }
+        if (max_x > min_x && max_y > min_y) mark(s, min_x, min_y, max_x, max_y);
+        return mp_obj_new_int(pen_x);
+    }
+
     if (has_bg) {
         // one fill for the whole run is much cheaper than per-pixel background
         size_t chars = 0;
@@ -262,7 +473,7 @@ static mp_obj_t fbdev_text(size_t n_args, const mp_obj_t *args) {
     }
     return mp_obj_new_int(x);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_text_obj, 5, 7, fbdev_text);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_text_obj, 5, 8, fbdev_text);
 
 // blit(src, dx, dy): copy another FB's back buffer into this one at (dx, dy), clipped.
 static mp_obj_t fbdev_blit(size_t n_args, const mp_obj_t *args) {
@@ -381,7 +592,10 @@ static void fbdev_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
 static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_fill), MP_ROM_PTR(&fbdev_fill_obj) },
     { MP_ROM_QSTR(MP_QSTR_rect), MP_ROM_PTR(&fbdev_rect_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rrect), MP_ROM_PTR(&fbdev_rrect_obj) },
+    { MP_ROM_QSTR(MP_QSTR_gradient), MP_ROM_PTR(&fbdev_gradient_obj) },
     { MP_ROM_QSTR(MP_QSTR_frame), MP_ROM_PTR(&fbdev_frame_obj) },
+    { MP_ROM_QSTR(MP_QSTR_measure), MP_ROM_PTR(&fbdev_measure_obj) },
     { MP_ROM_QSTR(MP_QSTR_text), MP_ROM_PTR(&fbdev_text_obj) },
     { MP_ROM_QSTR(MP_QSTR_blit), MP_ROM_PTR(&fbdev_blit_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },

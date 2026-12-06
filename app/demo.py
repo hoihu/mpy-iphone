@@ -114,11 +114,11 @@ class DemoScreen:
 
     def draw_chrome(self):
         fb = self.fb
-        fb.fill(BG)
-        fb.text("fbdev demo", 32, 34, ACCENT, 4, BG)
+        fb.gradient(0, 0, W, H, 0x060A14, 0x0D1628)
+        fb.text("Graphics Demo", 32, 28, FG, 1, None, "sans_lg")
         self._draw_pills()
-        fb.frame(CX0 - 2, CY0 - 2, CW + 4, CH + 4, LINE, 2)
-        fb.rect(CX0, CY0, CW, CH, 0x04060B)
+        fb.rrect(CX0 - 3, CY0 - 3, CW + 6, CH + 6, 20, LINE)
+        fb.rrect(CX0, CY0, CW, CH, 18, 0x04060B)
 
     def _draw_pills(self):
         fb = self.fb
@@ -129,12 +129,12 @@ class DemoScreen:
         for i, name in enumerate(MODES):
             x = x0 + i * (pw + gap)
             active = (i == self.mode)
-            bg = 0x1E3554 if active else CARD
+            bg = 0x1E3A5F if active else CARD
             fg = FG if active else DIM
-            fb.rect(x, y0, pw, 52, bg)
-            fb.frame(x, y0, pw, 52, ACCENT if active else LINE, 2)
-            tw = len(name) * 8 * 3
-            fb.text(name, x + (pw - tw) // 2, y0 + 14, fg, 3, bg)
+            fb.rrect(x, y0, pw, 52, 16, ACCENT if active else LINE)
+            fb.rrect(x + 2, y0 + 2, pw - 4, 48, 14, bg)
+            tw, th = fb.measure(name, "sans")
+            fb.text(name, x + (pw - tw) // 2, y0 + (52 - th) // 2, fg, 1, None, "sans")
 
     def set_mode(self, m):
         self.mode = m % len(MODES)
@@ -288,7 +288,8 @@ class DemoScreen:
                     if CX0 <= tx < CX1 - sz and CY0 <= ty < CY1 - sz:
                         fb.rect(tx, ty, max(2, sz - 2), max(2, sz - 2), (p[4] >> 1) & 0x7F7F7F)
         self.particles = alive
-        fb.text("tap anywhere for sparks", CX0 + 70, CY1 - 38, DIM, 3, 0x04060B)
+        tw, _ = fb.measure("Tap anywhere for sparks", "sans")
+        fb.text("Tap anywhere for sparks", CX0 + (CW - tw) // 2, CY1 - 46, DIM, 1, 0x04060B, "sans")
 
     def tick(self):
         self.frame += 1
@@ -305,4 +306,7 @@ class DemoScreen:
             self.fps = (self._fps_n * 1000) // dt
             self._fps_n = 0
             self._fps_t0 = now_ms
-            self.fb.text("%2d fps" % self.fps, W - 32 - 6 * 24, 42, DIM, 3, BG)
+            lbl = "%2d fps" % self.fps
+            tw, _ = self.fb.measure(lbl, "mono")
+            self.fb.rrect(W - 32 - tw - 24, 32, tw + 24, 38, 12, CARD)
+            self.fb.text(lbl, W - 32 - tw - 12, 37, ACCENT, 1, None, "mono")
