@@ -107,7 +107,8 @@ class Screen:
         self.sys_mem = Field(fb, MARGIN, y + 72, 26, 3, CARD)
         self.sys_app = Field(fb, W - MARGIN - 9 * 8 * 3, H - 70, 9, 3, BG)
 
-        fb.text("tap: display on/off", MARGIN, H - 70, DIM, 3, BG)
+        self.footer = Field(fb, MARGIN, H - 70, 18, 3, BG)
+        self.footer.set("home: screen", DIM)
         fb.show(True)
 
     def clock_tick(self):
@@ -268,12 +269,20 @@ def main():
         if touch or buttons:
             for obj, _ in poller.poll(timeout):
                 if touch and obj == touch.f:
-                    if touch.read():
-                        light.toggle()
-                        if light.is_on:
-                            last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+                    taps = touch.read()
+                    if taps and (light is None or light.is_on):
+                        x, y = taps[-1]
+                        if x is not None and y is not None:
+                            screen.footer.set("tap %d,%d" % (x, y), DIM)
                 elif buttons and obj == buttons.f:
-                    buttons.read(time.ticks_ms())
+                    for code, val in buttons.read(time.ticks_ms()):
+                        name = hw.KEY_NAMES.get(code, str(code))
+                        print("button", name, "down" if val else "up")
+                        screen.footer.set("%s %s" % (name, "down" if val else "up"), ACCENT if val else DIM)
+                        if code == hw.KEY_HOMEPAGE and val == 1 and light:
+                            light.toggle()
+                            if light.is_on:
+                                last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
                     power_off(fb, light)
