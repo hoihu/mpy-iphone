@@ -21,11 +21,14 @@ if [ -x "$repo/build/n61-sahara" ]; then
     install -m 755 "$repo/modem/n61-baseband-boot" "$root/usr/libexec/"
     mkdir -p "$root/usr/share/mpy-modem"
     cp "$repo"/modem/*.py "$repo"/modem/*.json "$root/usr/share/mpy-modem/"
-    if [ -f "$repo/secrets/bbticket.der" ]; then
-        install -m 600 "$repo/secrets/bbticket.der" "$root/usr/share/mpy-modem/bbticket.der"
-    else
-        rm -f "$root/usr/share/mpy-modem/bbticket.der"
-    fi
+    # per-device files from Apple (tools/modem/bbticket.py), git-ignored
+    for f in bbticket.der sbl1.blob tss-request.plist; do
+        if [ -f "$repo/secrets/$f" ]; then
+            install -m 600 "$repo/secrets/$f" "$root/usr/share/mpy-modem/$f"
+        else
+            rm -f "$root/usr/share/mpy-modem/$f"
+        fi
+    done
 fi
 if [ -f "$repo/secrets/wpa_supplicant.conf" ]; then
     install -m 600 "$repo/secrets/wpa_supplicant.conf" "$root/etc/wpa_supplicant.conf"

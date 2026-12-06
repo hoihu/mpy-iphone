@@ -5,7 +5,12 @@ serial number (BbSNUM, from modem/sahara_info.py). The request goes to
 gs.apple.com and carries those two identifiers.
 
     bbticket.py --ecid 0x... --snum 0x........ [--gcid N] [--manifest build/ipsw-12.5.8/BuildManifest.plist]
-                [--out secrets/bbticket.der] [--dry-run]
+                [--out secrets/bbticket.der] [--nonce HEX] [--dry-run] [--template FILE]
+
+BbSNUM is the Sahara serial as big-endian bytes (serial 0x0637e31c -> 0637e31c).
+The modem asks for a ticket bound to a fresh 20-byte nonce on every boot
+(Apple's 0xA2 message), so the phone requests it itself at boot: --template
+writes the request with a placeholder nonce for modem/tss.py.
 """
 import argparse
 import plistlib
@@ -15,8 +20,10 @@ import uuid
 
 TSS_URL = "http://gs.apple.com/TSS/controller?action=2"
 # Apple's gold certificate ID for the iPhone 6's Mav10 modem, as restore tools
-# list it for iPhone7,2.
-DEFAULT_GCID = 3554301762
+# list it for iPhone7,2 (3554301762, the iPhone 5s value, gets STATUS=94).
+DEFAULT_GCID = 3840149528
+# 20 bytes; tss.py swaps its base64 for the modem's nonce
+PLACEHOLDER = b"BbNonce placeholder!"
 
 
 def identity(manifest, board="n61ap"):
@@ -65,12 +72,18 @@ def main():
     ap.add_argument("--manifest", default="build/ipsw-12.5.8/BuildManifest.plist")
     ap.add_argument("--out", default="secrets/bbticket.der")
     ap.add_argument("--dry-run", action="store_true", help="print the request, send nothing")
+    ap.add_argument("--template", help="write the request with a nonce placeholder to this file (for modem/tss.py on the phone), send nothing")
     a = ap.parse_args()
 
     bi = identity(a.manifest)
-    req = request(bi, a.ecid, bytes.fromhex(a.snum.replace("0x", "")), a.gcid,
-                  bytes.fromhex(a.nonce) if a.nonce else None)
+    nonce = PLACEHOLDER if a.template else (bytes.fromhex(a.nonce) if a.nonce else None)
+    req = request(bi, a.ecid, bytes.fromhex(a.snum.replace("0x", "")), a.gcid, nonce)
     body = plistlib.dumps(req)
+    if a.template:
+        with open(a.template, "wb") as f:
+            f.write(body)
+        print("wrote %s (%d bytes, BbNonce placeholder)" % (a.template, len(body)))
+        return
     if a.dry_run:
         shown = dict(req, BasebandFirmware="(%d digests)" % len(req["BasebandFirmware"]))
         for k, v in shown.items():
@@ -90,6 +103,13 @@ def main():
     with open(a.out, "wb") as f:
         f.write(ticket)
     print("wrote %s (%d bytes)" % (a.out, len(ticket)))
+    # the per-device signature blobs for the firmware images (<name>-Blob),
+    # stitched into the .mbn files by modem/personalize.py
+    blobs = {k: v for k, v in resp.get("BasebandFirmware", {}).items() if isinstance(v, bytes)}
+    side = a.out.rsplit(".", 1)[0] + ".plist"
+    with open(side, "wb") as f:
+        plistlib.dump(resp, f)
+    print("wrote %s: %s" % (side, ", ".join("%s (%d)" % (k, len(v)) for k, v in sorted(blobs.items()))))
 
 
 if __name__ == "__main__":

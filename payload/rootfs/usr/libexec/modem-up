@@ -1,7 +1,8 @@
 #!/bin/sh
 # Bring the modem (MDM9625M) up and keep the GPS daemon running:
 #   1. firmware: fetched from Apple's CDN over Wi-Fi into $fw (fetch_fw.py)
-#   2. ticket: /run/bbticket.der (pushed at runtime) or the image's copy
+#   2. ticket + sbl1 signature: /run/bbticket.der and /run/sbl1.blob (pushed
+#      at runtime) or the image's copies; personalize.py signs sbl1.mbn
 #   3. power, Sahara upload, QMI (n61-baseband-boot)
 #   4. gpsd.py, restarted when it exits
 #   modem-up          all of it (init starts it)
@@ -25,6 +26,11 @@ while [ ! -f "$fw/sbl1.mbn" ]; do
     micropython -X heapsize=8M "$share/fetch_fw.py" "$share/firmware.json" "$fw" || { gps "firmware fetch failed"; sleep 30; }
 done
 cp "$ticket" "$fw/bbticket.der"
+blob=
+for b in /run/sbl1.blob "$share/sbl1.blob"; do [ -f "$b" ] && { blob=$b; break; }; done
+if [ -z "$blob" ] || ! micropython "$share/personalize.py" "$fw/sbl1.mbn" "$blob"; then
+    echo "modem-up: sbl1 not personalized"; gps "no sbl1 signature"; exit 1
+fi
 
 gps "modem booting"
 if ! N61_BB_FW_DIR=$fw N61_SAHARA_BIN=/usr/libexec/n61-sahara /usr/libexec/n61-baseband-boot start; then
