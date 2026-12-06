@@ -1,31 +1,31 @@
-# GPS daemon: runs a periodic fix session on the modem's QMI LOC service and
-# keeps /run/gps.json up to date for the app:
+# GPS daemon: runs an auto-tracking fix session on the modem's QMI PDS (0x06)
+# service (MDM9625M / Mav10 exposes PDS, not LOC) and keeps /run/gps.json up to
+# date for the app:
 #   {"state": ..., "fix": bool, "lat":, "lon":, "alt":, "acc":, "speed":,
 #    "sats_seen":, "sats_used":, "utc":, "updated": unix time}
-# Raw indications are logged to stdout (the supervisor's log) for bring-up.
 #
 #   micropython gpsd.py [/dev/cdc-wdm0]
 import json
 import os
-import struct
 import sys
 import time
 
-from qmi import LOC, Qmi, QmiError
+from qmi import PDS, Qmi, QmiError
 
 DEV = sys.argv[1] if len(sys.argv) > 1 else "/dev/cdc-wdm0"
 OUT = "/run/gps.json"
-SESSION = 1
+CMD = "/run/gps.cmd"
 
-# QMI LOC (v02) messages and event mask bits
-INFORM_REVISION, REG_EVENTS, START, STOP = 0x0020, 0x0021, 0x0022, 0x0023
-IND_POSITION, IND_SV_INFO, IND_NMEA = 0x0024, 0x0025, 0x0026
-IND_ENGINE, IND_FIX_SESSION = 0x002B, 0x002C
-SET_OPERATION_MODE = 0x004A
-EV_POSITION, EV_SV_INFO, EV_NMEA, EV_ENGINE, EV_FIX_SESSION = 0x01, 0x02, 0x04, 0x80, 0x100
+# QMI PDS (0x06) messages
+PDS_SET_EVENT_REPORT = 0x0001
+PDS_EVENT_REPORT_IND = 0x0001
+PDS_SET_GPS_SERVICE_STATE = 0x0021
+PDS_SET_AUTO_TRACKING_STATE = 0x0031
 
 state = {"state": "starting", "fix": False, "lat": None, "lon": None, "alt": None, "acc": None,
          "speed": None, "sats_seen": None, "sats_used": None, "utc": None, "updated": None}
+gsv_counts = {}  # constellation talker (GP, GL, ...) -> satellites in view
+tracking = False
 
 
 def save(**kw):
@@ -37,18 +37,14 @@ def save(**kw):
     os.rename(tmp, OUT)
 
 
+def clear_fix(new_state):
+    gsv_counts.clear()
+    save(state=new_state, fix=False, lat=None, lon=None, alt=None, acc=None,
+         speed=None, sats_seen=None, sats_used=None, utc=None)
+
+
 def log(*a):
     print(*a)
-
-
-def f32(tlvs, t):
-    v = tlvs.get(t)
-    return struct.unpack("<f", v[:4])[0] if v and len(v) >= 4 else None
-
-
-def f64(tlvs, t):
-    v = tlvs.get(t)
-    return struct.unpack("<d", v[:8])[0] if v and len(v) >= 8 else None
 
 
 def nmea_coord(value, hemi):
@@ -63,81 +59,94 @@ def nmea_coord(value, hemi):
 
 def on_nmea(sentence):
     # $GPGGA,hhmmss.ss,lat,N,lon,E,fix,sats,hdop,alt,M,...
+    # $GPGSV / $GLGSV,total_msgs,msg_num,sats_in_view,...
+    # $GPRMC,hhmmss.ss,status,lat,N,lon,E,speed_knots,course,ddmmyy,...
     parts = sentence.split("*")[0].split(",")
-    kind = parts[0][3:]
+    if len(parts[0]) < 6:
+        return
+    talker, kind = parts[0][1:3], parts[0][3:]
     if kind == "GGA" and len(parts) > 9:
         fixq = int(parts[6] or 0)
         upd = {"sats_used": int(parts[7] or 0), "fix": fixq > 0}
-        if fixq > 0:
+        if fixq > 0 and parts[2] and parts[4]:
             upd.update(lat=nmea_coord(parts[2], parts[3]), lon=nmea_coord(parts[4], parts[5]),
                        alt=float(parts[9]) if parts[9] else None, state="fix")
         else:
             upd["state"] = "searching"
         save(**upd)
     elif kind == "GSV" and len(parts) > 3 and parts[2] == "1":
-        # total satellites in view, first sentence of each constellation's group
-        save(sats_seen=int(parts[3] or 0))
+        gsv_counts[talker] = int(parts[3] or 0)
+        save(sats_seen=sum(gsv_counts.values()))
+    elif kind == "RMC" and len(parts) > 7 and parts[2] == "A" and parts[7]:
+        save(speed=float(parts[7]) * 0.514444)
 
 
-def on_position(tlvs):
-    status = struct.unpack("<I", tlvs[0x01][:4])[0] if 0x01 in tlvs else None
-    lat, lon = f64(tlvs, 0x10), f64(tlvs, 0x11)
-    upd = {"acc": f32(tlvs, 0x12), "speed": f32(tlvs, 0x18)}
-    alt = f32(tlvs, 0x1B)
-    if alt is not None:
-        upd["alt"] = alt
-    utc = tlvs.get(0x25)
-    if utc and len(utc) >= 8:
-        upd["utc"] = struct.unpack("<Q", utc[:8])[0] // 1000
-    if status == 0 and lat is not None and lon is not None:
-        upd.update(lat=lat, lon=lon, fix=True, state="fix")
-    log("position status=%s lat=%s lon=%s acc=%s" % (status, lat, lon, upd["acc"]))
-    save(**upd)
+def set_tracking(q, cid, enable):
+    global tracking
+    if enable:
+        q.request(PDS, cid, PDS_SET_EVENT_REPORT, {0x10: b"\x01"})
+        try:
+            q.request(PDS, cid, PDS_SET_GPS_SERVICE_STATE, {0x01: b"\x01"})
+        except QmiError as e:
+            log("gps service on:", e)
+        try:
+            q.request(PDS, cid, PDS_SET_AUTO_TRACKING_STATE, {0x01: b"\x01"})
+        except QmiError as e:
+            log("auto tracking on:", e)
+        tracking = True
+        save(state="searching")
+        log("PDS tracking started")
+    else:
+        try:
+            q.request(PDS, cid, PDS_SET_AUTO_TRACKING_STATE, {0x01: b"\x00"})
+        except QmiError as e:
+            log("auto tracking off:", e)
+        try:
+            q.request(PDS, cid, PDS_SET_GPS_SERVICE_STATE, {0x01: b"\x00"})
+        except QmiError as e:
+            log("gps service off:", e)
+        try:
+            q.request(PDS, cid, PDS_SET_EVENT_REPORT, {0x10: b"\x00"})
+        except QmiError as e:
+            log("event report off:", e)
+        tracking = False
+        clear_fix("off")
+        log("PDS tracking stopped")
 
 
-def on_sv_info(tlvs):
-    v = tlvs.get(0x10)
-    if not v:
-        return
-    n = v[0]
-    seen = 0
-    for i in range(n):
-        off = 1 + i * 28
-        if off + 28 > len(v):
-            break
-        snr = struct.unpack_from("<f", v, off + 24)[0]
-        if snr > 0:
-            seen += 1
-    save(sats_seen=seen)
+def poll_cmd(q, cid):
+    try:
+        with open(CMD) as f:
+            cmd = f.read().strip().lower()
+        os.remove(CMD)
+    except OSError:
+        return False
+    if cmd in ("start", "enable", "on"):
+        set_tracking(q, cid, True)
+    elif cmd in ("stop", "disable", "off"):
+        set_tracking(q, cid, False)
+    elif cmd in ("reset", "restart"):
+        set_tracking(q, cid, False)
+        time.sleep(0.3)
+        set_tracking(q, cid, True)
+    else:
+        log("unknown cmd:", cmd)
+    return True
 
 
 def session(q):
-    cid = q.alloc(LOC)
-    log("LOC client", cid)
-    try:
-        q.request(LOC, cid, INFORM_REVISION, {0x01: struct.pack("<I", 2)})
-    except QmiError as e:
-        log("inform revision:", e)
-    q.request(LOC, cid, REG_EVENTS,
-              {0x01: struct.pack("<Q", EV_POSITION | EV_SV_INFO | EV_NMEA | EV_ENGINE | EV_FIX_SESSION)})
-    try:
-        q.request(LOC, cid, SET_OPERATION_MODE, {0x01: struct.pack("<I", 3)})  # standalone
-    except QmiError as e:
-        log("operation mode:", e)
-    # periodic fixes, intermediate reports on, one per second
-    q.request(LOC, cid, START, {0x01: bytes([SESSION]), 0x10: struct.pack("<I", 1),
-                                0x12: struct.pack("<I", 1), 0x13: struct.pack("<I", 1000)})
-    save(state="searching")
-    log("fix session started")
+    cid = q.alloc(PDS)
+    log("PDS client", cid)
+    set_tracking(q, cid, True)
     last = time.time()
     while True:
+        if poll_cmd(q, cid):
+            last = time.time()
         got = False
-        for svc, rcid, msgid, tlvs in q.indications(5000):
+        for svc, rcid, msgid, tlvs in q.indications(500):
             got = True
-            if svc != LOC:
-                continue
-            if msgid == IND_NMEA and 0x01 in tlvs:
-                s = tlvs[0x01].split(b"\0")[0].decode()
+            if tracking and svc == PDS and msgid == PDS_EVENT_REPORT_IND and 0x10 in tlvs:
+                s = tlvs[0x10].split(b"\0")[0].decode("ascii", "replace")
                 for line in s.split("\n"):
                     line = line.strip()
                     if line.startswith("$"):
@@ -145,17 +154,10 @@ def session(q):
                             on_nmea(line)
                         except (ValueError, IndexError):
                             pass
-            elif msgid == IND_POSITION:
-                on_position(tlvs)
-            elif msgid == IND_SV_INFO:
-                on_sv_info(tlvs)
-            elif msgid in (IND_ENGINE, IND_FIX_SESSION):
-                v = tlvs.get(0x01, b"")
-                log("%s %s" % ("engine" if msgid == IND_ENGINE else "session", v.hex()))
-            else:
-                log("ind %#06x %s" % (msgid, {k: v.hex() for k, v in tlvs.items()}))
             last = time.time()
-        if not got and time.time() - last > 60:
+            if poll_cmd(q, cid):
+                break
+        if tracking and not got and time.time() - last > 60:
             save(state="no reports")
 
 

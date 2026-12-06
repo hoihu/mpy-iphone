@@ -24,8 +24,10 @@ HELLO, HELLO_RESP, READ, END_TX, DONE, DONE_RESP = 0x01, 0x02, 0x03, 0x04, 0x05,
 RESET, RESET_RESP, READ64 = 0x07, 0x08, 0x12
 A_START, A_START_RSP, A_INFO, A_TICKET, A_DONE, A_RESULT, A_RESULT_ACK = 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6
 
-NAMES = {2: "qdsp6sw.mbn", 6: "apps.mbn", 8: "qdsp6sw.mbn", 21: "sbl1.mbn", 23: "rpm.mbn", 25: "tz.mbn",
-         28: "dsp3.mbn", 29: "acdb.mbn", 30: "wdt.mbn", 31: "mba.mbn", 0x43464700: "bbcfg.mbn"}
+NAMES = {2: "qdsp6sw.mbn", 6: "apps.mbn", 8: "qdsp6sw.mbn", 16: "efs1.bin", 17: "efs2.bin", 20: "efs3.bin",
+         21: "sbl1.mbn", 23: "rpm.mbn", 25: "tz.mbn", 28: "dsp3.mbn", 29: "acdb.mbn", 30: "wdt.mbn", 31: "mba.mbn",
+         0x43464700: "bbcfg.mbn"}
+OPTIONAL = (16, 17, 20, 0x50524f56, 0x43414c00)
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 fw = args[0]
@@ -48,6 +50,8 @@ termios.setraw(f.fileno())
 poller = select.poll()
 poller.register(f, select.POLLIN)
 files = {}
+xbuf = bytearray(65536)
+xmv = memoryview(xbuf)
 
 
 def log(*a):
@@ -103,12 +107,27 @@ def run(timeout=int(os.getenv("SAHARA_TIMEOUT") or 60000)):
             send(struct.pack("<12I", HELLO_RESP, 48, 2, 1, 0, mode, 0, 0, 0, 0, 0, 0))
         elif cmd in (READ, READ64):
             i, off, n = struct.unpack("<III" if cmd == READ else "<QQQ", body)
+            if i in OPTIONAL and i not in files:
+                name = NAMES.get(i)
+                try:
+                    if not name:
+                        raise OSError
+                    os.stat(fw + "/" + name)
+                except OSError:
+                    if off == 0 and n == 40:
+                        log("image %d (%#x): empty 40-byte MBN header" % (i, i))
+                        send(struct.pack("<10I", i, 3, 0, 0, 0, 0, 0, 0, 0, 0))
+                        continue
             src = image(i)
             src.seek(off)
-            data = src.read(n)
-            if len(data) != n:
-                raise OSError("image %d: read past the end (%d+%d)" % (i, off, n))
-            send(data)
+            rem = n
+            while rem > 0:
+                want = min(rem, len(xbuf))
+                got = src.readinto(xmv[:want])
+                if not got:
+                    raise OSError("image %d: read past the end (%d+%d)" % (i, off, n))
+                send(xmv[:got])
+                rem -= got
         elif cmd == END_TX:
             i, status = struct.unpack("<II", body[:8])
             log("END_IMAGE_TX image=%d status=%#x" % (i, status))
@@ -152,8 +171,8 @@ def run(timeout=int(os.getenv("SAHARA_TIMEOUT") or 60000)):
             if "--poke" in sys.argv:
                 poke()
         elif cmd == A_RESULT:
-            log("A5 result %s" % body.hex())
-            send(struct.pack("<II", A_RESULT_ACK, 8))
+            log("A5 result (%d bytes) %s" % (len(body), body[:32].hex()))
+            send(struct.pack("<III", A_RESULT_ACK, 12, 1))
         elif cmd == A_DONE:
             log("A4 done %s" % body.hex())
             send(struct.pack("<II", DONE, 8))

@@ -8,7 +8,7 @@
 import select
 import struct
 
-CTL, WDS, DMS, NAS, UIM, LOC = 0x00, 0x01, 0x02, 0x03, 0x0B, 0x10
+CTL, WDS, DMS, NAS, PDS, UIM, LOC = 0x00, 0x01, 0x02, 0x03, 0x06, 0x0B, 0x10
 
 
 class QmiError(Exception):
@@ -67,9 +67,19 @@ class Qmi:
     def _recv(self, timeout_ms):
         if not self.poll.poll(timeout_ms):
             return None
-        data = self.f.read(4096)  # cdc-wdm returns one QMUX message per read
-        if not data or data[0] != 0x01 or len(data) < 6:
+        # MicroPython's FileIO.read(n) loops until n bytes arrive, which would
+        # block on cdc-wdm after a single short QMUX packet. Read the 3-byte
+        # QMUX prefix (0x01, u16 len) first, then the exact remaining bytes.
+        hdr = self.f.read(3)
+        if not hdr or len(hdr) < 3 or hdr[0] != 0x01:
             return None
+        ln, = struct.unpack_from("<H", hdr, 1)
+        if ln < 5:
+            return None
+        rest = self.f.read(ln - 2)
+        if not rest or len(rest) < ln - 2:
+            return None
+        data = hdr + rest
         _, ln, flags, svc, cid = struct.unpack_from("<BHBBB", data)
         sdu = data[6:1 + ln]
         if svc == CTL:

@@ -368,7 +368,8 @@ int main(int argc, char **argv) {
 
         struct img_map *m = load_image((uint32_t)image_id, fw_dir);
         if (!m) {
-            if ((image_id == 0x50524f56 || image_id == 0x43414c00) && offset == 0 && length == 0x28) {
+            if ((image_id == 16 || image_id == 17 || image_id == 20 ||
+                 image_id == 0x50524f56 || image_id == 0x43414c00) && offset == 0 && length == 0x28) {
                 uint32_t hdr40[10];
                 memset(hdr40, 0, sizeof(hdr40));
                 hdr40[0] = (uint32_t)image_id;

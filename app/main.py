@@ -176,7 +176,7 @@ class Screen:
             self.gps_pos.set("%.5f %s  %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
                                                    abs(lon), "E" if lon >= 0 else "W"), FG)
         else:
-            color = WARN if state in ("searching", "starting") else (DIM if state in ("no ticket", "no modem") else BAD)
+            color = WARN if state in ("searching", "starting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
             self.gps_state.set(state, color)
             self.gps_pos.set("", FG)
         parts = []

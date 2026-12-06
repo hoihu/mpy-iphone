@@ -53,7 +53,9 @@ def request(bi, ecid, snum, gcid, nonce):
     }
     for k in ("BbProvisioningManifestKeyHash", "BbActivationManifestKeyHash", "BbCalibrationManifestKeyHash",
               "BbFactoryActivationManifestKeyHash", "BbFDRSecurityKeyHash", "BbSkeyId"):
-        if k in bi and bi[k] != b"":
+        # Keep empty data (e.g. BbFDRSecurityKeyHash on n61): TSS still needs the
+        # key present to emit tag 345, which sbl1/restoresbl1 require.
+        if k in bi:
             req[k] = bi[k]
     if nonce:
         req["BbNonce"] = nonce
