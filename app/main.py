@@ -10,6 +10,7 @@ import time
 import demo
 import fbdev
 import hw
+import sound_demo
 import sysinfo
 
 W, H = 750, 1334
@@ -317,11 +318,14 @@ def main():
     fb = hw.open_screen(sim=bool(sim_out))
     buf0 = fbdev.FB(None, W, H)
     buf1 = fbdev.FB(None, W, H)
-    bufs = (buf0, buf1)
+    buf2 = fbdev.FB(None, W, H)
+    bufs = (buf0, buf1, buf2)
     screen = Screen(buf0)
     gfx = demo.DemoScreen(buf1)
     gfx.draw_chrome()
     gfx.tick()
+    snd = sound_demo.SoundScreen(buf2)
+    snd.draw_chrome()
 
     page = 0
     num_pages = len(bufs)
@@ -376,13 +380,20 @@ def main():
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
-            else:
+            elif page == 1:
                 gfx.tick()
                 fb.blit(buf1, 0, 0)
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)
+            else:
+                snd.tick()
+                fb.blit(buf2, 0, 0)
+                draw_dots(fb, page, num_pages)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = max(5, 40 - frame_ms)
         else:
             timeout = -1
 
@@ -441,6 +452,11 @@ def main():
                                 screen.footer.set("Tap %d, %d" % (x, y), DIM)
                             elif page == 1:
                                 gfx.on_tap(x, y)
+                            elif page == 2:
+                                snd.on_tap(x, y)
+                                fb.blit(buf2, 0, 0)
+                                draw_dots(fb, page, num_pages)
+                                fb.show()
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
@@ -453,6 +469,8 @@ def main():
                                 last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
                         elif page == 1 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
+                        elif page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
                     power_off(fb, light)
