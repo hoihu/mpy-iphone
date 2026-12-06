@@ -1,0 +1,36 @@
+#!/bin/sh
+# Mount internal persistent storage (/dev/asp0n1p3 -> /data) so modem firmware,
+# tickets, Wi-Fi config and app data survive reboots.
+set -u
+mkdir -p /data
+modprobe -qb asp 2>/dev/null || true
+
+i=0
+while [ ! -b /dev/asp0n1p3 ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+if [ ! -b /dev/asp0n1p3 ]; then
+    echo unavailable > /run/storage.state
+    echo "storage-up: /dev/asp0n1p3 not found"
+    exit 1
+fi
+
+# Keep the Apple APFS container (p1) and boot partition (p2) read-only.
+for p in /dev/asp0n1p1 /dev/asp0n1p2; do
+    [ -b "$p" ] && blockdev --setro "$p" 2>/dev/null || true
+done
+blockdev --setrw /dev/asp0n1 2>/dev/null || true
+blockdev --setrw /dev/asp0n1p3 2>/dev/null || true
+
+if ! grep -q ' /data ' /proc/mounts; then
+    if ! mount -t ext4 -o rw,noatime,nodiratime /dev/asp0n1p3 /data; then
+        echo error > /run/storage.state
+        echo "storage-up: mount /dev/asp0n1p3 failed"
+        exit 1
+    fi
+fi
+
+mkdir -p /data/firmware/mav10 /data/secrets /data/var
+echo ready > /run/storage.state
+echo "storage-up: /data ready (/dev/asp0n1p3)"

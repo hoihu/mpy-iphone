@@ -4,35 +4,38 @@
 # /etc/wpa_supplicant.conf (baked into the image from secrets/). Re-run it
 # after pushing a new config: it stops the old supplicant first.
 set -u
-conf=/run/wpa_supplicant.conf
-[ -f "$conf" ] || conf=/etc/wpa_supplicant.conf
+conf=
+for c in /run/wpa_supplicant.conf /data/secrets/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
+    [ -f "$c" ] && { conf=$c; break; }
+done
 
 i=0
-while ! ls /sys/class/net | grep -q '^wlan' && [ "$i" -lt 60 ]; do sleep 1; i=$((i + 1)); done
+while ! ls /sys/class/net | grep -q '^wlan' && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
 ifc=$(ls /sys/class/net | grep -m1 '^wlan' || true)
 if [ -z "$ifc" ]; then
-    echo "wifi-up: no Wi-Fi interface after ${i}s"
+    echo "wifi-up: no Wi-Fi interface"
     echo nodev > /run/net/wifi-state
     exit 1
 fi
 echo "$ifc" > /run/net/wifi-ifc
 ip link set "$ifc" up
 
-if [ ! -f "$conf" ]; then
+if [ -z "$conf" ]; then
     echo "wifi-up: no network configured"
     echo noconfig > /run/net/wifi-state
     exit 0
 fi
 
-[ ! -f /run/wpa_supplicant.pid ] || kill "$(cat /run/wpa_supplicant.pid)" 2>/dev/null || true
-[ ! -f /run/udhcpc.pid ] || kill "$(cat /run/udhcpc.pid)" 2>/dev/null || true
-sleep 1
+stopped=0
+[ ! -f /run/wpa_supplicant.pid ] || { kill "$(cat /run/wpa_supplicant.pid)" 2>/dev/null || true; stopped=1; }
+[ ! -f /run/udhcpc.pid ] || { kill "$(cat /run/udhcpc.pid)" 2>/dev/null || true; stopped=1; }
+[ "$stopped" = 0 ] || sleep 0.3
 echo joining > /run/net/wifi-state
 wpa_supplicant -B -i "$ifc" -c "$conf" -P /run/wpa_supplicant.pid
 # -b: keep retrying in the background; the script records the address.
 udhcpc -i "$ifc" -b -S -p /run/udhcpc.pid -s /usr/share/udhcpc/default.script
 i=0
-while [ ! -s "/run/net/$ifc" ] && [ "$i" -lt 120 ]; do sleep 1; i=$((i + 1)); done
+while [ ! -s "/run/net/$ifc" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
 [ -s "/run/net/$ifc" ] || { echo "wifi-up: no address yet; udhcpc keeps trying"; exit 0; }
 echo connected > /run/net/wifi-state
 ip=$(cat "/run/net/$ifc")

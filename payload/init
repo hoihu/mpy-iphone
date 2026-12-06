@@ -1,8 +1,7 @@
 #!/bin/busybox sh
-# PID 1 of the mpy-iphone RAM system. Loads drivers, starts the USB session
-# (serial shell, USB network, SSH for `orchard exec/push`), Wi-Fi, and the
-# MicroPython app under its supervisor. Runs entirely from RAM: the phone's
-# internal storage is never mounted and is set read-only when it appears.
+# PID 1 of the mpy-iphone system. Starts the MicroPython UI immediately, then
+# brings up internal persistent storage (/data), USB session, Wi-Fi, and
+# modem/GPS in parallel for the fastest possible boot.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 /bin/busybox --install -s /bin
@@ -18,9 +17,15 @@ exec </dev/console >/dev/console 2>&1
 [ ! -f /etc/mpy-iphone.env ] || . /etc/mpy-iphone.env
 export TZ="${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}"
 
-# Drivers ask for helper modules (brcmfmac its vendor module) through the
-# kernel's module loader; devices that appear later (touch behind SmartIO)
-# get theirs from the uevent helper. Then load drivers for what is present.
+# Take over the display and start the MicroPython UI immediately (/dev/fb0 is
+# built-in, so the UI comes up before USB, Wi-Fi, or modem finish probing).
+for v in /sys/class/vtconsole/vtcon*; do
+    grep -qi 'frame buffer' "$v/name" 2>/dev/null && echo 0 > "$v/bind" 2>/dev/null || true
+done
+echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
+/usr/libexec/mpy-app run </dev/null >/dev/null 2>&1 &
+
+# Kernel module loader and hotplug helper for late-appearing devices (touch).
 echo /bin/modprobe > /proc/sys/kernel/modprobe
 [ ! -e /proc/sys/kernel/hotplug ] || echo /usr/libexec/module-hotplug > /proc/sys/kernel/hotplug
 coldplug() {
@@ -29,35 +34,25 @@ coldplug() {
     done
 }
 
-# Storage fence: this system never needs the internal disk (Omarchy lives
-# there). Mark it read-only as soon as the driver shows it.
+# Load critical drivers immediately and finish full coldplug in parallel.
 (
-    i=0
-    while [ "$i" -lt 90 ]; do
-        for d in /sys/class/block/asp* /sys/class/block/nvme*; do
-            [ -e "$d" ] && blockdev --setro "/dev/${d##*/}" 2>/dev/null || true
-        done
-        sleep 2
-        i=$((i + 1))
+    for mod in asp apple_z2 brcmfmac apple_baseband; do
+        modprobe -qb "$mod" 2>/dev/null || true
     done
+    coldplug
+    sleep 1
+    coldplug
 ) &
-# A second pass picks up devices whose parents needed a module first.
-( coldplug; sleep 3; coldplug ) &
+
+# Mount persistent /data (/dev/asp0n1p3), Wi-Fi, and modem/GPS in parallel.
+/usr/libexec/storage-up >/run/storage.log 2>&1 &
+/usr/libexec/wifi-up >/run/wifi.log 2>&1 &
+/usr/libexec/modem-up </dev/null >/run/modem.log 2>&1 &
 
 sh /usr/libexec/orchard/usb-session || echo 'USB session failed; see above'
 name=$(cat /etc/hostname)
 
-# The app owns the screen: stop the kernel's text console drawing over it.
-for v in /sys/class/vtconsole/vtcon*; do
-    grep -qi 'frame buffer' "$v/name" 2>/dev/null && echo 0 > "$v/bind" 2>/dev/null || true
-done
-echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null || true
-
-/usr/libexec/wifi-up >/run/wifi.log 2>&1 &
-/usr/libexec/mpy-app run </dev/null >/dev/null 2>&1 &
-/usr/libexec/modem-up </dev/null >/run/modem.log 2>&1 &
-
-echo "$name: RAM-only. USB root shell is unauthenticated; trusted host only."
+echo "$name: USB root shell is unauthenticated; trusted host only."
 [ ! -f /etc/motd ] || cat /etc/motd
 while :; do
     setsid -c sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1 || true

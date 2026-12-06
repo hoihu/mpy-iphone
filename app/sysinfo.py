@@ -124,3 +124,16 @@ def gps():
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def storage(path="/data"):
+    """dict: mounted (bool), total_gb, free_gb for persistent storage."""
+    if read("/run/storage.state") != "ready":
+        return {"mounted": False, "total_gb": None, "free_gb": None}
+    try:
+        st = os.statvfs(path)
+        total = st[0] * st[2] / (1024 ** 3)
+        free = st[0] * st[4] / (1024 ** 3)
+        return {"mounted": True, "total_gb": total, "free_gb": free}
+    except OSError:
+        return {"mounted": False, "total_gb": None, "free_gb": None}
