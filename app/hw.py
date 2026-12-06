@@ -140,6 +140,8 @@ class Touch:
     def __init__(self, path):
         self.path = path
         self.f = open(path, "rb")
+        self.poll = select.poll()
+        self.poll.register(self.f, select.POLLIN)
         self.x = self.y = None
         self.down = False
 
@@ -165,13 +167,13 @@ class Touch:
         return self.f.fileno()
 
     def read(self):
-        """Read what is pending (call after poll says so); list of finished taps."""
+        """Read what is pending without blocking; list of finished taps."""
         taps = []
-        data = self.f.read(EVENT_SIZE * 32)
-        if not data:
-            return taps
-        for i in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
-            _, _, typ, code, value = struct.unpack_from(EVENT, data, i)
+        while self.poll.poll(0):
+            data = self.f.read(EVENT_SIZE)
+            if not data or len(data) < EVENT_SIZE:
+                break
+            _, _, typ, code, value = struct.unpack_from(EVENT, data, 0)
             if typ == EV_ABS:
                 if code == ABS_MT_POSITION_X:
                     self.x = value
