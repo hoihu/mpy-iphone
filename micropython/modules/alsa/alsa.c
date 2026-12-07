@@ -10,6 +10,9 @@
 //   mic = alsa.PCM("/dev/snd/pcmC1D0c", rate=48000, channels=2)
 //   n = mic.readinto(buf)         # frames read into a bytearray (S16_LE)
 //
+//   alsa.channel(raw, 8, 4, mono)       # copy channel 4 of 8-channel frames
+//   pcm.write_mono(mono, 2.0)            # play mono S16_LE on all channels, gain 2
+//
 //   alsa.ctl(1, "Capture Volume")        # read a mixer control of card 1
 //   alsa.ctl(1, "Capture Volume", 40)    # write it (enums take the index)
 
@@ -262,6 +265,47 @@ static mp_obj_t alsa_pcm_readinto(mp_obj_t self_in, mp_obj_t buf_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(alsa_pcm_readinto_obj, alsa_pcm_readinto);
 
+// write_mono(buf, gain=1.0): play S16_LE mono samples on every channel,
+// scaled by gain and clipped; returns frames written
+static mp_obj_t alsa_pcm_write_mono(size_t n_args, const mp_obj_t *args) {
+    alsa_pcm_t *s = get_pcm(args[0]);
+    mp_buffer_info_t info;
+    mp_get_buffer_raise(args[1], &info, MP_BUFFER_READ);
+    double gain = n_args > 2 ? mp_obj_get_float(args[2]) : 1.0;
+    const uint8_t *in = info.buf;
+    size_t total = info.len / 2;
+    size_t chunk = 1024;
+    int16_t *buf = malloc(chunk * s->channels * sizeof(int16_t));
+    if (!buf) {
+        mp_raise_OSError(MP_ENOMEM);
+    }
+    int32_t g = (int32_t)(gain * 256.0);
+    size_t done = 0;
+    while (done < total) {
+        size_t n = total - done;
+        if (n > chunk) n = chunk;
+        for (size_t i = 0; i < n; i++) {
+            const uint8_t *q = in + (done + i) * 2;
+            int32_t v = (int16_t)(q[0] | (q[1] << 8));
+            v = (v * g) / 256;
+            if (v > 32767) v = 32767;
+            if (v < -32768) v = -32768;
+            for (unsigned int c = 0; c < s->channels; c++) {
+                buf[i * s->channels + c] = (int16_t)v;
+            }
+        }
+        int rc = pcm_write_frames(s, buf, n);
+        if (rc < 0) {
+            free(buf);
+            mp_raise_OSError(-rc);
+        }
+        done += n;
+    }
+    free(buf);
+    return mp_obj_new_int(done);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(alsa_pcm_write_mono_obj, 2, 3, alsa_pcm_write_mono);
+
 // tone(freq_hz, ms, vol=0.25, drain=True): play a smooth cosine-enveloped sine tone
 static mp_obj_t alsa_pcm_tone(size_t n_args, const mp_obj_t *args) {
     alsa_pcm_t *s = get_pcm(args[0]);
@@ -349,6 +393,7 @@ static MP_DEFINE_CONST_FUN_OBJ_1(alsa_pcm_close_obj, alsa_pcm_close);
 static const mp_rom_map_elem_t alsa_pcm_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_write), MP_ROM_PTR(&alsa_pcm_write_obj) },
     { MP_ROM_QSTR(MP_QSTR_readinto), MP_ROM_PTR(&alsa_pcm_readinto_obj) },
+    { MP_ROM_QSTR(MP_QSTR_write_mono), MP_ROM_PTR(&alsa_pcm_write_mono_obj) },
     { MP_ROM_QSTR(MP_QSTR_tone),  MP_ROM_PTR(&alsa_pcm_tone_obj) },
     { MP_ROM_QSTR(MP_QSTR_flush), MP_ROM_PTR(&alsa_pcm_flush_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&alsa_pcm_close_obj) },
@@ -362,6 +407,40 @@ static MP_DEFINE_CONST_OBJ_TYPE(
     make_new, alsa_pcm_make_new,
     locals_dict, &alsa_pcm_locals
 );
+
+// channel(raw, channels, index, out[, frames]): copy one channel of S16_LE
+// interleaved frames into out; returns the frames copied
+static mp_obj_t alsa_channel(size_t n_args, const mp_obj_t *args) {
+    mp_buffer_info_t in, out;
+    mp_get_buffer_raise(args[0], &in, MP_BUFFER_READ);
+    mp_int_t channels = mp_obj_get_int(args[1]);
+    mp_int_t index = mp_obj_get_int(args[2]);
+    mp_get_buffer_raise(args[3], &out, MP_BUFFER_WRITE);
+    if (channels <= 0 || index < 0 || index >= channels) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bad channel"));
+    }
+    size_t frames = in.len / ((size_t)channels * 2);
+    if (n_args > 4) {
+        mp_int_t want = mp_obj_get_int(args[4]);
+        if (want >= 0 && (size_t)want < frames) {
+            frames = (size_t)want;
+        }
+    }
+    if (frames > out.len / 2) {
+        frames = out.len / 2;
+    }
+    const uint8_t *p = (const uint8_t *)in.buf + (size_t)index * 2;
+    uint8_t *q = out.buf;
+    size_t step = (size_t)channels * 2;
+    for (size_t i = 0; i < frames; i++) {
+        q[0] = p[0];
+        q[1] = p[1];
+        q += 2;
+        p += step;
+    }
+    return mp_obj_new_int(frames);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(alsa_channel_obj, 4, 5, alsa_channel);
 
 // ctl(card, name[, value]): read or write the first value of a mixer control
 static mp_obj_t alsa_ctl(size_t n_args, const mp_obj_t *args) {
@@ -416,6 +495,7 @@ static const mp_rom_map_elem_t alsa_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_alsa) },
     { MP_ROM_QSTR(MP_QSTR_PCM),      MP_ROM_PTR(&alsa_pcm_type) },
     { MP_ROM_QSTR(MP_QSTR_ctl),      MP_ROM_PTR(&alsa_ctl_obj) },
+    { MP_ROM_QSTR(MP_QSTR_channel),  MP_ROM_PTR(&alsa_channel_obj) },
 };
 static MP_DEFINE_CONST_DICT(alsa_module_globals, alsa_module_globals_table);
 

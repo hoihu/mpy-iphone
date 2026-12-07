@@ -2,7 +2,9 @@
 # Features a live oscilloscope visualizer, 8 tappable pentatonic synth pads,
 # CHORD / MELODY buttons, and hardware Volume Up / Down control. MIC switches
 # the scope to the bottom microphone's live waveform, with a level meter for
-# each of the three built-in microphones.
+# each of the three built-in microphones. REC records the bottom microphone
+# (up to REC_MAX_S seconds, tap again to stop) and PLAY plays it back on the
+# speaker, normalized and scaled by the volume.
 import math
 import os
 import struct
@@ -31,6 +33,9 @@ ACCENT = 0x4FB3FF
 GOOD = 0x3DDC84
 WARN = 0xFFB020
 
+REC_MAX_S = 10
+REC_RATE = 48000
+
 PADS = (
     ("C4", 261.63, 0xFF5A5F),
     ("D4", 293.66, 0xFF8A3D),
@@ -58,6 +63,13 @@ class SoundScreen:
         self._btn_rects = []
         self.mic = None        # mic.Mic while the MIC button is on
         self.mic_scale = 400   # scope full scale in sample units (auto-ranging)
+        self.mode = None       # None, "rec" or "play"
+        self.rec_buf = None    # S16_LE mono, allocated by the first REC
+        self.rec_len = 0       # samples recorded
+        self.rec_peak = 1
+        self.rec_own_mic = False  # REC switched the microphones on itself
+        self.play_pos = 0
+        self.play_gain = 1.0
         # The PCM is opened by the first note and closed by close(): holding
         # it open keeps the speaker amp and audio clocks powered.
 
@@ -106,6 +118,11 @@ class SoundScreen:
             ("MELODY", MARGIN + bw + 20, by, bw, 76, GOOD),
             ("MIC", MARGIN + 2 * (bw + 20), by, bw, 76, 0xFF5A5F),
         ]
+        bw2 = (W - 2 * MARGIN - 20) // 2
+        self._btn_rects += [
+            ("REC", MARGIN, by + 94, bw2, 76, 0xFF5A5F),
+            ("PLAY", MARGIN + bw2 + 20, by + 94, bw2, 76, WARN),
+        ]
         for i in range(len(self._btn_rects)):
             self._draw_btn(i)
         self._draw_vol()
@@ -113,7 +130,9 @@ class SoundScreen:
     def _draw_btn(self, i):
         fb = self.fb
         name, x, y, w, h, col = self._btn_rects[i]
-        lit = name == "MIC" and self.mic is not None
+        lit = ((name == "MIC" and self.mic is not None)
+               or (name == "REC" and self.mode == "rec")
+               or (name == "PLAY" and self.mode == "play"))
         fb.rrect(x, y, w, h, 20, col)
         fb.rrect(x + 2, y + 2, w - 4, h - 4, 18, col if lit else CARD)
         tw, th = fb.measure(name, "sans")
@@ -165,6 +184,122 @@ class SoundScreen:
             y = int(mid - math.sin(self.phase + px * cycles * 0.025) * amp)
             fb.rect(x0 + px, y - 3, 5, 6, col)
 
+    def _draw_samples(self, buf, count, step, off, col):
+        """Scope: count S16 samples of buf, step bytes apart from byte off.
+        Returns the peak it drew."""
+        fb = self.fb
+        x0, y0, w, h = MARGIN + 14, 118, W - 2 * MARGIN - 28, 178
+        fb.rect(x0, y0, w, h, 0x090E1A)
+        mid = y0 + h // 2
+        fb.rect(x0, mid, w, 1, LINE)
+        half = h // 2 - 4
+        peak = 0
+        scale = self.mic_scale
+        for px in range(0, w, 4):
+            v = struct.unpack_from("<h", buf, (px * count // w) * step + off)[0]
+            a = -v if v < 0 else v
+            if a > peak:
+                peak = a
+            y = mid - v * half // scale
+            if y < y0:
+                y = y0
+            elif y > y0 + h - 4:
+                y = y0 + h - 4
+            fb.rect(x0 + px, y - 2, 3, 4, col)
+        # auto-range: jump up at once, come down slowly
+        self.mic_scale = max(200, peak, scale * 9 // 10)
+        return peak
+
+    def _redraw_buttons(self):
+        for i in range(len(self._btn_rects)):
+            self._draw_btn(i)
+        self._draw_status()
+        self._draw_vol()
+
+    def _rec_toggle(self):
+        if self.mode == "rec":
+            self._rec_stop()
+        else:
+            if self.mode == "play":
+                self._play_stop()
+            if self.mic is None:
+                self._mic_toggle()
+                self.rec_own_mic = self.mic is not None
+            if self.mic is not None:
+                if self.rec_buf is None:
+                    self.rec_buf = bytearray(REC_MAX_S * REC_RATE * 2)
+                self.rec_len = 0
+                self.rec_peak = 1
+                self.mode = "rec"
+                self.status = "REC 0.0s"
+        self._redraw_buttons()
+
+    def _rec_stop(self):
+        self.mode = None
+        if self.rec_own_mic:
+            self._mic_off()
+            self.rec_own_mic = False
+        self.status = "recorded %.1fs" % (self.rec_len / REC_RATE)
+
+    def _play_toggle(self):
+        if self.mode == "play":
+            self._play_stop()
+        elif self.rec_len == 0:
+            self.status = "nothing recorded"
+        else:
+            if self.mode == "rec":
+                self._rec_stop()
+            # the microphones would only hear the speaker
+            self._mic_off()
+            if self.pcm is None:
+                self._open_pcm()
+            if self.pcm:
+                self._set_play_gain()
+                self.play_pos = 0
+                self.mode = "play"
+                self.status = "PLAY 0.0s"
+        self._redraw_buttons()
+
+    def _set_play_gain(self):
+        # Bring the recording's peak (as the scope saw it) near full scale,
+        # then apply the volume: 0.25, the default, plays it at that level.
+        # At most 16x, so a recording of a silent room does not become a roar.
+        norm = min(16.0, 24000 / max(self.rec_peak, 1))
+        self.play_gain = norm * self.vol / 0.25
+
+    def _play_stop(self, drain=False):
+        self.mode = None
+        if self.pcm:
+            try:
+                # 100 ms of silence so the amplifier powers down without a pop
+                self.pcm.write(bytes(REC_RATE // 10 * 4))
+                if drain:
+                    self.pcm.flush()
+            except OSError:
+                pass
+        self.status = "recorded %.1fs" % (self.rec_len / REC_RATE)
+        self.wave_amp = 0.04
+
+    def _play_tick(self):
+        n = min(REC_RATE // 10, self.rec_len - self.play_pos)
+        if n <= 0:
+            self._play_stop(True)
+            self._redraw_buttons()
+            return
+        chunk = memoryview(self.rec_buf)[self.play_pos * 2:(self.play_pos + n) * 2]
+        try:
+            self.pcm.write_mono(chunk, self.play_gain)
+        except OSError as e:
+            self._play_stop()
+            self.status = "err %s" % e
+            self._redraw_buttons()
+            return
+        self._draw_samples(chunk, n, 2, 0, WARN)
+        self.play_pos += n
+        if self.play_pos * 10 // REC_RATE % 5 == 0:
+            self.status = "PLAY %.1fs" % (self.play_pos / REC_RATE)
+            self._draw_status()
+
     def _mic_toggle(self):
         if self.mic is not None:
             self._mic_off()
@@ -190,6 +325,8 @@ class SoundScreen:
             except OSError:
                 pass
             self.mic = None
+            if self.mode == "rec":
+                self.mode = None
             self.status = "tap a pad"
             self.wave_amp = 0.04
 
@@ -207,28 +344,22 @@ class SoundScreen:
             return
         if got <= 0:
             return
-        x0, y0, w, h = MARGIN + 14, 118, W - 2 * MARGIN - 28, 178
-        fb.rect(x0, y0, w, h, 0x090E1A)
-        mid = y0 + h // 2
-        fb.rect(x0, mid, w, 1, LINE)
         step = mic.BUS_SLOTS * 2
         off = mic.SLOTS["bottom"] * 2
-        half = h // 2 - 4
-        peak = 0
-        scale = self.mic_scale
-        for px in range(0, w, 4):
-            v = struct.unpack_from("<h", raw, (px * got // w) * step + off)[0]
-            a = -v if v < 0 else v
-            if a > peak:
-                peak = a
-            y = mid - v * half // scale
-            if y < y0:
-                y = y0
-            elif y > y0 + h - 4:
-                y = y0 + h - 4
-            fb.rect(x0 + px, y - 2, 3, 4, 0xFF5A5F)
-        # auto-range: jump up at once, come down slowly
-        self.mic_scale = max(200, peak, scale * 9 // 10)
+        peak = self._draw_samples(raw, got, step, off, 0xFF5A5F)
+        if self.mode == "rec":
+            room = memoryview(self.rec_buf)[self.rec_len * 2:]
+            before = self.rec_len
+            self.rec_len += alsa.channel(raw, mic.BUS_SLOTS, mic.SLOTS["bottom"], room, got)
+            if peak > self.rec_peak:
+                self.rec_peak = peak
+            if self.rec_len >= REC_MAX_S * REC_RATE or self.rec_len == before:
+                self._rec_stop()
+                self._redraw_buttons()
+                return
+            if self.rec_len * 10 // REC_RATE != before * 10 // REC_RATE:
+                self.status = "REC %.1fs" % (self.rec_len / REC_RATE)
+                self._draw_status()
         # level meters, -72 dBFS .. -12 dBFS (a quiet room to a loud voice)
         mw = (W - 2 * MARGIN - 40) // 3
         my = H - 104
@@ -252,10 +383,12 @@ class SoundScreen:
 
     def close(self):
         """Release the speaker and the microphones (leaving the page, display off)."""
-        if self.mic is not None:
+        if self.mode == "play":
+            self._play_stop()
+        if self.mic is not None or self.mode:
             self._mic_off()
-            self._draw_btn(2)
-            self._draw_vol()
+            self.mode = None
+            self._redraw_buttons()
         if self.pcm:
             try:
                 self.pcm.close()
@@ -267,6 +400,8 @@ class SoundScreen:
 
     def adjust_volume(self, delta):
         self.vol = min(0.8, max(0.05, self.vol + delta))
+        if self.mode == "play":
+            self._set_play_gain()
         self._draw_vol()
 
     def _play_note(self, idx, ms=180, drain=True):
@@ -299,7 +434,15 @@ class SoundScreen:
         for name, bx, by, bw, bh, _ in self._btn_rects:
             if bx <= x <= bx + bw and by <= y <= by + bh:
                 if name == "MIC":
+                    if self.mode == "rec":
+                        self._rec_stop()
+                    self.rec_own_mic = False
                     self._mic_toggle()
+                    self._redraw_buttons()
+                elif name == "REC":
+                    self._rec_toggle()
+                elif name == "PLAY":
+                    self._play_toggle()
                 elif name == "CHORD":
                     notes = (0, 2, 3, 5)
                     for k, idx in enumerate(notes):
@@ -320,7 +463,9 @@ class SoundScreen:
             old = self.active_pad
             self.active_pad = -1
             self._draw_pad(old)
-        if self.mic is not None:
+        if self.mode == "play":
+            self._play_tick()
+        elif self.mic is not None:
             self._mic_tick()
         else:
             self._draw_wave()
