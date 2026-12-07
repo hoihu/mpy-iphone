@@ -1,95 +1,135 @@
 # mpy-iphone
 
-One MicroPython program as the whole user space of an iPhone 6 (n61), booted
-from RAM with [Orchard](https://github.com/OrchardLinux/orchard): a Linux
-kernel for the drivers (display, touch, Wi-Fi, battery), BusyBox, and
-MicroPython's unix port running `app/main.py`. No desktop, nothing else.
-The phone's internal storage (and whatever is installed there) is never
-mounted; it is set read-only when it appears.
+A standalone MicroPython userspace for the iPhone 6 (`n61`), running directly on
+an [Orchard](https://github.com/OrchardLinux/orchard) Linux kernel and BusyBox
+with no desktop environment, systemd, or Linux distribution underneath.
+
+## Boot process
+
+The iPhone 6's BootROM only boots Apple-signed images untethered, so every cold
+boot starts tethered from DFU mode over USB (`tools/launch.sh`, ~13 s):
+
+```text
+DFU (USB) ─► gaster (checkm8) ─► patched iBSS / iBEC ─► m1n1
+                                                          │
+                     reads /dev/asp0n1p2 (FAT32 boot) ◄───┘
+                     linux + initrd + t7000-n61.dtb
+                                  │
+                                  ▼
+                       Linux kernel + /init
+                       ├── unblanks /dev/fb0 and starts main.py immediately
+                       ├── mounts /dev/asp0n1p3 (ext4) at /data
+                       ├── brings up Wi-Fi (wpa_supplicant + udhcpc + SSH)
+                       ├── boots MDM9625M modem offline from /data/firmware/mav10
+                       │   and starts QMI PDS GPS daemon (gpsd.py)
+                       └── starts USB serial/NCM session
+```
+
+Once `m1n1` hands off to Linux (~13 s), the USB cable can be unplugged: the
+phone finishes booting from internal flash and runs untethered on battery.
+
+### Internal storage layout (`/dev/asp0n1`)
+
+| Partition | Format | Role |
+|---|---|---|
+| `asp0n1p1` | APFS | Apple boot container (kept read-only) |
+| `asp0n1p2` | FAT32 | Boot partition (`mpy-iphone/{linux,initrd,t7000-n61.dtb}`, `loader/entries/mpy-iphone.conf`; kept read-only after install) |
+| `asp0n1p3` | ext4 | Persistent `/data` (~56.5 GB): cached Mav10 modem firmware (`/data/firmware/mav10`), Wi-Fi/TSS secrets (`/data/secrets`), and app data (`/data/var`) |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `app/` | The MicroPython program. `main.py` is started by the supervisor. |
-| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary, with the C modules in `modules/` (`fbdev`: fast framebuffer drawing). |
-| `payload/` | The Orchard RAM payload: `init` (PID 1), `orchard.toml`, `rootfs/` (supervisor, Wi-Fi bring-up, DHCP script). |
-| `tools/` | Build, boot, deploy, preview. |
-| `vendor/m1n1/` | The orchard#589 workaround patch for m1n1 (the binaries are not committed; see below). |
-| `secrets/` | Git-ignored: the Wi-Fi config `tools/wifi.sh` writes. |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`). |
+| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
+| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI and iPhone 6 CS35L19 speaker audio). |
+| `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
+| `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`). |
+| `tools/` | Build, flash install, DFU launch, live deploy, shell, and preview scripts. |
+| `vendor/m1n1/` | The orchard#589 workaround patch for `m1n1` (binaries are git-ignored; see below). |
+| `secrets/` | Git-ignored per-device Wi-Fi and modem TSS files. |
 
 ## Workflow
 
-The phone boots tethered: a cold boot needs the Mac and DFU mode, every time
-the phone has been off. Everything else happens on the running system, so the
-development loop never needs DFU:
+Cold boot from DFU (only needed after a power-off):
 
 ```sh
-tools/sim.sh               # preview the app without the phone: build/screen.png
-tools/deploy.sh            # push app/ to the running phone, restart the app (~4 s)
-tools/deploy.sh --rootfs   # also push MicroPython and the system scripts (~25 s over serial)
-tools/screenshot.sh        # what the phone shows now: build/phone-screen.png
-tools/shell.sh 'mpy-app log 20'   # run commands on the phone; no argument: interactive SSH shell
-tools/wifi.sh SSID_FILE PASSWORD_FILE   # set Wi-Fi (applied live when the phone runs)
+tools/launch.sh            # fastest (~13 s): DFU -> m1n1 -> boot /dev/asp0n1p2 from flash
+tools/boot.sh              # (~20 s): build and upload the RAM image over USB instead
 ```
 
-On the phone, `mpy-app restart|stop|start|reset|log [N]` controls the app.
-Its output goes to `/run/app.log`. A crashing app is restarted after 1 s.
+Day-to-day development on the running phone (no DFU needed):
+
+```sh
+tools/deploy.sh            # push app/ to the running phone and restart main.py (~4 s)
+tools/deploy.sh --rootfs   # also sync MicroPython and system scripts into RAM
+tools/install-boot.sh      # update kernel/initrd/DTB on /dev/asp0n1p2 for tools/launch.sh
+tools/shell.sh 'mpy-app log 20'   # run a command on the phone (no arg: interactive SSH)
+tools/screenshot.sh        # capture /dev/fb0 to build/phone-screen.png
+tools/sim.sh               # render off-screen preview without the phone: build/screen.png
+tools/wifi.sh SSID_FILE PASSWORD_FILE   # configure Wi-Fi
+```
+
+On the phone, `mpy-app restart|stop|start|reset|log [N]` controls `main.py`
+(logs in `/run/app.log`).
 
 ### Reaching the phone
 
-The tools pick the first route that works (`MPY_TRANSPORT=auto`, see
-`tools/env.sh`):
+The tools pick the first working route (`MPY_TRANSPORT=auto`, see `tools/env.sh`):
 
 | Route | How | Notes |
 |---|---|---|
-| Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | Works with the cable unplugged. `wifi-up` starts SSH on the Wi-Fi address once there is a lease. |
-| USB SSH | default when 172.16.42.1:22 answers | Orchard's USB session (NCM network + Dropbear). |
-| USB serial | fallback, `tools/serial.py 'CMD'` | Root shell on the phone's `/dev/ttyGS0`; needs no network. Files go with `orchard push/pull --serial`. |
+| Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | Works unplugged once Wi-Fi has a lease. |
+| USB SSH | default when `172.16.42.1:22` answers | Orchard's USB NCM + Dropbear session. |
+| USB serial | fallback, `tools/serial.py 'CMD'` | Root shell on `/dev/ttyGS0`; files via `orchard push/pull --serial`. |
 
-**macOS Local Network permission:** an app without it gets "No route to
-host" for every address on the LAN and on the phone's USB network, even
-though Terminal reaches them. Turn the app on under System Settings → Privacy &
-Security → Local Network (and restart it); until then the tools use serial.
+**macOS Local Network permission:** an app without it gets "No route to host"
+for LAN/USB addresses; enable it under System Settings → Privacy & Security →
+Local Network (and restart), or let the tools fall back to serial.
 
-Only a new kernel or new kernel modules need a cold boot:
+## UI & MicroPython APIs
 
-```sh
-tools/build.sh        # build the RAM image without touching the phone
-tools/boot.sh         # build, then wait up to 15 min for DFU mode and boot
-```
+`app/main.py` provides a 4-page finger-tracking horizontal pager:
 
-`boot.sh` uses Orchard's `ibss` route (the Pongo routes fail for this
-phone on this Mac) and a patched m1n1. A boot takes about a minute, 21 s of
-it on the device.
+- **Page 0 (left) — Rear LED & Haptics** (`app/flashlight.py`): controls the
+  real rear True Tone dual LED (`DUAL`, `COOL`, `WARM`, `SOS` strobe; Volume
+  +/- adjusts brightness) and the DRV2604 haptic motor (`CLICK`, `BUZZ`).
+- **Page 1 (home) — Status**: Retina anti-aliased clock, battery, Wi-Fi, GPS,
+  `/data` disk space, ambient light (`lux`), and system stats.
+- **Page 2 — Graphics Demo** (`app/demo.py`): 30 FPS `fbdev` showcase
+  (`3D CUBE`, `PLASMA`, `SPARKS`; Volume +/- switches modes).
+- **Page 3 — Sound Synth** (`app/sound_demo.py`): live waveform scope, 8
+  pentatonic synth pads, `CHORD`/`MELODY`, and Volume +/- control over the
+  onboard CS35L19 speaker.
 
-## The app
+Hardware controls: **Home** toggles the display on/off; holding **Power** for
+2 s flushes `/data` and cleanly powers off the phone.
 
-`app/main.py` is a status screen: clock (from the boot chain's RTC; set
-`TZ` in `/etc/mpy-iphone.env`, default Central European time),
-battery (level, status, voltage, current, temperature), Wi-Fi (state, SSID,
-signal, address) and system (uptime, load, free memory, draw time). It redraws
-only what changed and wakes once a second; a tap switches the backlight off,
-and while it is off the app sleeps until the next tap.
+### Built-in C modules & Python libraries
 
-Drawing goes through the `fbdev` C module:
-
-```python
-import fbdev
-fb = fbdev.FB()                  # /dev/fb0; fbdev.FB(None, 750, 1334) off-screen
-fb.fill(0x000000)
-fb.rect(x, y, w, h, 0xff0000)    # filled
-fb.frame(x, y, w, h, 0xffffff, 2)
-fb.text("hi", x, y, 0xffffff, 4, 0x000000)   # 8x8 font, scale 4, optional bg
-fb.show()                        # copy the changed rectangle to the screen
-fb.save_ppm("/run/screen.ppm")
-```
+- `fbdev`: `/dev/fb0` drawing (`fill`, `rect`, `rrect`, `gradient`, `frame`,
+  `blit`, `measure`, `text` with `"pixel"`, `"sans"`, `"sans_lg"`, `"mono"`,
+  `"clock"` anti-aliased fonts, `show`, `save_ppm`).
+- `alsa`: zero-dependency Linux ALSA PCM playback (`alsa.PCM`, `write`, `tone`,
+  `flush`) driving the iPhone 6's CS35L19 speaker.
+- `gpio` / `i2c`: Linux `/dev/gpiochip*` (v2) and `/dev/i2c-*` (`I2C_RDWR`) C
+  modules.
+- `gps` (`app/gps.py`): sync and `asyncio` API over `gpsd.py` (QMI PDS).
+- `buttons` (`app/buttons.py`): sync and `asyncio` API for all 5 `gpio-keys`
+  buttons (`mute`, `vol_down`, `vol_up`, `power`, `home`).
+- `torch` (`app/torch.py`): rear LM3564 True Tone LED over bit-banged
+  `ISP_I2C0` (GPIOs 187/186 + GPIO 8).
+- `haptic` (`app/haptic.py`): DRV2604 LRA motor (`i2c-1 @ 0x5a`, GPIO 76).
+- `als` (`app/als.py`): CT819 / TSL2581 ambient light sensor (`0x29`, GPIOs
+  65/64).
+- `pmu` (`app/pmu.py`): kernel-exposed D2186 PMU ADC, RTC, baseband power, and
+  PMU GPIOs.
 
 ## m1n1
 
-Orchard 0.3.20's published m1n1 puts the ECID into its USB serial string,
+Orchard 0.3.20's published `m1n1` puts the ECID into its USB serial string,
 which hangs USB on the A8 ([orchard#589](https://github.com/OrchardLinux/orchard/issues/589)).
-`vendor/m1n1/revert-ec086bf1.diff` reverts that commit on m1n1 `6dde8683`.
+`vendor/m1n1/revert-ec086bf1.diff` reverts that commit on `m1n1` `6dde8683`.
 Build it with Orchard's recipe in an Orchard checkout:
 
 ```sh
