@@ -2,6 +2,7 @@
 #   Page 0 (left):  Rear True Tone LED & DRV2604 Haptics
 #   Page 1 (home):  Phone-style status bar, Retina clock, MicroPython emblem, dock
 #   Page 2:         Interactive 3-mode fbdev graphics demo
+#   Page 4 (right): Arcade: three games (games.py)
 #   Page 3:         CS35L19 speaker sound synthesizer
 # Swipe down from any page to pull down the detailed Battery / Wi-Fi / GPS / System shade.
 # Swipe left/right to slide between pages; Home toggles display; hold Power 2s to power off.
@@ -13,6 +14,7 @@ import time
 import als
 import demo
 import fbdev
+import games
 import flashlight
 import gps
 import hw
@@ -207,19 +209,20 @@ class HomeScreen:
         fb.text(cue, px + 20, py + 10, DIM, 1, None, "mono")
         self.cue_rect = (px, py, pill_w, 42)
 
-        # Bottom frosted dock (3 tappable shortcuts: Torch, Details, Demo)
+        # Bottom frosted dock (4 tappable shortcuts: Torch, Details, Demo, Arcade)
         dock_x, dock_y, dock_w, dock_h = MARGIN, 1088, W - 2 * MARGIN, 118
         fb.rrect(dock_x, dock_y, dock_w, dock_h, 34, CARD_HI)
         fb.rrect(dock_x + 1, dock_y + 1, dock_w - 2, dock_h - 2, 33, CARD)
 
         btn_gap = 18
-        btn_w = (dock_w - 4 * btn_gap) // 3
+        btn_w = (dock_w - 5 * btn_gap) // 4
         btn_h = dock_h - 28
         btn_y = dock_y + 14
         items = (
             ("Torch", WARN, "torch"),
             ("Details", ACCENT, "shade"),
             ("Demo", GOOD, "demo"),
+            ("Arcade", 0xFF2B8A, "arcade"),
         )
         self.dock_btns = []
         for idx, (label, col, action) in enumerate(items):
@@ -622,8 +625,9 @@ def main():
     buf1 = fbdev.FB(None, W, H)   # Page 1 (home): MicroPython Home Screen
     buf2 = fbdev.FB(None, W, H)   # Page 2: Graphics Demo
     buf3 = fbdev.FB(None, W, H)   # Page 3: Sound Synth
+    buf4 = fbdev.FB(None, W, H)   # Page 4: Arcade
     buf_shade = fbdev.FB(None, W, H)  # Pull-down Status Shade
-    bufs = (buf0, buf1, buf2, buf3)
+    bufs = (buf0, buf1, buf2, buf3, buf4)
 
     torch = flashlight.FlashlightScreen(buf0, light)
     torch.draw_chrome()
@@ -634,6 +638,10 @@ def main():
     gfx.tick()
     snd = sound_demo.SoundScreen(buf3)
     snd.draw_chrome()
+    arcade = games.ArcadeScreen(buf4)
+    arcade.screen = fb
+    arcade.tick()
+    game_due = time.ticks_ms()   # next game frame (the arcade runs at 60 fps)
 
     page = 1  # default home screen
     num_pages = len(bufs)
@@ -730,13 +738,28 @@ def main():
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)
-            else:
+            elif page == 3:
                 snd.tick()
                 fb.blit(buf3, 0, 0)
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 40 - frame_ms)
+            elif arcade.active and time.ticks_diff(game_due, t0) > 0:
+                # woken early by a touch: take the input, keep the frame rate
+                timeout = time.ticks_diff(game_due, t0)
+            else:
+                arcade.tick()
+                arcade.present(fb)
+                if not arcade.capturing:
+                    draw_dots(fb, page, num_pages)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                game_due = time.ticks_add(t0, 16)
+                if arcade.active:
+                    timeout = max(1, time.ticks_diff(game_due, time.ticks_ms()))
+                else:
+                    timeout = max(5, 33 - frame_ms)
         else:
             timeout = -1
 
@@ -770,6 +793,11 @@ def main():
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
+                        if page == 4 and arcade.capturing and not shade_open:
+                            # a game owns the screen: no swipes, taps go to it
+                            if kind == "tap":
+                                arcade.on_tap(g[1], g[2])
+                            continue
                         if kind == "vdrag":
                             dy = g[1]
                             if shade_drag_y is None:
@@ -806,6 +834,8 @@ def main():
                                     gfx.tick()
                                 elif page == 2:
                                     update_status(time.time())
+                                elif page == 3:
+                                    arcade.tick()
                             dx = g[1]
                             raw = -page * W + dx
                             if raw > 0:
@@ -829,6 +859,8 @@ def main():
                             animate_to_page(fb, bufs, cur, target)
                             if page == 3 and target != 3:
                                 snd.close()
+                            if page == 4 and target != 4:
+                                arcade.leave()
                             page = target
                         elif kind == "tap":
                             x, y = g[1], g[2]
@@ -851,6 +883,10 @@ def main():
                                     gfx.tick()
                                     animate_to_page(fb, bufs, -page * W, 2)
                                     page = 2
+                                elif act == "arcade":
+                                    arcade.tick()
+                                    animate_to_page(fb, bufs, -page * W, 4)
+                                    page = 4
                             elif page == 2:
                                 gfx.on_tap(x, y)
                             elif page == 3:
@@ -858,6 +894,10 @@ def main():
                                 fb.blit(buf3, 0, 0)
                                 draw_dots(fb, page, num_pages)
                                 fb.show()
+                            elif page == 4:
+                                arcade.on_tap(x, y)
+                    if page == 4:
+                        arcade.set_touch(touch.down, touch.x, touch.y)
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
@@ -872,6 +912,7 @@ def main():
                                 # off, GPS tracking stopped, speaker released,
                                 # and the system suspends (see may_suspend).
                                 torch.leave()
+                                arcade.leave()
                                 light.off()
                                 gps_tracking(False)
                                 snd.close()

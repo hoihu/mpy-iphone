@@ -1,0 +1,284 @@
+# Shared pieces for the arcade games (games.py): input state, particles,
+# floating text, screen shake, non-blocking haptics, best scores, and a few
+# drawing helpers on top of fbdev's shapes (tri/quad/line/disc/ring/glow).
+import json
+import math
+import random
+import time
+
+W, H = 750, 1334
+
+SCORES = ("/data/var/games.json", "/run/games.json")
+
+rnd = random.random
+
+
+def uniform(a, b):
+    return a + (b - a) * rnd()
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def clamp(v, lo, hi):
+    return lo if v < lo else (hi if v > hi else v)
+
+
+def mix(c0, c1, t):
+    """Blend two 0xRRGGBB colours, t = 0..1."""
+    t = clamp(t, 0.0, 1.0)
+    r = int(((c0 >> 16) & 255) * (1 - t) + ((c1 >> 16) & 255) * t)
+    g = int(((c0 >> 8) & 255) * (1 - t) + ((c1 >> 8) & 255) * t)
+    b = int((c0 & 255) * (1 - t) + (c1 & 255) * t)
+    return (r << 16) | (g << 8) | b
+
+
+def scale(c, k):
+    """Colour times k (0..1+), clipped."""
+    r = min(255, int(((c >> 16) & 255) * k))
+    g = min(255, int(((c >> 8) & 255) * k))
+    b = min(255, int((c & 255) * k))
+    return (r << 16) | (g << 8) | b
+
+
+def hsv(h, s=1.0, v=1.0):
+    h = (h % 1.0) * 6.0
+    i = int(h)
+    f = h - i
+    p, q, t = v * (1 - s), v * (1 - s * f), v * (1 - s * (1 - f))
+    r, g, b = ((v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q))[i % 6]
+    return (int(r * 255) << 16) | (int(g * 255) << 8) | int(b * 255)
+
+
+class Touch:
+    """Finger state for a frame: down, x, y, and press/release edges."""
+
+    def __init__(self):
+        self.down = False
+        self.x = W // 2
+        self.y = H - 300
+        self.pressed = False
+        self.released = False
+        self._was = False
+
+    def update(self, down, x, y):
+        self.down = bool(down)
+        if x is not None:
+            self.x = x
+        if y is not None:
+            self.y = y
+
+    def frame(self):
+        """Call once per frame, before the game reads the edges."""
+        self.pressed = self.down and not self._was
+        self.released = self._was and not self.down
+        self._was = self.down
+
+
+class Buzz:
+    """Haptic pulses that never block a frame: start now, stop in a later tick."""
+
+    def __init__(self):
+        self.h = None
+        self.until = 0
+        try:
+            import haptic
+            self.h = haptic._get()
+            if not self.h.ok:
+                self.h = None
+        except Exception:
+            self.h = None
+
+    def pulse(self, ms=30, strength=0.8):
+        if self.h is None:
+            return
+        try:
+            val = max(0x88, min(0xFF, 0x80 + int(strength * 0x7F)))
+            self.h.en.value(1)
+            self.h.bus.writeto_mem(self.h.addr, 0x01, b"\x05")
+            self.h.bus.writeto_mem(self.h.addr, 0x02, bytes([val]))
+            self.until = time.ticks_add(time.ticks_ms(), ms)
+        except Exception:
+            self.h = None
+
+    def tick(self):
+        if self.until and time.ticks_diff(time.ticks_ms(), self.until) >= 0:
+            self.stop()
+
+    def stop(self):
+        if self.h is None or not self.until:
+            return
+        self.until = 0
+        try:
+            self.h.bus.writeto_mem(self.h.addr, 0x02, b"\x80")
+            self.h.bus.writeto_mem(self.h.addr, 0x01, b"\x40")
+            self.h.en.value(0)
+        except Exception:
+            self.h = None
+
+
+class Shake:
+    def __init__(self):
+        self.amp = 0.0
+        self.x = 0
+        self.y = 0
+
+    def kick(self, amp):
+        self.amp = max(self.amp, amp)
+
+    def tick(self, dt):
+        if self.amp < 0.5:
+            self.amp = 0.0
+            self.x = self.y = 0
+            return
+        self.x = int(uniform(-self.amp, self.amp))
+        self.y = int(uniform(-self.amp, self.amp))
+        self.amp *= math.exp(-dt * 9.0)
+
+
+class Particles:
+    """Sparks (streaks), dots, shards (spinning triangles) and soft glows.
+    Each particle: [x, y, vx, vy, life, max_life, color, size, kind, angle, spin]."""
+
+    SPARK, DOT, SHARD, GLOW, RING = 0, 1, 2, 3, 4
+
+    def __init__(self, limit=420):
+        self.p = []
+        self.limit = limit
+        self.gravity = 0.0
+        self.drag = 1.5
+
+    def add(self, x, y, vx, vy, life, color, size=4, kind=0, spin=0.0):
+        if len(self.p) >= self.limit:
+            self.p.pop(0)
+        self.p.append([x, y, vx, vy, life, life, color, size, kind, rnd() * 6.28, spin])
+
+    def burst(self, x, y, color, n=24, speed=520, life=0.7, size=4, kind=0, spread=6.2832, angle=0.0):
+        for _ in range(n):
+            a = angle + (rnd() - 0.5) * spread
+            v = speed * (0.25 + 0.75 * rnd())
+            self.add(x, y, math.cos(a) * v, math.sin(a) * v, life * (0.5 + 0.5 * rnd()),
+                     color, size * (0.6 + 0.8 * rnd()), kind, uniform(-14, 14))
+
+    def ring(self, x, y, color, radius=120, life=0.45, thick=6):
+        # a shockwave: radius grows to `radius` over its life
+        self.add(x, y, 0, 0, life, color, radius, self.RING, thick)
+
+    def tick(self, dt):
+        g = self.gravity * dt
+        d = math.exp(-self.drag * dt)
+        keep = []
+        for q in self.p:
+            q[4] -= dt
+            if q[4] <= 0:
+                continue
+            q[2] *= d
+            q[3] = q[3] * d + g
+            q[0] += q[2] * dt
+            q[1] += q[3] * dt
+            q[9] += q[10] * dt
+            keep.append(q)
+        self.p = keep
+
+    def draw(self, fb, ox=0, oy=0):
+        cos, sin = math.cos, math.sin
+        for q in self.p:
+            x, y, vx, vy, life, ml, col, size, kind, ang, spin = q
+            f = life / ml
+            x += ox
+            y += oy
+            if kind == 0:     # spark: a streak along the velocity, fading
+                c = scale(col, 0.35 + 0.65 * f)
+                fb.line(x, y, x - vx * 0.035, y - vy * 0.035, c, max(1.5, size * f))
+            elif kind == 1:   # dot
+                fb.disc(x, y, max(1.0, size * f), scale(col, 0.4 + 0.6 * f))
+            elif kind == 2:   # shard: a spinning triangle
+                s = size
+                c = scale(col, 0.45 + 0.55 * f)
+                fb.tri(x + cos(ang) * s, y + sin(ang) * s,
+                       x + cos(ang + 2.4) * s * 0.7, y + sin(ang + 2.4) * s * 0.7,
+                       x + cos(ang + 4.0) * s * 0.9, y + sin(ang + 4.0) * s * 0.9, c)
+            elif kind == 3:   # glow
+                fb.glow(x, y, size * (0.6 + 0.4 * f), col, int(255 * f))
+            else:             # ring
+                r = size * (1.0 - f * f)
+                if r > spin:
+                    fb.ring(x, y, r, spin * f + 1, col, int(230 * f))
+
+
+class Floaters:
+    """Rising text: score popups and combo callouts."""
+
+    def __init__(self):
+        self.t = []
+
+    def add(self, x, y, text, color, scale_=3, life=0.9):
+        self.t.append([x, y, text, color, scale_, life, life])
+
+    def tick(self, dt):
+        keep = []
+        for q in self.t:
+            q[5] -= dt
+            q[1] -= 90 * dt
+            if q[5] > 0:
+                keep.append(q)
+        self.t = keep
+
+    def draw(self, fb, ox=0, oy=0):
+        for x, y, text, col, sc, life, ml in self.t:
+            f = life / ml
+            w = len(text) * 8 * sc
+            c = scale(col, 0.3 + 0.7 * min(1.0, f * 2))
+            fb.text(text, int(x - w / 2) + ox, int(y) + oy, c, sc)
+
+
+def text_center(fb, s, y, color, sc=4, x=W // 2):
+    w = len(s) * 8 * sc
+    fb.text(s, x - w // 2, y, color, sc)
+
+
+def neon_text(fb, s, y, color, sc=6, x=W // 2, glow=True):
+    """Arcade title: pixel font with a soft glow behind it and a dark drop."""
+    w = len(s) * 8 * sc
+    x0 = x - w // 2
+    if glow:
+        for i in range(0, len(s), 2):
+            fb.glow(x0 + i * 8 * sc + 4 * sc, y + 4 * sc, 7 * sc, scale(color, 0.55), 110)
+    fb.text(s, x0 + sc // 2, y + sc // 2, scale(color, 0.25), sc)
+    fb.text(s, x0, y, color, sc)
+
+
+def text_center_font(fb, s, y, color, font="sans", x=W // 2):
+    w, _ = fb.measure(s, font)
+    fb.text(s, x - w // 2, y, color, 1, None, font)
+
+
+class Best:
+    """Best scores per game, kept on /data when it is mounted."""
+
+    def __init__(self):
+        self.s = {}
+        for p in SCORES:
+            try:
+                with open(p) as f:
+                    self.s = json.load(f)
+                break
+            except (OSError, ValueError):
+                pass
+
+    def get(self, name):
+        return self.s.get(name, 0)
+
+    def submit(self, name, score):
+        if score <= self.get(name):
+            return False
+        self.s[name] = score
+        for p in SCORES:
+            try:
+                with open(p, "w") as f:
+                    json.dump(self.s, f)
+                break
+            except OSError:
+                pass
+        return True

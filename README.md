@@ -40,7 +40,7 @@ phone finishes booting from internal flash and runs untethered on battery.
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py` and the three `game_*.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
 | `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
 | `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
@@ -89,7 +89,7 @@ Local Network (and restart), or let the tools fall back to serial.
 
 ## UI & MicroPython APIs
 
-`app/main.py` provides a 4-page finger-tracking horizontal pager:
+`app/main.py` provides a 5-page finger-tracking horizontal pager:
 
 - **Page 0 (left) — Rear LED & Haptics** (`app/flashlight.py`): controls the
   real rear True Tone dual LED (`DUAL`, `COOL`, `WARM`, `SOS` strobe; Volume
@@ -106,6 +106,19 @@ Local Network (and restart), or let the tools fall back to serial.
   (a WAV file under `/data/var/recordings`, which keeps recording on other
   pages and with the display off) and `PLAY` plays the newest recording
   back on the speaker.
+- **Page 4 — Arcade** (`app/games.py`): three games with live previews,
+  pause and best scores (on `/data`). While a game runs, the page owns the
+  touchscreen (no swipes); the pause button leads back to the menu.
+  - **Nebula Strike** (`app/game_nebula.py`): vertical sci-fi shooter. The
+    ship flies above your finger and fires on its own; saucer swarms, diving
+    darts, turrets, and the Leviathan mothership every fifth wave; spread,
+    rapid, shield and nova-bomb power-ups.
+  - **Prism Break** (`app/game_prism.py`): neon breakout with six levels,
+    tough, steel, bomb (chain explosions) and prism bricks, and multi-ball,
+    wide, laser, fireball, slow-motion and extra-life capsules.
+  - **Neon Drive** (`app/game_neon.py`): synthwave pseudo-3D racer. Hold to
+    drive and steer toward your finger; curves, hills, traffic and
+    checkpoints against the clock.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
@@ -117,7 +130,8 @@ always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 ### Built-in C modules & Python libraries
 
 - `fbdev`: `/dev/fb0` drawing (`fill`, `rect`, `rrect`, `gradient`, `frame`,
-  `blit`, `measure`, `text` with `"pixel"`, `"sans"`, `"sans_lg"`, `"mono"`,
+  `blit` (copy, colour-keyed or additive, sub-rectangles), `sblit` (scaled),
+  `tri`, `quad`, `line`, `disc`, `ring`, `glow` (additive light), `blend`, `measure`, `text` with `"pixel"`, `"sans"`, `"sans_lg"`, `"mono"`,
   `"clock"` anti-aliased fonts, `show`, `save_ppm`).
 - `alsa`: zero-dependency Linux ALSA PCM playback and capture (`alsa.PCM`,
   `write`, `write_mono`, `tone`, `flush`, `readinto`), `alsa.channel` to

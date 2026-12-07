@@ -1,0 +1,663 @@
+# PRISM BREAK: a neon breakout for the arcade page (games.py).
+#
+# Slide the paddle with your finger, tap to launch. Six hand-made levels
+# (then they loop, faster): plain bricks, tough bricks that crack, steel that
+# never breaks, bombs that blow up their neighbours (and chain), and rainbow
+# prisms that always drop a capsule. Capsules: M multi-ball, W wide paddle,
+# L lasers, F fireball (pierces), S slow motion, + extra life.
+import math
+
+import fbdev
+from gamekit import (W, H, Particles, Floaters, clamp, hsv, mix, rnd, scale,
+                     text_center, uniform, neon_text)
+
+NAME = "PRISM BREAK"
+TAG = "Neon breakout"
+ACCENT = 0xFF2B8A
+
+COLS = 10
+BW, BH = 64, 30
+GAP = 6
+LEFT = (W - (COLS * BW + (COLS - 1) * GAP)) // 2
+TOP = 236
+ROW = BH + 8
+WALL_L, WALL_R, WALL_T = 18, W - 18, 150
+PAD_Y = 1150
+BALL_R = 12
+
+PAL = {
+    "a": 0xFF2B8A, "b": 0xFF7A1A, "c": 0xFFD23F, "d": 0x2BFF88,
+    "e": 0x22E1FF, "f": 0x4A6BFF, "g": 0xB04BFF,
+}
+
+LEVELS = (
+    ("SPECTRUM", (
+        "..........",
+        "gggggggggg",
+        "ffffffffff",
+        "eeeePPeeee",
+        "dddddddddd",
+        "cccccccccc",
+        "bbbbbbbbbb",
+        "aaaaaaaaaa",
+    )),
+    ("INVADER", (
+        "..d....d..",
+        "...d..d...",
+        "..dddddd..",
+        ".ddBddBdd.",
+        "dddddddddd",
+        "d.dddddd.d",
+        "d.d....d.d",
+        "...dd.dd..",
+        "..........",
+        "eeeeeeeeee",
+    )),
+    ("HEART", (
+        ".aa....aa.",
+        "aaaa..aaaa",
+        "aaaaaaaaaa",
+        "aaaaPaaaaa",
+        ".aaaaaaaa.",
+        "..aaaaaa..",
+        "...aaaa...",
+        "....aa....",
+    )),
+    ("FORTRESS", (
+        "S.S.S.S.S.",
+        "TTTTTTTTTT",
+        "UgggBBgggU",
+        "UffffffffU",
+        "UeeePPeeeU",
+        "SSSS..SSSS",
+        "dddddddddd",
+        "cccccccccc",
+    )),
+    ("DIAMOND", (
+        "....PP....",
+        "...feef...",
+        "..fedde.f.",
+        ".fedccdef.",
+        "fedcBBcdef",
+        ".fedccdef.",
+        "..fedde.f.",
+        "...feef...",
+        "....ff....",
+        "B........B",
+    )),
+    ("REACTOR", (
+        "a.b.c.d.e.",
+        ".a.b.c.d.e",
+        "f.g.a.b.c.",
+        ".f.g.a.b.c",
+        "BBBBPBBBBB",
+        "TTTTTTTTTT",
+        "UUUUUUUUUU",
+        "S.S.S.S.S.",
+    )),
+)
+
+CAPS = {
+    "M": (0x22E1FF, "MULTI"),
+    "W": (0x2BFF88, "WIDE"),
+    "L": (0xFF2B5A, "LASER"),
+    "F": (0xFF7A1A, "FIRE"),
+    "S": (0xB04BFF, "SLOW"),
+    "+": (0xFFD23F, "1UP"),
+}
+
+_bg = None
+_sprites = {}
+
+
+def background():
+    global _bg
+    if _bg is not None:
+        return _bg
+    fb = fbdev.FB(None, W, H)
+    fb.gradient(0, 0, W, H, 0x070616, 0x120826)
+    fb.glow(80, 240, 420, 0x3A0A40, 120)
+    fb.glow(W - 60, H - 260, 460, 0x06304A, 130)
+    fb.glow(W // 2, H // 2, 300, 0x1A0A40, 90)
+    # a faint diamond lattice
+    for i in range(-H, W + H, 90):
+        fb.line(i, 0, i + H, H, 0x1A1438, 1)
+        fb.line(i, H, i + H, 0, 0x1A1438, 1)
+    # floor glow under the paddle line
+    fb.gradient(0, PAD_Y + 60, W, H - PAD_Y - 60, 0x120826, 0x05030E)
+    _bg = fb
+    return fb
+
+
+def brick_sprite(color, kind, hp):
+    """A glossy brick, pre-rendered once per look."""
+    key = (color, kind, hp)
+    s = _sprites.get(key)
+    if s is not None:
+        return s
+    s = fbdev.FB(None, BW, BH)
+    if kind == "S":
+        s.gradient(0, 0, BW, BH, 0xE4E8F4, 0x5A6274)
+        s.line(10, BH, 26, 0, 0xFFFFFF, 6, 120)
+        s.line(30, BH, 46, 0, 0xFFFFFF, 3, 90)
+        s.frame(0, 0, BW, BH, 0x2A3040, 2)
+        for x in (6, BW - 7):
+            for y in (6, BH - 7):
+                s.disc(x, y, 2.5, 0x2A3040)
+    else:
+        top = mix(color, 0xFFFFFF, 0.18)
+        bot = scale(color, 0.6)
+        if kind in "TU":
+            top = scale(color, 0.7)
+            bot = scale(color, 0.32)
+        s.gradient(0, 0, BW, BH, top, bot)
+        s.blend(3, 3, BW - 6, BH * 2 // 5, 0xFFFFFF, 38)
+        s.rect(4, 3, BW - 8, 2, mix(color, 0xFFFFFF, 0.75))
+        s.frame(0, 0, BW, BH, scale(color, 0.22), 2)
+        s.frame(2, 2, BW - 4, BH - 4, mix(color, 0xFFFFFF, 0.1), 1)
+        if kind in "TU":
+            s.frame(4, 4, BW - 8, BH - 8, mix(color, 0xFFFFFF, 0.3), 2)
+            dmg = (3 if kind == "U" else 2) - hp
+            if dmg >= 1:
+                s.line(12, 3, 24, 16, 0x080810, 2)
+                s.line(24, 16, 20, 27, 0x080810, 2)
+                s.line(24, 16, 40, 12, 0x080810, 2)
+            if dmg >= 2:
+                s.line(44, 3, 52, 18, 0x080810, 2)
+                s.line(52, 18, 46, 27, 0x080810, 2)
+        if kind == "B":
+            s.gradient(0, 0, BW, BH, 0x501020, 0x200408)
+            s.frame(0, 0, BW, BH, 0xFF3040, 2)
+            for i in range(-BH, BW, 12):
+                s.line(i, BH, i + BH, 0, 0x7A1A20, 3)
+    _sprites[key] = s
+    return s
+
+
+class Game:
+    def __init__(self, fb, kit):
+        self.fb = fb
+        self.kit = kit
+        self.bg = background()
+        self.reset()
+
+    def reset(self):
+        self.level = 0
+        self.loop = 0
+        self.score = 0
+        self.lives = 3
+        self.over = False
+        self.t = 0.0
+        self.parts = Particles(520)
+        self.parts.gravity = 1300
+        self.parts.drag = 0.9
+        self.text = Floaters()
+        self.pad_x = W / 2
+        self.pad_w = 170.0
+        self.powers = {}      # name -> seconds left
+        self.start_level()
+
+    def start_level(self):
+        name, rows = LEVELS[self.level % len(LEVELS)]
+        self.level_name = name
+        self.grid = []
+        self.left = 0
+        for r, line in enumerate(rows):
+            row = []
+            for c, ch in enumerate(line):
+                if ch == ".":
+                    row.append(None)
+                    continue
+                if ch in PAL:
+                    b = ["n", PAL[ch], 1]
+                elif ch == "T":
+                    b = ["T", hsv(r / 9.0, 0.7, 1.0), 2]
+                elif ch == "U":
+                    b = ["U", hsv(r / 9.0 + 0.5, 0.7, 1.0), 3]
+                elif ch == "S":
+                    b = ["S", 0xC0C8D8, 1]
+                elif ch == "B":
+                    b = ["B", 0xFF3040, 1]
+                else:
+                    b = ["P", 0xFFFFFF, 1]
+                row.append(b)
+                if b[0] != "S":
+                    self.left += 1
+            self.grid.append(row)
+        self.balls = []
+        self.caps = []
+        self.lasers = []
+        self.blasts = []      # [time, row, col]
+        self.combo = 0
+        self.held = True      # ball rides the paddle until a tap
+        self.banner = 2.0
+        self.clear_t = 0.0
+        self.laser_cd = 0.0
+        self.wall_flash = [0.0, 0.0, 0.0]
+        self.powers = {}
+        self.new_ball()
+
+    def speed(self):
+        s = 700 * (1 + 0.05 * (self.level % len(LEVELS)) + 0.15 * self.loop)
+        if "S" in self.powers:
+            s *= 0.62
+        return min(s, 1150)
+
+    def new_ball(self):
+        self.balls = [[self.pad_x, PAD_Y - BALL_R - 2, 0.0, 0.0, []]]
+        self.held = True
+
+    # ---------------------------------------------------------------- update
+    def step(self, dt, touch):
+        self.t += dt
+        self.parts.tick(dt)
+        self.text.tick(dt)
+        self.banner = max(0.0, self.banner - dt)
+        self.wall_flash = [max(0.0, f - dt * 4) for f in self.wall_flash]
+        for k in list(self.powers):
+            self.powers[k] -= dt
+            if self.powers[k] <= 0:
+                del self.powers[k]
+        want_w = 260.0 if "W" in self.powers else 170.0
+        self.pad_w += (want_w - self.pad_w) * min(1.0, dt * 8)
+
+        if touch.down:
+            tx = clamp(touch.x, WALL_L + self.pad_w / 2, WALL_R - self.pad_w / 2)
+            self.pad_x += (tx - self.pad_x) * min(1.0, dt * 26)
+        if self.held:
+            b = self.balls[0]
+            b[0] = self.pad_x + 18
+            b[1] = PAD_Y - BALL_R - 2
+            if touch.released:
+                self.held = False
+                sp = self.speed()
+                b[2], b[3] = sp * 0.34, -sp * 0.94
+                self.kit.buzz.pulse(15, 0.5)
+
+        if self.clear_t > 0:
+            self.clear_t -= dt
+            if self.clear_t <= 0:
+                self.level += 1
+                if self.level % len(LEVELS) == 0:
+                    self.loop += 1
+                self.start_level()
+            return
+
+        # chained bomb blasts
+        due = [q for q in self.blasts if q[0] <= self.t]
+        if due:
+            self.blasts = [q for q in self.blasts if q[0] > self.t]
+            for _, r, c in due:
+                self.explode(r, c)
+
+        # lasers
+        if "L" in self.powers:
+            self.laser_cd -= dt
+            if self.laser_cd <= 0:
+                self.laser_cd = 0.22
+                for dx in (-self.pad_w / 2 + 14, self.pad_w / 2 - 14):
+                    self.lasers.append([self.pad_x + dx, PAD_Y - 10])
+        keep = []
+        for l in self.lasers:
+            l[1] -= 1600 * dt
+            r, c = self.cell(l[0], l[1])
+            if r is not None and self.grid[r][c] is not None:
+                self.hit(r, c, l[0], l[1])
+                continue
+            if l[1] > WALL_T:
+                keep.append(l)
+        self.lasers = keep
+
+        if not self.held:
+            fire = "F" in self.powers
+            sp = self.speed()
+            for b in self.balls:
+                v = math.sqrt(b[2] * b[2] + b[3] * b[3]) or 1.0
+                b[2] *= sp / v
+                b[3] *= sp / v
+                n = int(sp * dt / 7) + 1
+                for _ in range(n):
+                    self.move(b, dt / n, fire)
+                b[4].append((b[0], b[1]))
+                if len(b[4]) > 9:
+                    b[4].pop(0)
+            lost = [b for b in self.balls if b[1] > H + 40]
+            if lost:
+                self.balls = [b for b in self.balls if b[1] <= H + 40]
+                if not self.balls:
+                    self.lose_life()
+
+        # capsules
+        keep = []
+        hw = self.pad_w / 2
+        for c in self.caps:
+            c[1] += 330 * dt
+            c[3] += dt
+            if PAD_Y - 20 < c[1] < PAD_Y + 30 and abs(c[0] - self.pad_x) < hw + 30:
+                self.catch(c[2])
+                continue
+            if c[1] < H + 40:
+                keep.append(c)
+        self.caps = keep
+
+    def move(self, b, dt, fire):
+        r = BALL_R
+        # x axis
+        b[0] += b[2] * dt
+        if b[0] < WALL_L + r:
+            b[0] = WALL_L + r
+            b[2] = abs(b[2])
+            self.wall_flash[0] = 1.0
+        elif b[0] > WALL_R - r:
+            b[0] = WALL_R - r
+            b[2] = -abs(b[2])
+            self.wall_flash[1] = 1.0
+        hit = self.overlap(b[0], b[1])
+        if hit is not None:
+            rr, cc = hit
+            if not fire or self.grid[rr][cc][0] == "S":
+                b[0] -= b[2] * dt
+                b[2] = -b[2]
+            self.hit(rr, cc, b[0], b[1], fire)
+        # y axis
+        b[1] += b[3] * dt
+        if b[1] < WALL_T + r:
+            b[1] = WALL_T + r
+            b[3] = abs(b[3])
+            self.wall_flash[2] = 1.0
+        hit = self.overlap(b[0], b[1])
+        if hit is not None:
+            rr, cc = hit
+            if not fire or self.grid[rr][cc][0] == "S":
+                b[1] -= b[3] * dt
+                b[3] = -b[3]
+            self.hit(rr, cc, b[0], b[1], fire)
+        # paddle
+        hw = self.pad_w / 2
+        if b[3] > 0 and PAD_Y - r <= b[1] <= PAD_Y + 14 and abs(b[0] - self.pad_x) <= hw + r:
+            rel = clamp((b[0] - self.pad_x) / hw, -1.0, 1.0)
+            ang = rel * 1.05
+            sp = math.sqrt(b[2] * b[2] + b[3] * b[3])
+            b[2] = math.sin(ang) * sp
+            b[3] = -math.cos(ang) * sp
+            b[1] = PAD_Y - r
+            if self.combo >= 4:
+                self.text.add(self.pad_x, PAD_Y - 70, "COMBO x%d" % self.combo, 0xFFD23F, 3)
+            self.combo = 0
+            self.parts.burst(b[0], PAD_Y, 0x22E1FF, 8, 260, 0.35, 3, 0, 1.6, -1.5708)
+            self.kit.buzz.pulse(10, 0.4)
+
+    def cell(self, x, y):
+        c = int((x - LEFT) // (BW + GAP))
+        r = int((y - TOP) // ROW)
+        if 0 <= r < len(self.grid) and 0 <= c < COLS:
+            cx = LEFT + c * (BW + GAP)
+            cy = TOP + r * ROW
+            if cx <= x <= cx + BW and cy <= y <= cy + BH:
+                return r, c
+        return None, None
+
+    def overlap(self, x, y):
+        r = BALL_R - 2
+        g = self.grid
+        c0 = int((x - r - LEFT) // (BW + GAP))
+        c1 = int((x + r - LEFT) // (BW + GAP))
+        r0 = int((y - r - TOP) // ROW)
+        r1 = int((y + r - TOP) // ROW)
+        for rr in range(max(0, r0), min(len(g), r1 + 1)):
+            row = g[rr]
+            by = TOP + rr * ROW
+            if y + r < by or y - r > by + BH:
+                continue
+            for cc in range(max(0, c0), min(COLS, c1 + 1)):
+                if row[cc] is None:
+                    continue
+                bx = LEFT + cc * (BW + GAP)
+                if x + r >= bx and x - r <= bx + BW:
+                    return rr, cc
+        return None
+
+    def hit(self, r, c, x, y, fire=False):
+        b = self.grid[r][c]
+        if b is None:
+            return
+        cx = LEFT + c * (BW + GAP) + BW / 2
+        cy = TOP + r * ROW + BH / 2
+        if b[0] == "S":
+            self.parts.burst(x, y, 0xFFFFFF, 6, 300, 0.25, 2, 0)
+            self.kit.buzz.pulse(8, 0.3)
+            return
+        b[2] -= 3 if fire else 1
+        if b[2] > 0:
+            self.parts.burst(cx, cy, b[1], 6, 220, 0.4, 7, 2)
+            self.score += 10
+            return
+        self.destroy(r, c)
+
+    def destroy(self, r, c):
+        b = self.grid[r][c]
+        if b is None:
+            return
+        self.grid[r][c] = None
+        self.left -= 1
+        self.combo += 1
+        cx = LEFT + c * (BW + GAP) + BW / 2
+        cy = TOP + r * ROW + BH / 2
+        col = b[1] if b[0] != "P" else hsv(self.t * 0.5)
+        pts = (50 + 25 * min(self.combo, 12)) * (1 + self.loop)
+        self.score += pts
+        p = self.parts
+        p.burst(cx, cy, col, 9, 420, 1.1, 9, 2)
+        p.burst(cx, cy, mix(col, 0xFFFFFF, 0.5), 10, 520, 0.45, 2, 0)
+        p.add(cx, cy, 0, 0, 0.3, col, 60, 3)
+        if self.combo >= 3:
+            self.text.add(cx, cy, str(pts), mix(col, 0xFFFFFF, 0.5), 2, 0.7)
+        self.kit.buzz.pulse(12, 0.45)
+        if b[0] == "B":
+            self.blasts.append([self.t + 0.09, r, c])
+        if b[0] == "P":
+            self.drop(cx, cy, "MWLFS"[int(rnd() * 5)])
+        elif rnd() < 0.09:
+            self.drop(cx, cy, "MWLFS+"[min(5, int(rnd() * 5.3))])
+        if self.left <= 0 and self.clear_t <= 0:
+            self.level_clear()
+
+    def explode(self, r, c):
+        cx = LEFT + c * (BW + GAP) + BW / 2
+        cy = TOP + r * ROW + BH / 2
+        p = self.parts
+        p.ring(cx, cy, 0xFF5030, 170, 0.45, 10)
+        p.add(cx, cy, 0, 0, 0.4, 0xFF4020, 150, 3)
+        p.burst(cx, cy, 0xFFB040, 26, 650, 0.6, 4, 0)
+        self.kit.shake.kick(16)
+        self.kit.buzz.pulse(60, 1.0)
+        for rr in range(r - 1, r + 2):
+            for cc in range(c - 1, c + 2):
+                if 0 <= rr < len(self.grid) and 0 <= cc < COLS:
+                    nb = self.grid[rr][cc]
+                    if nb is not None and nb[0] != "S":
+                        self.destroy(rr, cc)
+
+    def drop(self, x, y, k):
+        self.caps.append([x, y, k, 0.0])
+
+    def catch(self, k):
+        col, label = CAPS[k]
+        self.text.add(self.pad_x, PAD_Y - 90, label, col, 3, 1.0)
+        self.parts.ring(self.pad_x, PAD_Y, col, 160, 0.4, 6)
+        self.kit.buzz.pulse(25, 0.6)
+        self.score += 100
+        if k == "M":
+            extra = []
+            for b in self.balls[:3]:
+                for a in (-0.5, 0.5):
+                    ca, sa = math.cos(a), math.sin(a)
+                    extra.append([b[0], b[1], b[2] * ca - b[3] * sa, b[2] * sa + b[3] * ca, []])
+            if self.held:
+                self.held = False
+                sp = self.speed()
+                self.balls[0][2], self.balls[0][3] = sp * 0.34, -sp * 0.94
+                extra = [[self.balls[0][0], self.balls[0][1], -sp * 0.5, -sp * 0.86, []],
+                         [self.balls[0][0], self.balls[0][1], sp * 0.1, -sp * 0.99, []]]
+            self.balls += extra
+        elif k == "+":
+            self.lives = min(6, self.lives + 1)
+        else:
+            self.powers[k] = 12.0 if k != "S" else 9.0
+
+    def lose_life(self):
+        self.lives -= 1
+        self.combo = 0
+        self.powers = {}
+        self.kit.shake.kick(18)
+        self.kit.buzz.pulse(120, 1.0)
+        self.parts.burst(self.pad_x, PAD_Y, 0xFF2B5A, 30, 600, 0.9, 4, 0, 2.6, -1.5708)
+        if self.lives <= 0:
+            self.over = True
+        else:
+            self.new_ball()
+
+    def level_clear(self):
+        self.clear_t = 2.4
+        bonus = 1000 * (1 + self.level)
+        self.score += bonus
+        self.text.add(W / 2, H / 2 + 80, "+%d" % bonus, 0xFFD23F, 4, 2.0)
+        self.kit.buzz.pulse(80, 0.8)
+        for i in range(8):
+            self.parts.burst(uniform(80, W - 80), uniform(250, 700), hsv(i / 8.0), 20, 600, 1.2, 4, 0)
+
+    # ---------------------------------------------------------------- draw
+    def draw(self):
+        fb = self.fb
+        fb.blit(self.bg, 0, 0)
+        t = self.t
+        # neon walls that flash on impact
+        for i, (x, y, w, h) in enumerate(((WALL_L - 6, WALL_T, 6, PAD_Y + 80 - WALL_T),
+                                          (WALL_R, WALL_T, 6, PAD_Y + 80 - WALL_T),
+                                          (WALL_L - 6, WALL_T - 6, WALL_R - WALL_L + 12, 6))):
+            f = self.wall_flash[i]
+            fb.rect(x, y, w, h, mix(0x3A1A6A, 0xFFFFFF, f))
+            if f > 0:
+                fb.glow(x + w // 2 if w < 20 else self.balls[0][0] if self.balls else W // 2,
+                        y + h // 2 if h < 20 else (self.balls[0][1] if self.balls else H // 2),
+                        int(70 * f) + 20, 0x8A4BFF, int(255 * f))
+
+        # bricks
+        g = self.grid
+        hue = t * 0.35
+        for r in range(len(g)):
+            row = g[r]
+            y = TOP + r * ROW
+            for c in range(COLS):
+                b = row[c]
+                if b is None:
+                    continue
+                x = LEFT + c * (BW + GAP)
+                k = b[0]
+                if k == "P":
+                    c0 = hsv(hue + c * 0.07 + r * 0.05)
+                    c1 = hsv(hue + c * 0.07 + r * 0.05 + 0.25)
+                    fb.gradient(x, y, BW, BH, c0, c1)
+                    fb.blend(x + 2, y + 2, BW - 4, BH // 2 - 2, 0xFFFFFF, 90)
+                    fb.glow(x + BW // 2, y + BH // 2, 46, c0, 90)
+                else:
+                    kind = "n" if k == "n" else k
+                    fb.blit(brick_sprite(b[1], kind, b[2]), x, y)
+                    if k == "B":
+                        pul = 0.5 + 0.5 * math.sin(t * 7 + c)
+                        fb.glow(x + BW // 2, y + BH // 2, int(26 + 10 * pul), 0xFF3020, 200)
+                        fb.disc(x + BW // 2, y + BH // 2, 6, 0xFFD0A0)
+
+        # capsules
+        for cx, cy, k, ct in self.caps:
+            col, _ = CAPS[k]
+            fb.glow(cx, cy, 44, col, 150)
+            fb.rrect(int(cx) - 34, int(cy) - 16, 68, 32, 16, scale(col, 0.4))
+            fb.rrect(int(cx) - 30, int(cy) - 13, 60, 12, 6, mix(col, 0xFFFFFF, 0.4))
+            fb.text(k, int(cx) - 8, int(cy) - 8, 0xFFFFFF, 2)
+
+        for lx, ly in self.lasers:
+            fb.glow(lx, ly, 18, 0xFF2040, 200)
+            fb.rect(int(lx) - 2, int(ly) - 16, 4, 32, 0xFFD0D8)
+
+        self.parts.draw(fb)
+
+        # paddle
+        px, hw = self.pad_x, self.pad_w / 2
+        fb.glow(px - hw + 10, PAD_Y + 12, 50, 0x0A70A0, 200)
+        fb.glow(px + hw - 10, PAD_Y + 12, 50, 0x0A70A0, 200)
+        fb.rrect(int(px - hw), PAD_Y, int(self.pad_w), 26, 13, 0x1C2A6A)
+        fb.rrect(int(px - hw) + 3, PAD_Y + 3, int(self.pad_w) - 6, 9, 5, 0x6A8CFF)
+        fb.rect(int(px - hw) + 16, PAD_Y + 22, int(self.pad_w) - 32, 3, 0x22E1FF)
+        if "L" in self.powers:
+            for dx in (-hw + 14, hw - 14):
+                fb.rect(int(px + dx) - 5, PAD_Y - 14, 10, 18, 0xFF2B5A)
+        # reflection
+        fb.blend(int(px - hw) + 10, PAD_Y + 40, int(self.pad_w) - 20, 8, 0x22E1FF, 40)
+
+        # balls with glowing trails
+        fire = "F" in self.powers
+        core = 0xFF8A3A if fire else 0x22E1FF
+        for b in self.balls:
+            tr = b[4]
+            n = len(tr)
+            for i in range(n):
+                tx, ty = tr[i]
+                f = (i + 1) / (n + 1)
+                fb.glow(tx, ty, int(8 + 16 * f), core, int(40 + 120 * f))
+            fb.glow(b[0], b[1], 40, core, 230)
+            fb.disc(b[0], b[1], BALL_R, 0xFFFFFF)
+            if fire:
+                fb.glow(b[0], b[1] + 4, 26, 0xFF3000, 200)
+
+        self.text.draw(fb)
+        self.draw_hud(fb)
+
+    def draw_hud(self, fb):
+        fb.text("%07d" % self.score, 28, 30, 0xFFFFFF, 4)
+        fb.text("LEVEL %d  %s" % (self.level + 1, self.level_name), 30, 78, 0xFF8AC0, 2)
+        for i in range(self.lives):
+            fb.disc(W - 140 - i * 30, 98, 9, 0x22E1FF)
+        # active capsules, with how long they have left
+        x = 300
+        for k in sorted(self.powers):
+            if x > W - 230:
+                break
+            col, label = CAPS[k]
+            left = self.powers[k]
+            fb.rrect(x, 26, 96, 30, 15, scale(col, 0.3))
+            fb.rect(x + 10, 50, int(76 * min(1.0, left / 12.0)), 3, col)
+            fb.text(label[:5], x + 9, 31, col, 2)
+            x += 104
+        if self.held and self.banner <= 0:
+            a = 0.5 + 0.5 * math.sin(self.t * 5)
+            text_center(fb, "LIFT TO LAUNCH", PAD_Y + 90, scale(0x22E1FF, 0.4 + 0.6 * a), 3)
+        if self.banner > 0:
+            a = min(1.0, self.banner * 2, (2.0 - self.banner) * 4)
+            neon_text(fb, "LEVEL %d" % (self.level + 1), 820, scale(0xFF2B8A, a), 7, glow=a > 0.5)
+            text_center(fb, self.level_name, 900, scale(0xFFFFFF, a), 4)
+        if self.clear_t > 0:
+            a = min(1.0, (2.4 - self.clear_t) * 3)
+            neon_text(fb, "CLEAR!", 760, scale(0xFFD23F, a), 10)
+
+
+def preview(fb, x, y, w, h, t):
+    fb.gradient(x, y, w, h, 0x0A0618, 0x180A2C)
+    bw = (w - 40) // 6
+    for r in range(4):
+        for c in range(6):
+            col = hsv(r / 6.0 + c * 0.03 + t * 0.05, 0.75, 1.0)
+            bx = x + 20 + c * bw
+            by = y + 24 + r * 26
+            if (r * 6 + c + int(t * 2)) % 9 == 0:
+                continue
+            fb.gradient(bx + 2, by, bw - 4, 20, mix(col, 0xFFFFFF, 0.4), scale(col, 0.45))
+    bx = x + w / 2 + math.sin(t * 2.3) * (w / 2 - 40)
+    by = y + h - 70 - abs(math.sin(t * 3.1)) * (h - 190)
+    for i in range(5):
+        fb.glow(bx - i * 6, by + i * 8, 14 - i, 0x22E1FF, 160 - i * 25)
+    fb.glow(bx, by, 26, 0x22E1FF, 230)
+    fb.disc(bx, by, 8, 0xFFFFFF)
+    px = x + w / 2 + math.sin(t * 2.3 - 0.4) * (w / 2 - 70)
+    fb.rrect(int(px) - 50, y + h - 40, 100, 14, 7, 0x6A8CFF)
+    fb.glow(px, y + h - 30, 40, 0x0A70A0, 180)
