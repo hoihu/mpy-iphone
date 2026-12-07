@@ -14,7 +14,9 @@ import als
 import demo
 import fbdev
 import flashlight
+import gps
 import hw
+import recorder
 import sound_demo
 import sysinfo
 
@@ -493,6 +495,42 @@ def power_off(fb, light):
     os.system("sync; umount /data 2>/dev/null; poweroff -f")
 
 
+def gps_tracking(enable):
+    """Ask gpsd.py to start/stop GPS tracking (it picks the command up within 2 s)."""
+    try:
+        gps._write_cmd("start" if enable else "stop")
+    except OSError:
+        pass
+
+
+# Asleep (Home), the phone suspends to idle once it has been dark for
+# SUSPEND_AFTER_MS: the kernel powers the panel, storage, Wi-Fi and the CPUs
+# down, and any hardware button wakes it. /run/sleep-mode overrides when:
+#   auto    (default) only on battery, so a tethered phone stays reachable
+#   always  also on the charger / USB host
+#   never   display off only (SSH keeps working)
+SUSPEND_AFTER_MS = 3000
+
+
+def may_suspend():
+    mode = sysinfo.read("/run/sleep-mode", "auto")
+    if mode == "never" or recorder.running():
+        return False  # a background recording keeps the phone awake
+    return mode == "always" or sysinfo.battery()["charger"] is not True
+
+
+def suspend():
+    """Suspend to idle; returns True after a wake-up, False if it didn't sleep."""
+    os.system("sync")
+    try:
+        with open("/sys/power/state", "w") as f:
+            f.write("freeze")
+    except OSError as e:
+        print("suspend failed:", e)
+        return False
+    return True
+
+
 def draw_dots(fb, page, total):
     """Modern iOS-style pill page indicator at the bottom of the screen."""
     y = H - 38
@@ -612,8 +650,17 @@ def main():
     print("screen %dx%d %dbpp" % (fb.width, fb.height, fb.bpp))
 
     last = {"bat": -1e9, "wifi": -1e9, "sys": -1e9, "gps": -1e9}
+    # A previous run may have gone to sleep (GPS stopped) and been restarted.
+    if not sim_out and (sysinfo.gps() or {}).get("state") == "off":
+        gps_tracking(True)
     frame_ms = 0
     frames = 0
+    dark_since = None  # ticks_ms when the display went off; None once suspend was tried
+
+    def wake():
+        light.on()
+        gps_tracking(True)
+        last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
 
     def update_status(now, force_sys=False):
         home.clock_tick()
@@ -714,6 +761,8 @@ def main():
             rem = 2000 - held
             timeout = rem if timeout < 0 else min(timeout, rem)
 
+        if dark_since is not None and timeout < 0:
+            timeout = SUSPEND_AFTER_MS
         if touch or buttons:
             for obj, _ in poller.poll(timeout):
                 if touch and obj == touch.f:
@@ -778,6 +827,8 @@ def main():
                             if target != 0:
                                 torch.leave()
                             animate_to_page(fb, bufs, cur, target)
+                            if page == 3 and target != 3:
+                                snd.close()
                             page = target
                         elif kind == "tap":
                             x, y = g[1], g[2]
@@ -815,11 +866,20 @@ def main():
                             if shade_open:
                                 animate_shade(fb, bufs[page], buf_shade, H, 0, page, num_pages, not (page == 0 and torch.on))
                                 shade_open = False
+                            elif light.is_on:
+                                # Home = sleep/wake. Asleep, nothing but the
+                                # rear LED (if lit) is left running: backlight
+                                # off, GPS tracking stopped, speaker released,
+                                # and the system suspends (see may_suspend).
+                                torch.leave()
+                                light.off()
+                                gps_tracking(False)
+                                snd.close()
+                                dark_since = time.ticks_ms()
                             else:
                                 torch.leave()
-                                light.toggle()
-                                if light.is_on:
-                                    last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+                                dark_since = None
+                                wake()
                         elif not shade_open and page == 0 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             torch.adjust_brightness(0.1 if code == hw.KEY_VOLUMEUP else -0.1)
                         elif not shade_open and page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
@@ -831,6 +891,22 @@ def main():
                     torch.shutdown()
                     power_off(fb, light)
                     return
+            if (dark_since is not None and light and not light.is_on and not torch.on
+                    and not (buttons and (hw.KEY_HOMEPAGE in buttons.pressed or hw.KEY_POWER in buttons.pressed))
+                    and time.ticks_diff(time.ticks_ms(), dark_since) >= SUSPEND_AFTER_MS
+                    and may_suspend()):
+                print("suspending")
+                if suspend():
+                    print("woke up")
+                    # The button that woke us only wakes: drop its event so
+                    # Home doesn't put the phone straight back to sleep.
+                    time.sleep_ms(100)
+                    if buttons:
+                        buttons.read(time.ticks_ms())
+                    dark_since = None
+                    wake()
+                else:
+                    dark_since = None  # stay dark without suspending
         else:
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
 

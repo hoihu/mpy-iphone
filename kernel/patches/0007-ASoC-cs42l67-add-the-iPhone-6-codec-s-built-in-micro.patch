@@ -1,0 +1,1085 @@
+From 455d9ed0c75e5176697f49a0dc9d654de3113f6a Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Mon, 7 Dec 2026 22:04:09 +0100
+Subject: [PATCH] ASoC: cs42l67: add the iPhone 6 codec's built-in microphones
+
+Add a capture-only driver for the Cirrus Logic CS42L67 (iPhone 6/6 Plus),
+reconstructed from iOS 12.5.1 AppleCS42L67Audio: SPI control port in the
+CS42L81's framing, three analog microphones on two ADCs, sent on the
+codec's XSP.
+
+The XSP shares the CS35L19 speaker amplifier's TDM bus on MCA2, so give
+the T7000 MCA2 a receive side (apple,t7000-mca-tdm: all eight slots, one
+bit of data delay as on TX) and keep the playback bound for the speaker
+out of the capture path. MCA0 (apple,t7000-mca-codec) provides the
+codec's 12 MHz MCLK.
+
+On the iPhone 6 the sound card gains a second, capture-only link; the
+microphones are in slots 4 (bottom), 5 (front) and 6 (back).
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts      |  82 +-
+ arch/arm64/boot/dts/apple/t7000.dtsi         |  22 +
+ arch/arm64/configs/orchard_apple4k_defconfig |   1 +
+ sound/soc/apple/s8000-mca.c                  |  78 ++
+ sound/soc/codecs/Kconfig                     |  10 +
+ sound/soc/codecs/Makefile                    |   2 +
+ sound/soc/codecs/cs42l67.c                   | 747 +++++++++++++++++++
+ 7 files changed, 931 insertions(+), 11 deletions(-)
+ create mode 100644 sound/soc/codecs/cs42l67.c
+
+diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
+index 5f4ef6a2d..e47ac59e4 100644
+--- a/arch/arm64/boot/dts/apple/t7000-n61.dts
++++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
+@@ -144,8 +144,39 @@ &sio {
+ 	status = "okay";
+ };
+ 
++/* MCA0 only provides the CS42L67's 12 MHz MCLK (ADT mca0 mclk word) */
++&mca0 {
++	apple,i2s-switch = <&i2s_switch 0 0>;
++	status = "okay";
++};
++
++/*
++ * ADT spi1/audio-codec: audio-control,cs42l67, chip select AP GPIO 15,
++ * interrupt AP GPIO 127 (unused). Three analog microphones: ain1 "imic"
++ * (bottom), ain5 "smic" (back), ain6 "fmic" (front). Its XSP shares the
++ * speaker amplifier's TDM bus on MCA2 (ADT function-xsp_active: pin2).
++ */
++&spi1 {
++	cs-gpios = <&pinctrl 15 GPIO_ACTIVE_LOW>;
++	status = "okay";
++
++	cs42l67: audio-codec@0 {
++		compatible = "cirrus,cs42l67";
++		reg = <0>;
++		/* ADT bit period 83 ns (~12 MHz); 1 MHz is plenty */
++		spi-max-frequency = <1000000>;
++		clocks = <&mca0>;
++		clock-names = "mclk";
++		#sound-dai-cells = <0>;
++	};
++};
++
+ /* ADT mca2 function-i2s_route: aud2 -> pin2 */
+ &mca2 {
++	compatible = "apple,t7000-mca-tdm";
++	/* ADT mca2 dma-channels: SmartIO 0x2c TX, 0x2d RX */
++	dmas = <&sio 0x2c>, <&sio 0x2d>;
++	dma-names = "tx", "rx";
+ 	apple,i2s-switch = <&i2s_switch 2 2>;
+ 	status = "okay";
+ };
+@@ -154,19 +185,48 @@ / {
+ 	sound-speaker {
+ 		compatible = "simple-audio-card";
+ 		simple-audio-card,name = "iPhone 6 Speaker";
+-		simple-audio-card,format = "dsp_a";
+-		simple-audio-card,bitclock-master = <&speaker_cpu>;
+-		simple-audio-card,frame-master = <&speaker_cpu>;
+-
+-		speaker_cpu: simple-audio-card,cpu {
+-			sound-dai = <&mca2>;
++		simple-audio-card,widgets = "Microphone", "Bottom Mic",
++					    "Microphone", "Back Mic",
++					    "Microphone", "Front Mic";
++		simple-audio-card,routing = "AIN1", "Bottom Mic",
++					    "AIN5", "Back Mic",
++					    "AIN6", "Front Mic";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* the speaker amplifier: playback */
++		simple-audio-card,dai-link@0 {
++			reg = <0>;
++			format = "dsp_a";
++			bitclock-master = <&speaker_cpu>;
++			frame-master = <&speaker_cpu>;
++
++			speaker_cpu: cpu {
++				sound-dai = <&mca2>;
++			};
++
++			codec {
++				sound-dai = <&speaker_amp>;
++				dai-tdm-slot-num = <8>;
++				dai-tdm-slot-width = <16>;
++				dai-tdm-slot-rx-mask = <1 0 0 0 0 0 0 0>;
++			};
+ 		};
+ 
+-		simple-audio-card,codec {
+-			sound-dai = <&speaker_amp>;
+-			dai-tdm-slot-num = <8>;
+-			dai-tdm-slot-width = <16>;
+-			dai-tdm-slot-rx-mask = <1 0 0 0 0 0 0 0>;
++		/* the codec's XSP on the same bus: the microphones */
++		simple-audio-card,dai-link@1 {
++			reg = <1>;
++			format = "dsp_a";
++			bitclock-master = <&mic_cpu>;
++			frame-master = <&mic_cpu>;
++
++			mic_cpu: cpu {
++				sound-dai = <&mca2>;
++			};
++
++			codec {
++				sound-dai = <&cs42l67>;
++			};
+ 		};
+ 	};
+ };
+diff --git a/arch/arm64/boot/dts/apple/t7000.dtsi b/arch/arm64/boot/dts/apple/t7000.dtsi
+index 8c19eed15..3c255b8ac 100644
+--- a/arch/arm64/boot/dts/apple/t7000.dtsi
++++ b/arch/arm64/boot/dts/apple/t7000.dtsi
+@@ -468,6 +468,28 @@ i2s_switch: syscon@20a003000 {
+ 			status = "disabled";
+ 		};
+ 
++		/*
++		 * ADT /arm-io/mca0: mca-version 1, SmartIO 0x28 TX and 0x29 RX,
++		 * its MCLK word at 0x20a002000.
++		 */
++		mca0: mca@20a0a0000 {
++			compatible = "apple,t7000-mca-codec";
++			reg = <0x2 0x0a0a0000 0x0 0x4000>,
++			      <0x2 0x0a002000 0x0 0x4>;
++			reg-names = "mca", "mclk";
++			interrupt-parent = <&aic>;
++			interrupts = <AIC_IRQ 169 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&ps_mca0>;
++			clocks = <&nco 0>;
++			clock-names = "bitclk";
++			dmas = <&sio 0x28>, <&sio 0x29>;
++			dma-names = "tx", "rx";
++			#clock-cells = <0>;
++			clock-output-names = "mca0-mclk";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
+ 		mca2: mca@20a0a8000 {
+ 			compatible = "apple,t7001-mca";
+ 			reg = <0x2 0x0a0a8000 0x0 0x4000>,
+diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
+index 27df404bd..922df7d57 100644
+--- a/arch/arm64/configs/orchard_apple4k_defconfig
++++ b/arch/arm64/configs/orchard_apple4k_defconfig
+@@ -326,6 +326,7 @@ CONFIG_SND_USB_AUDIO=m
+ CONFIG_SND_SOC=m
+ CONFIG_SND_SOC_APPLE_S8000_MCA=m
+ CONFIG_SND_SOC_CS35L19=m
++CONFIG_SND_SOC_CS42L67=m
+ CONFIG_SND_SOC_CS42L81=m
+ CONFIG_SND_SOC_MAX98357A=m
+ CONFIG_SND_SOC_MAX98721=m
+diff --git a/sound/soc/apple/s8000-mca.c b/sound/soc/apple/s8000-mca.c
+index 188039587..d74f06a60 100644
+--- a/sound/soc/apple/s8000-mca.c
++++ b/sound/soc/apple/s8000-mca.c
+@@ -1015,6 +1015,10 @@ static int mca_attenuate(struct snd_pcm_substream *substream, int channel,
+ 	s16 *sample = (s16 *)(substream->runtime->dma_area + hwoff);
+ 	unsigned long i;
+ 
++	/* the bound is for the speakers; recorded samples pass unchanged */
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
+ 	for (i = 0; i < bytes / sizeof(*sample); i++)
+ 		sample[i] /= (int)mca->hw->attenuation;
+ 	return 0;
+@@ -1511,6 +1515,78 @@ static const struct s8000_mca_hw t7001_mca_hw = {
+ 	.sio_trigger = 0xac,
+ };
+ 
++/*
++ * T7000 (A8) MCA0 on the iPhone 6 (N61). The ADT's /arm-io/mca0/audio-codec
++ * iisConfig (iOS 12.5.1 16H22)
++ *
++ *   11 00 00 00 02 00 01 00  00 1b b7 00 ...
++ *
++ * is the J72 link with the roles swapped: the MCA provides BCLK and LRCK
++ * (byte 0 bit 0) and the 12 MHz MCLK (bit 4), I2S, two 16-bit slots. Its
++ * MCLK is the CS42L67's master clock, which is what the board uses it for
++ * here: the codec's microphones arrive on its XSP, on MCA2. The clocks come
++ * out on pad 0 as programmed; no codec data was seen on that pad.
++ */
++static const struct s8000_mca_hw t7000_codec_mca_hw = {
++	.version = 1,
++	.regs = &mca_v1_regs,
++	.clock_provider = true,
++	.dai_format = SND_SOC_DAIFMT_I2S,
++	.v1_ctl = MCA_V1_XX_CTL_IOS,
++	.channels = 2,
++	.slots = 2,
++	.tx_slots = 0x3,
++	.tx_cfg = 0x10b,
++	.rx_cfg = 0x109,
++	.rx_slots = 0x3,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.frame_flags = MCA_FRAME_DUTY | MCA_FRAME_FMT | MCA_FRAME_POL,
++	.mclk_ctl = 0x58,
++	.mclk_rate = 12000000,
++	.stream_irqs = MCA_IRQ_FRAME_ERROR,
++	.sio_xfer16 = 0x21,
++	.sio_xfer32 = 0x22,
++	.sio_timeout = 0,
++	.sio_fifo = 0xcc,
++	.sio_trigger = 0xac,
++};
++
++/*
++ * T7000 (A8) MCA2 on the iPhone 6 (N61): the T7001 speaker link (ADT
++ * /arm-io/mca2/audio-speaker, 10 12 ...: provider, 8 x 16 bit) with the
++ * receive half the ADT's audio-codec-reference describes (11 12 ..., input
++ * mask 0xff): the CS42L67's XSP drives the same frame with the built-in
++ * microphones. All eight slots are captured. RX takes the data delay of
++ * one bit clock that TX has (RX_CFG bit 8): without it every slot arrives
++ * shifted by a bit (measured against the codec's output on an N61).
++ */
++static const struct s8000_mca_hw t7000_tdm_mca_hw = {
++	.version = 1,
++	.regs = &mca_v1_regs,
++	.clock_provider = true,
++	.capture_channels = 8,
++	.dai_format = SND_SOC_DAIFMT_DSP_A,
++	.v1_ctl = MCA_V1_XX_CTL_IOS,
++	.channels = 2,
++	.slots = 8,
++	.tx_slots = 0x3,
++	.tx_cfg = 0x109,
++	.rx_cfg = 0x10b,
++	.rx_slots = 0xff,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.frame_flags = MCA_FRAME_POL,
++	.sync_bits = 16,
++	.mclk_ctl = 0x58,
++	.mclk_rate = 12000000,
++	.stream_irqs = MCA_IRQ_FRAME_ERROR,
++	.attenuation = 4,
++	.sio_xfer16 = 0x21,
++	.sio_xfer32 = 0x22,
++	.sio_timeout = 0,
++	.sio_fifo = 0xcc,
++	.sio_trigger = 0xac,
++};
++
+ /*
+  * S5L8960X (A7) MCA0 to the CS42L81 on the iPad Air (J72): the ADT's
+  * /arm-io/mca0/audio-codec iisConfig (iOS 12.5.7 16H81)
+@@ -1624,6 +1700,8 @@ static const struct of_device_id s8000_mca_of_match[] = {
+ 	{ .compatible = "apple,s8000-mca", .data = &s8000_mca_hw },
+ 	{ .compatible = "apple,s8000-mca-codec", .data = &s8000_codec_mca_hw },
+ 	{ .compatible = "apple,s8000-mca-tdm", .data = &s8000_tdm_mca_hw },
++	{ .compatible = "apple,t7000-mca-codec", .data = &t7000_codec_mca_hw },
++	{ .compatible = "apple,t7000-mca-tdm", .data = &t7000_tdm_mca_hw },
+ 	{ .compatible = "apple,t7001-mca", .data = &t7001_mca_hw },
+ 	{ .compatible = "apple,t8011-mca", .data = &t8011_mca_hw },
+ 	{ .compatible = "apple,t8010-mca", .data = &t8010_mca_hw },
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+index d65257634..ff7ef6e46 100644
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -85,6 +85,7 @@ config SND_SOC_ALL_CODECS
+ 	imply SND_SOC_CS42L51_I2C
+ 	imply SND_SOC_CS42L52
+ 	imply SND_SOC_CS42L56
++	imply SND_SOC_CS42L67
+ 	imply SND_SOC_CS42L71
+ 	imply SND_SOC_CS42L73
+ 	imply SND_SOC_CS42L81
+@@ -1040,6 +1041,15 @@ config SND_SOC_CS42L56
+ 	tristate "Cirrus Logic CS42L56 CODEC"
+ 	depends on I2C && INPUT
+ 
++config SND_SOC_CS42L67
++	tristate "Cirrus Logic CS42L67 CODEC"
++	depends on SPI_MASTER
++	select REGMAP
++	help
++	  Enable support for the Cirrus Logic CS42L67, an Apple-specific
++	  audio codec controlled over SPI, used in the iPhone 6 and 6 Plus.
++	  This driver records from the built-in microphones.
++
+ config SND_SOC_CS42L71
+ 	tristate "Cirrus Logic CS42L71 CODEC"
+ 	depends on SPI_MASTER
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index da5db12e0..7a95c7764 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -96,6 +96,7 @@ snd-soc-cs42l52-y := cs42l52.o
+ snd-soc-cs42l56-y := cs42l56.o
+ snd-soc-cs42l71-y := cs42l71.o
+ snd-soc-cs42l73-y := cs42l73.o
++snd-soc-cs42l67-y := cs42l67.o
+ snd-soc-cs42l81-y := cs42l81.o
+ snd-soc-cs42l83-i2c-y := cs42l83-i2c.o
+ snd-soc-cs42l84-y := cs42l84.o
+@@ -544,6 +545,7 @@ obj-$(CONFIG_SND_SOC_CS42L52)	+= snd-soc-cs42l52.o
+ obj-$(CONFIG_SND_SOC_CS42L56)	+= snd-soc-cs42l56.o
+ obj-$(CONFIG_SND_SOC_CS42L71)	+= snd-soc-cs42l71.o
+ obj-$(CONFIG_SND_SOC_CS42L73)	+= snd-soc-cs42l73.o
++obj-$(CONFIG_SND_SOC_CS42L67)	+= snd-soc-cs42l67.o
+ obj-$(CONFIG_SND_SOC_CS42L81)	+= snd-soc-cs42l81.o
+ obj-$(CONFIG_SND_SOC_CS42L83)	+= snd-soc-cs42l83-i2c.o
+ obj-$(CONFIG_SND_SOC_CS42L84)	+= snd-soc-cs42l84.o
+diff --git a/sound/soc/codecs/cs42l67.c b/sound/soc/codecs/cs42l67.c
+new file mode 100644
+index 000000000..ef9e7e398
+--- /dev/null
++++ b/sound/soc/codecs/cs42l67.c
+@@ -0,0 +1,747 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/*
++ * Cirrus Logic CS42L67 codec driver: built-in microphone capture
++ *
++ * The CS42L67 is an Apple-specific Cirrus Logic codec on the iPhone 6 and
++ * 6 Plus (N61/N56). There is no public datasheet; the register sequences
++ * below were reconstructed from iOS 12.5.1 (16H22) AppleCS42L67Audio, and
++ * the register names are descriptive.
++ *
++ * Control port: SPI, the CS42L81's framing (16-bit register address
++ * page << 8 | reg, 8-bit data):   write: 6C page reg 00 val
++ *                                 read:  6D page reg 00 xx
++ * The register map is a relative of the CS42L81's, at other offsets.
++ *
++ * The codec has two serial ports, named as iOS does: the VSP (registers
++ * 0x13..0x2d) goes to the baseband and is left powered down; the XSP
++ * (0x2e..) shares the speaker amplifier's TDM bus on MCA2 (ADT
++ * function-xsp_active: i2s-switch pin 2), eight 16-bit slots with the MCA
++ * providing BCLK and LRCK. MCLK is the 12 MHz MCA0 puts out.
++ *
++ * Three analog microphones (ADT ain1-intmic "imic", ain5-intmic "smic",
++ * ain6-intmic "fmic") feed two stereo ADCs:
++ *
++ *   AIN1 (bottom)  -> ADC1 channel A, bias 1
++ *   AIN5 (back)    -> ADC2 channel A, bias 4
++ *   AIN6 (front)   -> ADC2 channel B, bias 3
++ *
++ * as iOS updateRouting assigns them. The capture stream is the bus's eight
++ * slots; the microphones are in slots 4 (bottom), 5 (front) and 6 (back),
++ * clear of the four slots the ADT gives the amplifier's feedback. The
++ * receiver, the headphone driver and the headset are not done.
++ */
++
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/spi/spi.h>
++#include <linux/uaccess.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <sound/soc.h>
++#include <sound/tlv.h>
++
++#define CS42L67_SPI_WRITE	0x6c
++#define CS42L67_SPI_READ	0x6d
++#define CS42L67_SPI_LEN		5
++
++#define CS42L67_DEVID_AB	0x0001	/* reads 0x42 */
++#define CS42L67_DEVID_CD	0x0002	/* reads 0xa6 */
++#define CS42L67_DEVID_E		0x0003	/* reads 0x7x */
++#define CS42L67_REVID		0x0005
++#define CS42L67_PWR_CTL1	0x0006	/* bit 7: power down request */
++#define CS42L67_PWR_CTL1_PDN		BIT(7)
++#define CS42L67_PWR_CTL2	0x0007	/* iOS clears bit 7 to read the ID */
++/* Microphone bias 1, [1:0]: 0 off, 1 below 2.25 V, 2 from 2.25 V */
++#define CS42L67_BIAS1		0x000e
++/* Bias 3 in [1:0], bias 4 in [3:2], same codes */
++#define CS42L67_BIAS34		0x000f
++/* iOS updateRouting: bit 7 set without an output, bit 6 without an input */
++#define CS42L67_PATH_PWR	0x0010
++#define CS42L67_PATH_PWR_DAC_PDN	BIT(7)
++#define CS42L67_PATH_PWR_ADC_PDN	BIT(6)
++#define CS42L67_CLK_CTL1	0x0011	/* iOS enableAudio: 0x11 */
++#define CS42L67_RATE		0x0012	/* [3:0] sample rate code */
++/* Per port: bit 6 set while no input stream, bit 4 while no output stream */
++#define CS42L67_VSP_PWR		0x0013
++#define CS42L67_VSP_CLK		0x0014	/* iOS enableAudio: 0x11 */
++#define CS42L67_XSP_PWR		0x002e
++#define CS42L67_XSP_PWR_TX_PDN		BIT(6)
++#define CS42L67_XSP_PWR_RX_PDN		BIT(4)
++#define CS42L67_XSP_CLK		0x002f	/* iOS enableAudio: 0 */
++/* XSP TX slot n: byte offset in the frame, bit 7 = slot unused */
++#define CS42L67_XSP_TX_SLOT(n)	(0x0030 + (n))	/* n = 0..9 */
++#define CS42L67_XSP_TX_SLOT_EMPTY	BIT(7)
++/* XSP TX byte-lane enable mask, MSB first */
++#define CS42L67_XSP_TX_EN(n)	(0x003a + (n))	/* n = 0..3 */
++#define CS42L67_XSP_SLOTS	10
++#define CS42L67_MIX_CTL		0x0130
++/* XSP TX slot n source */
++#define CS42L67_XSP_TX_SRC(n)	(0x014b + (n))
++#define CS42L67_SRC_ADC1A		0x02
++#define CS42L67_SRC_ADC1B		0x03
++#define CS42L67_SRC_ADC2A		0x05
++#define CS42L67_SRC_ADC2B		0x06
++#define CS42L67_OUT_CTL		0x0201
++/*
++ * ADC1 / ADC2 routing. iOS starts both at 0xc6 and clears bit 6 for an
++ * analog input on channel A, bit 7 for one on channel B and bit 2 for a
++ * digital microphone.
++ */
++#define CS42L67_ADC1_ROUTE	0x0203
++#define CS42L67_ADC1_DMIC	0x0204
++#define CS42L67_ADC1_MUX	0x0205	/* [5:4] channel A input, [7:6] B */
++#define CS42L67_ADC1A_PGA	0x0206
++#define CS42L67_ADC1B_PGA	0x0207
++#define CS42L67_ADC1A_VOL	0x0208
++#define CS42L67_ADC1B_VOL	0x0209
++#define CS42L67_ADC2_ROUTE	0x0217
++#define CS42L67_ADC2_DMIC	0x0218
++#define CS42L67_ADC2_MUX	0x0219
++#define CS42L67_ADC2A_PGA	0x021a
++#define CS42L67_ADC2B_PGA	0x021b
++#define CS42L67_ADC2A_VOL	0x021c
++#define CS42L67_ADC2B_VOL	0x021d
++#define CS42L67_ADC_ROUTE_NONE		0xc6
++#define CS42L67_ADC_ROUTE_A		BIT(6)
++#define CS42L67_ADC_ROUTE_B		BIT(7)
++#define CS42L67_ADC2_MUX_AIN5_AIN6	0x40	/* A: AIN5 (0), B: AIN6 (1) */
++#define CS42L67_OUT_PWR		0x0243
++#define CS42L67_UNLOCK		0x9901
++#define CS42L67_UNLOCK_KEY		0xa5
++#define CS42L67_TRIM1		0xc952
++
++/*
++ * Analog gain, iOS control 0x170, in 0.5 dB steps from -6 dB (measured on
++ * an N61 against a tone: 20 steps are 10 dB). Up to 31 the 6-bit field is
++ * the value plus 0x34; from 32 a +10 dB stage (bit 6) and from 52 a +20 dB
++ * stage (bit 7) take over and the field starts again.
++ */
++#define CS42L67_GAIN_MAX	71	/* +29.5 dB */
++#define CS42L67_GAIN_DEFAULT	52	/* +20 dB */
++/* ADC channel volume registers: 0 passes the signal, 0x80 mutes it */
++#define CS42L67_ADC_VOL_MUTE	0x80
++
++/* TDM slots of the microphones */
++#define CS42L67_SLOT_FIRST	4
++#define CS42L67_SLOT_COUNT	3
++#define CS42L67_BUS_SLOTS	8
++
++struct cs42l67 {
++	struct device *dev;
++	struct spi_device *spi;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct dentry *debugfs;
++	u8 *xfer_buf;		/* 2 x 5 bytes, DMA-safe */
++	unsigned int dbg_reg;
++
++	unsigned int rate_code;
++	unsigned int slot_bytes;
++	bool core_on;
++	bool adc_on;
++
++	unsigned int gain;	/* 0..CS42L67_GAIN_MAX */
++	unsigned int adc_switch;
++};
++
++static int cs42l67_bus_write(void *context, unsigned int reg, unsigned int val)
++{
++	struct cs42l67 *cs = context;
++	u8 *tx = cs->xfer_buf;
++
++	tx[0] = CS42L67_SPI_WRITE;
++	tx[1] = reg >> 8;
++	tx[2] = reg & 0x7f;
++	tx[3] = 0;
++	tx[4] = val;
++
++	return spi_write(cs->spi, tx, CS42L67_SPI_LEN);
++}
++
++static int cs42l67_bus_read(void *context, unsigned int reg, unsigned int *val)
++{
++	struct cs42l67 *cs = context;
++	u8 *tx = cs->xfer_buf, *rx = cs->xfer_buf + CS42L67_SPI_LEN;
++	struct spi_transfer t = {
++		.tx_buf = tx,
++		.rx_buf = rx,
++		.len = CS42L67_SPI_LEN,
++	};
++	int ret;
++
++	tx[0] = CS42L67_SPI_READ;
++	tx[1] = reg >> 8;
++	tx[2] = reg & 0x7f;
++	tx[3] = 0;
++	tx[4] = 0;
++	memset(rx, 0, CS42L67_SPI_LEN);
++
++	ret = spi_sync_transfer(cs->spi, &t, 1);
++	if (ret)
++		return ret;
++
++	*val = rx[4];
++	return 0;
++}
++
++static const struct regmap_bus cs42l67_bus = {
++	.reg_write = cs42l67_bus_write,
++	.reg_read = cs42l67_bus_read,
++};
++
++static bool cs42l67_valid_reg(struct device *dev, unsigned int reg)
++{
++	/* The register byte is 7 bits wide on the wire. */
++	return !(reg & 0x80);
++}
++
++static const struct regmap_config cs42l67_regmap = {
++	.reg_bits = 16,
++	.val_bits = 8,
++	.max_register = 0xffff,
++	.readable_reg = cs42l67_valid_reg,
++	.writeable_reg = cs42l67_valid_reg,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int cs42l67_rate_code(unsigned int rate)
++{
++	/* iOS setSampleRate code table (not the CS42L81's) */
++	switch (rate) {
++	case 8000:
++		return 1;
++	case 11025:
++		return 2;
++	case 12000:
++		return 3;
++	case 16000:
++		return 4;
++	case 22050:
++		return 5;
++	case 24000:
++		return 6;
++	case 32000:
++		return 7;
++	case 44100:
++		return 8;
++	case 48000:
++		return 9;
++	default:
++		return -EINVAL;
++	}
++}
++
++static unsigned int cs42l67_pga(unsigned int gain)
++{
++	unsigned int stage = 0;
++
++	if (gain >= 52) {
++		gain -= 40;
++		stage = 0x80;	/* +20 dB */
++	} else if (gain >= 32) {
++		gain -= 20;
++		stage = 0x40;	/* +10 dB */
++	}
++
++	return ((gain + 0x34) & 0x3f) | stage;
++}
++
++static void cs42l67_apply_gain(struct cs42l67 *cs)
++{
++	struct regmap *map = cs->regmap;
++	unsigned int pga = cs42l67_pga(cs->gain);
++	unsigned int vol = cs->adc_switch ? 0 : CS42L67_ADC_VOL_MUTE;
++
++	regmap_write(map, CS42L67_ADC1A_PGA, pga);
++	regmap_write(map, CS42L67_ADC1A_VOL, vol);
++	regmap_write(map, CS42L67_ADC2A_PGA, pga);
++	regmap_write(map, CS42L67_ADC2A_VOL, vol);
++	regmap_write(map, CS42L67_ADC2B_PGA, pga);
++	regmap_write(map, CS42L67_ADC2B_VOL, vol);
++}
++
++/* iOS updateRouting, input slots of the XSP: bottom, front, back */
++static void cs42l67_set_xsp_tx(struct cs42l67 *cs)
++{
++	static const u8 src[CS42L67_SLOT_COUNT] = {
++		CS42L67_SRC_ADC1A, CS42L67_SRC_ADC2B, CS42L67_SRC_ADC2A,
++	};
++	struct regmap *map = cs->regmap;
++	unsigned int b = cs->slot_bytes, n;
++	/* frame bytes of the microphone slots */
++	u32 lanes = GENMASK((CS42L67_SLOT_FIRST + CS42L67_SLOT_COUNT) * b - 1,
++			    CS42L67_SLOT_FIRST * b);
++
++	for (n = 0; n < CS42L67_XSP_SLOTS; n++) {
++		bool used = n >= CS42L67_SLOT_FIRST &&
++			    n < CS42L67_SLOT_FIRST + CS42L67_SLOT_COUNT;
++
++		regmap_write(map, CS42L67_XSP_TX_SLOT(n),
++			     used ? n * b : CS42L67_XSP_TX_SLOT_EMPTY);
++		if (used)
++			regmap_write(map, CS42L67_XSP_TX_SRC(n),
++				     src[n - CS42L67_SLOT_FIRST]);
++	}
++	for (n = 0; n < 4; n++)
++		regmap_write(map, CS42L67_XSP_TX_EN(n),
++			     (lanes >> (24 - 8 * n)) & 0xff);
++}
++
++/* iOS enableAudio, without the outputs' equalizer and volumes */
++static void cs42l67_core_up(struct cs42l67 *cs)
++{
++	struct regmap *map = cs->regmap;
++
++	regmap_write(map, CS42L67_UNLOCK, CS42L67_UNLOCK_KEY);
++	usleep_range(10000, 11000);
++	regmap_write(map, CS42L67_UNLOCK, 0);
++	regmap_write(map, CS42L67_TRIM1, 0x88);
++	regmap_update_bits(map, CS42L67_PWR_CTL2, 0xc4, 0x04);
++	regmap_write(map, CS42L67_CLK_CTL1, 0x11);
++	regmap_write(map, CS42L67_VSP_CLK, 0x11);
++	regmap_write(map, CS42L67_XSP_CLK, 0);
++	regmap_update_bits(map, CS42L67_VSP_PWR, 0x80, 0);
++	regmap_update_bits(map, CS42L67_XSP_PWR, 0x80, 0);
++	regmap_update_bits(map, CS42L67_RATE, 0x0f, cs->rate_code);
++	regmap_update_bits(map, CS42L67_PWR_CTL1, CS42L67_PWR_CTL1_PDN, 0);
++	regmap_write(map, CS42L67_OUT_CTL, 0xe0);
++	regmap_write(map, 0x0202, 0);
++	regmap_write(map, 0x0239, 0);
++	regmap_update_bits(map, CS42L67_OUT_PWR, 0x20, 0x20);
++	regmap_write(map, CS42L67_MIX_CTL, 0xa0);
++	cs->core_on = true;
++}
++
++static void cs42l67_core_down(struct cs42l67 *cs)
++{
++	cs->core_on = false;
++	regmap_update_bits(cs->regmap, CS42L67_PWR_CTL1, CS42L67_PWR_CTL1_PDN,
++			   CS42L67_PWR_CTL1_PDN);
++}
++
++/* iOS updateRouting with the input stream active and all three mics */
++static void cs42l67_capture_up(struct cs42l67 *cs)
++{
++	struct regmap *map = cs->regmap;
++
++	cs42l67_set_xsp_tx(cs);
++	/* bias 1 (AIN1), 3 (AIN6) and 4 (AIN5) at 2.7 V: the high range */
++	regmap_update_bits(map, CS42L67_BIAS1, 0x03, 0x02);
++	regmap_update_bits(map, CS42L67_BIAS34, 0x0f, 0x0a);
++	regmap_write(map, CS42L67_ADC1_ROUTE,
++		     CS42L67_ADC_ROUTE_NONE & ~CS42L67_ADC_ROUTE_A);
++	regmap_write(map, CS42L67_ADC1_DMIC, 0);
++	regmap_write(map, CS42L67_ADC1_MUX, 0);
++	regmap_write(map, CS42L67_ADC2_ROUTE, CS42L67_ADC_ROUTE_NONE &
++		     ~(CS42L67_ADC_ROUTE_A | CS42L67_ADC_ROUTE_B));
++	regmap_write(map, CS42L67_ADC2_DMIC, 0);
++	regmap_write(map, CS42L67_ADC2_MUX, CS42L67_ADC2_MUX_AIN5_AIN6);
++	cs42l67_apply_gain(cs);
++	regmap_update_bits(map, CS42L67_XSP_PWR,
++			   CS42L67_XSP_PWR_TX_PDN | CS42L67_XSP_PWR_RX_PDN,
++			   CS42L67_XSP_PWR_RX_PDN);
++	regmap_update_bits(map, CS42L67_PATH_PWR,
++			   CS42L67_PATH_PWR_DAC_PDN | CS42L67_PATH_PWR_ADC_PDN,
++			   CS42L67_PATH_PWR_DAC_PDN);
++	cs->adc_on = true;
++}
++
++static void cs42l67_capture_down(struct cs42l67 *cs)
++{
++	struct regmap *map = cs->regmap;
++
++	cs->adc_on = false;
++	regmap_update_bits(map, CS42L67_PATH_PWR,
++			   CS42L67_PATH_PWR_DAC_PDN | CS42L67_PATH_PWR_ADC_PDN,
++			   CS42L67_PATH_PWR_DAC_PDN | CS42L67_PATH_PWR_ADC_PDN);
++	regmap_update_bits(map, CS42L67_XSP_PWR,
++			   CS42L67_XSP_PWR_TX_PDN | CS42L67_XSP_PWR_RX_PDN,
++			   CS42L67_XSP_PWR_TX_PDN | CS42L67_XSP_PWR_RX_PDN);
++	regmap_write(map, CS42L67_ADC1_ROUTE, CS42L67_ADC_ROUTE_NONE);
++	regmap_write(map, CS42L67_ADC2_ROUTE, CS42L67_ADC_ROUTE_NONE);
++	regmap_update_bits(map, CS42L67_BIAS1, 0x03, 0);
++	regmap_update_bits(map, CS42L67_BIAS34, 0x0f, 0);
++}
++
++static int cs42l67_core_event(struct snd_soc_dapm_widget *w,
++			      struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component =
++		snd_soc_dapm_to_component(w->dapm);
++	struct cs42l67 *cs = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		ret = clk_prepare_enable(cs->mclk);
++		if (ret)
++			return ret;
++		usleep_range(2000, 3000);
++		cs42l67_core_up(cs);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		cs42l67_core_down(cs);
++		clk_disable_unprepare(cs->mclk);
++		break;
++	}
++
++	return 0;
++}
++
++static int cs42l67_adc_event(struct snd_soc_dapm_widget *w,
++			     struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component =
++		snd_soc_dapm_to_component(w->dapm);
++	struct cs42l67 *cs = snd_soc_component_get_drvdata(component);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		cs42l67_capture_up(cs);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		cs42l67_capture_down(cs);
++		break;
++	}
++
++	return 0;
++}
++
++enum { CS42L67_CTL_GAIN, CS42L67_CTL_SWITCH };
++
++static int cs42l67_ctl_get(struct snd_kcontrol *kcontrol,
++			   struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct cs42l67 *cs = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = mc->reg == CS42L67_CTL_GAIN ?
++					   cs->gain : cs->adc_switch;
++	return 0;
++}
++
++static int cs42l67_ctl_put(struct snd_kcontrol *kcontrol,
++			   struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
++	struct cs42l67 *cs = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++	unsigned int *field = mc->reg == CS42L67_CTL_GAIN ? &cs->gain :
++							   &cs->adc_switch;
++	long val = ucontrol->value.integer.value[0];
++	int changed;
++
++	if (val < 0 || val > mc->max)
++		return -EINVAL;
++
++	snd_soc_dapm_mutex_lock(dapm);
++	changed = *field != val;
++	*field = val;
++	if (changed && cs->adc_on)
++		cs42l67_apply_gain(cs);
++	snd_soc_dapm_mutex_unlock(dapm);
++
++	return changed;
++}
++
++/* 0.5 dB steps from -6 dB */
++static const DECLARE_TLV_DB_SCALE(cs42l67_gain_tlv, -600, 50, 0);
++
++static const struct snd_kcontrol_new cs42l67_controls[] = {
++	SOC_SINGLE_EXT_TLV("Capture Volume", CS42L67_CTL_GAIN, 0,
++			   CS42L67_GAIN_MAX, 0, cs42l67_ctl_get,
++			   cs42l67_ctl_put, cs42l67_gain_tlv),
++	SOC_SINGLE_EXT("Capture Switch", CS42L67_CTL_SWITCH, 0, 1, 0,
++		       cs42l67_ctl_get, cs42l67_ctl_put),
++};
++
++static const struct snd_soc_dapm_widget cs42l67_widgets[] = {
++	SND_SOC_DAPM_SUPPLY("Core", SND_SOC_NOPM, 0, 0, cs42l67_core_event,
++			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_INPUT("AIN1"),
++	SND_SOC_DAPM_INPUT("AIN5"),
++	SND_SOC_DAPM_INPUT("AIN6"),
++	SND_SOC_DAPM_ADC_E("ADC", NULL, SND_SOC_NOPM, 0, 0, cs42l67_adc_event,
++			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_AIF_OUT("XSPTX", "XSP Capture", 0, SND_SOC_NOPM, 0, 0),
++};
++
++static const struct snd_soc_dapm_route cs42l67_routes[] = {
++	{ "ADC", NULL, "Core" },
++	{ "ADC", NULL, "AIN1" },
++	{ "ADC", NULL, "AIN5" },
++	{ "ADC", NULL, "AIN6" },
++	{ "XSPTX", NULL, "ADC" },
++};
++
++static int cs42l67_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
++{
++	/* The MCA provides BCLK and LRCK, as for the speaker amplifier. */
++	if ((fmt & SND_SOC_DAIFMT_CLOCK_PROVIDER_MASK) != SND_SOC_DAIFMT_CBC_CFC)
++		return -EINVAL;
++	if ((fmt & SND_SOC_DAIFMT_FORMAT_MASK) != SND_SOC_DAIFMT_DSP_A)
++		return -EINVAL;
++	if ((fmt & SND_SOC_DAIFMT_INV_MASK) != SND_SOC_DAIFMT_NB_NF)
++		return -EINVAL;
++	return 0;
++}
++
++static int cs42l67_hw_params(struct snd_pcm_substream *substream,
++			     struct snd_pcm_hw_params *params,
++			     struct snd_soc_dai *dai)
++{
++	struct cs42l67 *cs = snd_soc_component_get_drvdata(dai->component);
++	int code = cs42l67_rate_code(params_rate(params));
++	unsigned int width = params_physical_width(params);
++
++	if (code < 0)
++		return code;
++	if (width != 16)
++		return -EINVAL;
++
++	cs->rate_code = code;
++	cs->slot_bytes = width / 8;
++
++	/* DAPM keeps the path up for pmdown_time after a stream: reapply. */
++	if (cs->core_on)
++		regmap_update_bits(cs->regmap, CS42L67_RATE, 0x0f, code);
++	if (cs->adc_on)
++		cs42l67_set_xsp_tx(cs);
++	return 0;
++}
++
++static const struct snd_soc_dai_ops cs42l67_dai_ops = {
++	.set_fmt = cs42l67_set_fmt,
++	.hw_params = cs42l67_hw_params,
++};
++
++#define CS42L67_RATES	(SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_11025 | \
++			 SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_22050 | \
++			 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 | \
++			 SNDRV_PCM_RATE_48000)
++#define CS42L67_FORMATS	SNDRV_PCM_FMTBIT_S16_LE
++
++static struct snd_soc_dai_driver cs42l67_dai = {
++	.name = "cs42l67-xsp",
++	.capture = {
++		.stream_name = "XSP Capture",
++		.channels_min = CS42L67_BUS_SLOTS,
++		.channels_max = CS42L67_BUS_SLOTS,
++		.rates = CS42L67_RATES,
++		.formats = CS42L67_FORMATS,
++	},
++	.ops = &cs42l67_dai_ops,
++};
++
++static const struct snd_soc_component_driver cs42l67_component = {
++	.controls = cs42l67_controls,
++	.num_controls = ARRAY_SIZE(cs42l67_controls),
++	.dapm_widgets = cs42l67_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(cs42l67_widgets),
++	.dapm_routes = cs42l67_routes,
++	.num_dapm_routes = ARRAY_SIZE(cs42l67_routes),
++	.endianness = 1,
++};
++
++/*
++ * debugfs "reg": write "ADDR" to select a register and "ADDR VAL" to write
++ * one (hex); read gives the selected register. "mclk": write 1/0 to hold or
++ * release the codec's MCLK, for looking at the chip without a stream.
++ */
++static ssize_t cs42l67_dbg_reg_read(struct file *file, char __user *ubuf,
++				    size_t count, loff_t *ppos)
++{
++	struct cs42l67 *cs = file->private_data;
++	unsigned int val = 0;
++	char buf[32];
++	int ret, len;
++
++	ret = regmap_read(cs->regmap, cs->dbg_reg, &val);
++	if (ret)
++		len = scnprintf(buf, sizeof(buf), "%04x: error %d\n",
++				cs->dbg_reg, ret);
++	else
++		len = scnprintf(buf, sizeof(buf), "%04x: %02x\n", cs->dbg_reg,
++				val);
++	return simple_read_from_buffer(ubuf, count, ppos, buf, len);
++}
++
++static ssize_t cs42l67_dbg_reg_write(struct file *file,
++				     const char __user *ubuf, size_t count,
++				     loff_t *ppos)
++{
++	struct cs42l67 *cs = file->private_data;
++	unsigned int reg, val;
++	char buf[32] = {};
++	int n, ret;
++
++	if (count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++
++	n = sscanf(buf, "%x %x", &reg, &val);
++	if (n < 1 || reg > 0xffff)
++		return -EINVAL;
++	cs->dbg_reg = reg;
++	if (n == 2) {
++		ret = regmap_write(cs->regmap, reg, val & 0xff);
++		if (ret)
++			return ret;
++	}
++	return count;
++}
++
++static const struct file_operations cs42l67_dbg_reg_fops = {
++	.open = simple_open,
++	.read = cs42l67_dbg_reg_read,
++	.write = cs42l67_dbg_reg_write,
++	.llseek = default_llseek,
++};
++
++static ssize_t cs42l67_dbg_mclk_write(struct file *file,
++				      const char __user *ubuf, size_t count,
++				      loff_t *ppos)
++{
++	struct cs42l67 *cs = file->private_data;
++	bool on;
++	int ret;
++
++	ret = kstrtobool_from_user(ubuf, count, &on);
++	if (ret)
++		return ret;
++	if (on) {
++		ret = clk_prepare_enable(cs->mclk);
++		if (ret)
++			return ret;
++	} else {
++		clk_disable_unprepare(cs->mclk);
++	}
++	return count;
++}
++
++static const struct file_operations cs42l67_dbg_mclk_fops = {
++	.open = simple_open,
++	.write = cs42l67_dbg_mclk_write,
++	.llseek = default_llseek,
++};
++
++static int cs42l67_check_id(struct cs42l67 *cs)
++{
++	unsigned int id[3] = {}, ctl2 = 0, i;
++	int ret;
++
++	ret = clk_prepare_enable(cs->mclk);
++	if (ret)
++		return dev_err_probe(cs->dev, ret, "failed to enable MCLK\n");
++	usleep_range(2000, 3000);
++
++	/* iOS probe: PWR_CTL2 bit 7 low around the ID read */
++	ret = regmap_read(cs->regmap, CS42L67_PWR_CTL2, &ctl2);
++	if (!ret)
++		ret = regmap_write(cs->regmap, CS42L67_PWR_CTL2, ctl2 & 0x7f);
++	for (i = 0; !ret && i < ARRAY_SIZE(id); i++)
++		ret = regmap_read(cs->regmap, CS42L67_DEVID_AB + i, &id[i]);
++	if (!ret)
++		ret = regmap_write(cs->regmap, CS42L67_PWR_CTL2, ctl2);
++	clk_disable_unprepare(cs->mclk);
++
++	if (ret)
++		return dev_err_probe(cs->dev, ret, "failed to read the ID\n");
++
++	dev_info(cs->dev, "ID %02x %02x %02x\n", id[0], id[1], id[2]);
++	if (id[0] != 0x42 || id[1] != 0xa6 || (id[2] & 0xf0) != 0x70)
++		dev_warn(cs->dev, "not a CS42L67 ID\n");
++	return 0;
++}
++
++static void cs42l67_debugfs_remove(void *data)
++{
++	debugfs_remove_recursive(data);
++}
++
++static int cs42l67_spi_probe(struct spi_device *spi)
++{
++	struct device *dev = &spi->dev;
++	struct cs42l67 *cs;
++	int ret;
++
++	cs = devm_kzalloc(dev, sizeof(*cs), GFP_KERNEL);
++	if (!cs)
++		return -ENOMEM;
++
++	cs->dev = dev;
++	cs->spi = spi;
++	cs->xfer_buf = devm_kzalloc(dev, 2 * CS42L67_SPI_LEN, GFP_KERNEL);
++	if (!cs->xfer_buf)
++		return -ENOMEM;
++	spi_set_drvdata(spi, cs);
++
++	cs->regmap = devm_regmap_init(dev, &cs42l67_bus, cs, &cs42l67_regmap);
++	if (IS_ERR(cs->regmap))
++		return dev_err_probe(dev, PTR_ERR(cs->regmap),
++				     "failed to init regmap\n");
++
++	cs->mclk = devm_clk_get(dev, "mclk");
++	if (IS_ERR(cs->mclk))
++		return dev_err_probe(dev, PTR_ERR(cs->mclk),
++				     "failed to get MCLK\n");
++
++	cs->rate_code = 9;	/* 48 kHz */
++	cs->slot_bytes = 2;
++	cs->gain = CS42L67_GAIN_DEFAULT;
++	cs->adc_switch = 1;
++	cs->dbg_reg = CS42L67_DEVID_AB;
++
++	ret = cs42l67_check_id(cs);
++	if (ret)
++		return ret;
++
++	cs->debugfs = debugfs_create_dir("cs42l67", NULL);
++	debugfs_create_file("reg", 0600, cs->debugfs, cs,
++			    &cs42l67_dbg_reg_fops);
++	debugfs_create_file("mclk", 0200, cs->debugfs, cs,
++			    &cs42l67_dbg_mclk_fops);
++	ret = devm_add_action_or_reset(dev, cs42l67_debugfs_remove,
++				       cs->debugfs);
++	if (ret)
++		return ret;
++
++	return devm_snd_soc_register_component(dev, &cs42l67_component,
++					       &cs42l67_dai, 1);
++}
++
++static const struct of_device_id cs42l67_of_match[] = {
++	{ .compatible = "cirrus,cs42l67" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, cs42l67_of_match);
++
++static const struct spi_device_id cs42l67_spi_ids[] = {
++	{ "cs42l67" },
++	{ }
++};
++MODULE_DEVICE_TABLE(spi, cs42l67_spi_ids);
++
++static struct spi_driver cs42l67_spi_driver = {
++	.driver = {
++		.name = "cs42l67",
++		.of_match_table = cs42l67_of_match,
++	},
++	.probe = cs42l67_spi_probe,
++	.id_table = cs42l67_spi_ids,
++};
++module_spi_driver(cs42l67_spi_driver);
++
++MODULE_DESCRIPTION("Cirrus Logic CS42L67 codec driver");
++MODULE_LICENSE("Dual MIT/GPL");
+-- 
+2.50.1 (Apple Git-155)
+

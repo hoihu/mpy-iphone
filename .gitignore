@@ -15,3 +15,4 @@
 /payload/rootfs/usr/libexec/n61-qmi-probe
 /payload/rootfs/usr/libexec/n61-baseband-boot
 /payload/rootfs/usr/share/mpy-modem/
+/payload/rootfs/lib/firmware/apple/t7000-smartio.bin
