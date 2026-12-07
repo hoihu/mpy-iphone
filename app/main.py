@@ -1,10 +1,13 @@
 # mpy-iphone multi-screen UI:
-#   Page 0: sleek anti-aliased status screen (clock, battery, Wi-Fi, GPS, system/storage)
-#   Page 1: interactive 3-mode fbdev graphics demo
-# Swipe left/right to slide smoothly between pages; Home toggles display;
-# hold Power 2s for clean shutdown.
+#   Page 0 (left):  Rear True Tone LED & DRV2604 Haptics
+#   Page 1 (home):  Phone-style status bar, Retina clock, MicroPython emblem, dock
+#   Page 2:         Interactive 3-mode fbdev graphics demo
+#   Page 3:         CS35L19 speaker sound synthesizer
+# Swipe down from any page to pull down the detailed Battery / Wi-Fi / GPS / System shade.
+# Swipe left/right to slide between pages; Home toggles display; hold Power 2s to power off.
 import os
 import select
+import sys
 import time
 
 import als
@@ -17,14 +20,15 @@ import sysinfo
 
 W, H = 750, 1334
 MARGIN = 32
-BG_TOP = 0x060A14
-BG_BOT = 0x0E182B
-BG = 0x090F1D
-CARD = 0x131B2B
-CARD_HI = 0x22304A
-LINE = 0x222D42
-FG = 0xF0F4FA
-DIM = 0x7E8CA4
+BG_TOP = 0x050914
+BG_MID = 0x0A1326
+BG_BOT = 0x0D1930
+CARD = 0x121B2E
+CARD_HI = 0x243454
+LINE = 0x1E2A42
+FG = 0xF2F6FC
+DIM = 0x7D8DA8
+MUTED = 0x4A5A78
 ACCENT = 0x4FB3FF
 GOOD = 0x3DDC84
 WARN = 0xFFB020
@@ -47,7 +51,8 @@ class Label:
         if (text, color) == self.shown:
             return
         self.shown = (text, color)
-        self.fb.rect(self.x, self.y, self.w, self.h, self.bg)
+        if self.bg is not None:
+            self.fb.rect(self.x, self.y, self.w, self.h, self.bg)
         if not text:
             return
         tw, th = self.fb.measure(text, self.font)
@@ -85,10 +90,8 @@ class PillBar:
 def rcard(fb, y, h, title, accent=ACCENT):
     x = MARGIN
     w = W - 2 * MARGIN
-    # 1px top border highlight + rounded glass card
     fb.rrect(x, y, w, h, 24, CARD_HI)
     fb.rrect(x + 1, y + 1, w - 2, h - 2, 23, CARD)
-    # small colored accent pill beside card title
     fb.rrect(x + 22, y + 24, 6, 22, 3, accent)
     fb.text(title, x + 38, y + 18, DIM, 1, None, "sans")
     return x + 24, y + 60, w - 48
@@ -104,72 +107,300 @@ def fmt_uptime(s):
     return ("%dd %02d:%02d" % (d, h, m)) if d else ("%02d:%02d:%02d" % (h, m, s))
 
 
-class Screen:
+def draw_micropython_logo(fb, cx, cy, tile=280):
+    """Draw the iconic MicroPython geometric emblem inside a glowing dark-glass squircle."""
+    # Soft layered ambient glow behind the squircle
+    glow_layers = (
+        (tile + 76, 86, 0x0B152C),
+        (tile + 44, 74, 0x0F1E3D),
+        (tile + 18, 66, 0x152A54),
+    )
+    for sz, rad, col in glow_layers:
+        fb.rrect(cx - sz // 2, cy - sz // 2, sz, sz, rad, col)
+
+    # Outer luminous rim + dark-glass squircle body
+    x0 = cx - tile // 2
+    y0 = cy - tile // 2
+    fb.rrect(x0, y0, tile, tile, 60, 0x355387)
+    fb.rrect(x0 + 2, y0 + 2, tile - 4, tile - 4, 58, 0x0C1528)
+    # Subtle top-edge specular sheen strictly inside the straight top edge
+    fb.rrect(x0 + 58, y0 + 3, tile - 116, 2, 1, 0x4E77B8)
+
+    # Official MicroPython square emblem:
+    # Bright square with 3 vertical cutouts (bottom-up, top-down, bottom-up)
+    # and the signature small square dot in the bottom-right column.
+    s = 172
+    lx = cx - s // 2
+    ly = cy - s // 2
+    cut_w = 14
+    cut_h = 132
+    logo_bg = 0x0C1528
+
+    fb.rrect(lx, ly, s, s, 20, FG)
+    # 3 vertical channels dividing the square into 4 equal columns
+    c1 = lx + s // 4 - cut_w // 2
+    c2 = lx + s // 2 - cut_w // 2
+    c3 = lx + (3 * s) // 4 - cut_w // 2
+    # Channel 1 (from bottom up)
+    fb.rrect(c1, ly + s - cut_h, cut_w, cut_h + 4, 5, logo_bg)
+    # Channel 2 (from top down)
+    fb.rrect(c2, ly - 4, cut_w, cut_h + 4, 5, logo_bg)
+    # Channel 3 (from bottom up)
+    fb.rrect(c3, ly + s - cut_h, cut_w, cut_h + 4, 5, logo_bg)
+
+    # Signature bottom-right square dot in column 4 (accented in MicroPython cyan)
+    col4_cx = lx + (7 * s) // 8 + 2
+    dot = 18
+    fb.rrect(col4_cx - dot // 2, ly + s - 34, dot, dot, 4, ACCENT)
+
+
+class HomeScreen:
+    """Clean, modern phone home screen with compact status bar, Retina clock,
+    MicroPython centerpiece emblem, and quick-launch dock."""
+
     def __init__(self, fb):
         self.fb = fb
+        self._wifi_shown = None
+        self._gps_shown = None
+        self._bat_shown = None
         self._build()
 
     def _build(self):
         fb = self.fb
         fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
-        # Subtle glowing top bar
-        fb.rect(0, 0, W, 3, ACCENT)
 
-        # Header strip
-        fb.text("mpy-iphone", MARGIN, 24, ACCENT, 1, None, "sans")
-        self.top_badge_shown = None
+        # Top phone status bar (y = 0..68)
+        fb.rect(0, 0, W, 68, BG_TOP)
+        fb.rect(0, 68, W, 1, 0x16233D)
 
-        # Hero Retina Clock area (solid dark-blue rounded backdrop for flicker-free updates)
-        fb.rrect(MARGIN, 74, W - 2 * MARGIN, 218, 28, 0x0D1526)
-        self.clock_hm = Label(fb, MARGIN + 20, 80, W - 2 * MARGIN - 110, 166, "clock", 0x0D1526, "center")
-        self.clock_sec = Label(fb, W - MARGIN - 102, 164, 84, 52, "sans_lg", 0x0D1526, "left")
-        self.date = Label(fb, MARGIN + 20, 244, W - 2 * MARGIN - 40, 38, "sans", 0x0D1526, "center")
+        # Subtle top pull-down handle centered at the very top edge
+        fb.rrect((W - 64) // 2, 10, 64, 5, 3, 0x263759)
 
-        # Card 1: BATTERY
-        cx, cy, cw = rcard(fb, 312, 192, "BATTERY", GOOD)
-        self.bat_main = Label(fb, cx, cy, cw // 2, 52, "sans_lg", CARD, "left")
-        self.bat_status = Label(fb, cx + cw // 2, cy + 8, cw // 2, 38, "sans", CARD, "right")
-        self.bat_bar = PillBar(fb, cx, cy + 60, cw, 16)
-        self.bat_detail = Label(fb, cx, cy + 88, cw, 34, "mono", CARD, "left")
+        # Hero Retina Clock (airy, directly on a smooth backdrop matching gradient)
+        clk_bg = 0x070D1B
+        self.clock_hm = Label(fb, MARGIN + 24, 114, W - 2 * MARGIN - 116, 154, "clock", clk_bg, "center")
+        self.clock_sec = Label(fb, W - MARGIN - 122, 194, 96, 48, "sans_lg", clk_bg, "left")
+        self.date = Label(fb, MARGIN + 20, 268, W - 2 * MARGIN - 40, 38, "sans", clk_bg, "center")
 
-        # Card 2: WI-FI
-        cx, cy, cw = rcard(fb, 522, 206, "WI-FI", ACCENT)
-        self.wifi_ssid = Label(fb, cx, cy, cw - 170, 52, "sans_lg", CARD, "left")
-        self.wifi_state = Label(fb, cx + cw - 170, cy + 8, 170, 38, "sans", CARD, "right")
-        self.wifi_bar = PillBar(fb, cx, cy + 62, cw, 14)
-        self.wifi_detail = Label(fb, cx, cy + 92, cw, 34, "mono", CARD, "left")
+        # Centerpiece: Iconic MicroPython emblem
+        logo_cy = 576
+        draw_micropython_logo(fb, W // 2, logo_cy, tile=280)
 
-        # Card 3: GPS
-        cx, cy, cw = rcard(fb, 746, 206, "GPS", WARN)
-        self.gps_state = Label(fb, cx, cy, cw - 160, 52, "sans_lg", CARD, "left")
-        self.gps_age = Label(fb, cx + cw - 160, cy + 8, 160, 38, "mono", CARD, "right")
-        self.gps_pos = Label(fb, cx, cy + 60, cw, 36, "mono", CARD, "left")
-        self.gps_detail = Label(fb, cx, cy + 100, cw, 34, "mono", CARD, "left")
+        # Wordmark & clean hardware subtitle
+        title = "MicroPython"
+        tw, _ = fb.measure(title, "sans_lg")
+        fb.text(title, (W - tw) // 2, logo_cy + 190, FG, 1, None, "sans_lg")
 
-        # Card 4: SYSTEM & STORAGE
-        cx, cy, cw = rcard(fb, 970, 206, "SYSTEM", 0xA78BFA)
-        self.sys_up = Label(fb, cx, cy, cw, 34, "mono", CARD, "left")
-        self.sys_mem = Label(fb, cx, cy + 38, cw, 34, "mono", CARD, "left")
-        self.sys_disk = Label(fb, cx, cy + 76, cw, 34, "mono", CARD, "left")
-        self.sys_app = Label(fb, cx, cy + 110, cw, 30, "mono", CARD, "right")
+        sub = "iPhone 6  /  A8  /  Linux"
+        sw, _ = fb.measure(sub, "mono")
+        fb.text(sub, (W - sw) // 2, logo_cy + 250, DIM, 1, None, "mono")
 
-        # Footer pill
-        self.footer = Label(fb, MARGIN, H - 104, W - 2 * MARGIN, 38, "sans", BG_BOT, "center")
-        self.footer.set("<- Flashlight   |   Demo ->", DIM)
+        # Subtle swipe-down cue pill
+        cue = "v  Swipe down for details"
+        cw, _ = fb.measure(cue, "mono")
+        pill_w = cw + 40
+        px = (W - pill_w) // 2
+        py = 964
+        fb.rrect(px, py, pill_w, 42, 21, 0x101B30)
+        fb.text(cue, px + 20, py + 10, DIM, 1, None, "mono")
+        self.cue_rect = (px, py, pill_w, 42)
 
-    def draw_chrome(self):
-        self._build()
+        # Bottom frosted dock (3 tappable shortcuts: Torch, Details, Demo)
+        dock_x, dock_y, dock_w, dock_h = MARGIN, 1088, W - 2 * MARGIN, 118
+        fb.rrect(dock_x, dock_y, dock_w, dock_h, 34, CARD_HI)
+        fb.rrect(dock_x + 1, dock_y + 1, dock_w - 2, dock_h - 2, 33, CARD)
+
+        btn_gap = 18
+        btn_w = (dock_w - 4 * btn_gap) // 3
+        btn_h = dock_h - 28
+        btn_y = dock_y + 14
+        items = (
+            ("Torch", WARN, "torch"),
+            ("Details", ACCENT, "shade"),
+            ("Demo", GOOD, "demo"),
+        )
+        self.dock_btns = []
+        for idx, (label, col, action) in enumerate(items):
+            bx = dock_x + btn_gap + idx * (btn_w + btn_gap)
+            fb.rrect(bx, btn_y, btn_w, btn_h, 24, 0x18253E)
+            # Small glowing indicator dot above label
+            fb.rrect(bx + (btn_w - 28) // 2, btn_y + 16, 28, 6, 3, col)
+            lw, _ = fb.measure(label, "sans")
+            fb.text(label, bx + (btn_w - lw) // 2, btn_y + 38, FG, 1, None, "sans")
+            self.dock_btns.append((bx, btn_y, btn_w, btn_h, action))
 
     def clock_tick(self):
         t = time.localtime()
         if t[0] < 2025:
             self.clock_hm.set("%02d:%02d" % t[3:5], DIM)
             self.clock_sec.set(":%02d" % t[5], DIM)
-            self.date.set("Clock not set yet", DIM)
+            self.date.set("Clock syncing...", DIM)
         else:
             self.clock_hm.set("%02d:%02d" % t[3:5], FG)
             self.clock_sec.set(":%02d" % t[5], DIM)
             self.date.set("%s, %s %d, %d" % (DAYS[t[6]], MONTHS[t[1] - 1], t[2], t[0]), DIM)
+
+    def update_wifi(self, w):
+        state = w["state"]
+        dbm = w["dbm"]
+        if state == "connected":
+            bars = 4 if (dbm is None or dbm >= -55) else (3 if dbm >= -67 else (2 if dbm >= -78 else 1))
+            label = w["ssid"] or "Wi-Fi"
+            if len(label) > 13:
+                label = label[:12] + "…"
+            col = FG
+        elif state in ("joining", "no address", "starting"):
+            bars = 1
+            label = "Wi-Fi…"
+            col = WARN
+        else:
+            bars = 0
+            label = "No Wi-Fi"
+            col = MUTED
+
+        key = (bars, label, col)
+        if key == self._wifi_shown:
+            return
+        self._wifi_shown = key
+
+        fb = self.fb
+        fb.rect(MARGIN, 18, 250, 44, BG_TOP)
+        # 4 stepped signal bars
+        bx = MARGIN
+        base_y = 50
+        for i in range(4):
+            bh = 7 + i * 5
+            bc = ACCENT if i < bars else 0x24334F
+            fb.rrect(bx + i * 9, base_y - bh, 6, bh, 3, bc)
+        fb.text(label, bx + 44, 24, col, 1, None, "mono")
+
+    def update_gps(self, g):
+        if g and g.get("fix"):
+            sats = g.get("sats_used")
+            txt = "GPS %d" % sats if sats else "GPS"
+            col = GOOD
+        elif g and g.get("state") in ("searching", "starting"):
+            txt = "GPS"
+            col = WARN
+        else:
+            txt = "GPS"
+            col = MUTED
+
+        key = (txt, col)
+        if key == self._gps_shown:
+            return
+        self._gps_shown = key
+
+        fb = self.fb
+        fb.rect(300, 18, 160, 44, BG_TOP)
+        # Crisp GPS crosshair icon
+        ix, iy = 326, 39
+        fb.rrect(ix - 9, iy - 9, 18, 18, 9, col)
+        fb.rrect(ix - 5, iy - 5, 10, 10, 5, BG_TOP)
+        fb.rrect(ix - 2, iy - 2, 4, 4, 2, col)
+        fb.text(txt, ix + 18, 24, col, 1, None, "mono")
+
+    def update_battery(self, b):
+        cap = b["capacity"]
+        charging = (b["status"] == "Charging")
+        key = (cap, charging)
+        if key == self._bat_shown:
+            return
+        self._bat_shown = key
+
+        fb = self.fb
+        fb.rect(W - MARGIN - 180, 18, 180, 44, BG_TOP)
+        color = GOOD if (charging or (cap or 0) >= 35) else (WARN if (cap or 0) >= 15 else BAD)
+
+        # Authentic phone battery icon on the far right
+        bw, bh = 54, 26
+        bx = W - MARGIN - bw - 6
+        by = 26
+        # Outline + terminal nub
+        fb.rrect(bx, by, bw, bh, 7, DIM)
+        fb.rrect(bx + 2, by + 2, bw - 4, bh - 4, 5, BG_TOP)
+        fb.rrect(bx + bw + 2, by + 8, 4, 10, 2, DIM)
+        # Proportional inner fill
+        if cap is not None:
+            fill_max = bw - 8
+            fw = max(4, int(fill_max * min(100, max(0, cap)) / 100)) if cap > 0 else 0
+            if fw:
+                fb.rrect(bx + 4, by + 4, fw, bh - 8, 3, color)
+            pct = ("%d%%+" % cap) if charging else ("%d%%" % cap)
+        else:
+            pct = "--%"
+        tw, _ = fb.measure(pct, "mono")
+        fb.text(pct, bx - tw - 12, 24, FG if cap is not None else DIM, 1, None, "mono")
+
+    def on_tap(self, x, y):
+        if x is None or y is None:
+            return None
+        if y < 80:
+            return "shade"
+        cx, cy, cw, ch = self.cue_rect
+        if cx <= x <= cx + cw and cy - 12 <= y <= cy + ch + 12:
+            return "shade"
+        for bx, by, bw, bh, action in self.dock_btns:
+            if bx <= x <= bx + bw and by <= y <= by + bh:
+                return action
+        return None
+
+
+class StatusShade:
+    """Pull-down telemetry shade showing full Battery, Wi-Fi, GPS, and System details."""
+
+    def __init__(self, fb):
+        self.fb = fb
+        self._build()
+
+    def _build(self):
+        fb = self.fb
+        fb.gradient(0, 0, W, H, 0x070D1C, 0x0E1B33)
+        fb.rect(0, 0, W, 3, ACCENT)
+
+        # Header
+        fb.text("System Details", MARGIN, 28, FG, 1, None, "sans_lg")
+        self.shade_clock = Label(fb, W - MARGIN - 160, 32, 160, 40, "mono", 0x070D1C, "right")
+
+        # Card 1: BATTERY
+        cx, cy, cw = rcard(fb, 108, 200, "BATTERY", GOOD)
+        self.bat_main = Label(fb, cx, cy, cw // 2, 52, "sans_lg", CARD, "left")
+        self.bat_status = Label(fb, cx + cw // 2, cy + 8, cw // 2, 38, "sans", CARD, "right")
+        self.bat_bar = PillBar(fb, cx, cy + 62, cw, 16)
+        self.bat_detail = Label(fb, cx, cy + 92, cw, 34, "mono", CARD, "left")
+
+        # Card 2: WI-FI
+        cx, cy, cw = rcard(fb, 328, 214, "WI-FI", ACCENT)
+        self.wifi_ssid = Label(fb, cx, cy, cw - 170, 52, "sans_lg", CARD, "left")
+        self.wifi_state = Label(fb, cx + cw - 170, cy + 8, 170, 38, "sans", CARD, "right")
+        self.wifi_bar = PillBar(fb, cx, cy + 64, cw, 14)
+        self.wifi_detail = Label(fb, cx, cy + 96, cw, 34, "mono", CARD, "left")
+
+        # Card 3: GPS
+        cx, cy, cw = rcard(fb, 562, 214, "GPS", WARN)
+        self.gps_state = Label(fb, cx, cy, cw - 160, 52, "sans_lg", CARD, "left")
+        self.gps_age = Label(fb, cx + cw - 160, cy + 8, 160, 38, "mono", CARD, "right")
+        self.gps_pos = Label(fb, cx, cy + 62, cw, 36, "mono", CARD, "left")
+        self.gps_detail = Label(fb, cx, cy + 104, cw, 34, "mono", CARD, "left")
+
+        # Card 4: SYSTEM & SENSORS
+        cx, cy, cw = rcard(fb, 796, 224, "SYSTEM & SENSORS", 0xA78BFA)
+        self.sys_up = Label(fb, cx, cy, cw, 34, "mono", CARD, "left")
+        self.sys_mem = Label(fb, cx, cy + 38, cw, 34, "mono", CARD, "left")
+        self.sys_disk = Label(fb, cx, cy + 76, cw, 34, "mono", CARD, "left")
+        self.sys_app = Label(fb, cx, cy + 114, cw, 34, "mono", CARD, "left")
+
+        # Bottom swipe-up grabber + hint
+        hint = "^  Swipe up to close"
+        hw_px, _ = fb.measure(hint, "mono")
+        fb.text(hint, (W - hw_px) // 2, H - 96, DIM, 1, None, "mono")
+        fb.rrect((W - 104) // 2, H - 36, 104, 8, 4, 0x3A5078)
+        # Subtle bottom accent border when sliding
+        fb.rect(0, H - 3, W, 3, CARD_HI)
+
+    def clock_tick(self):
+        t = time.localtime()
+        self.shade_clock.set("%02d:%02d:%02d" % t[3:6], DIM)
 
     def battery(self, b):
         cap = b["capacity"]
@@ -183,15 +414,6 @@ class Screen:
             st = b["status"] or ""
             self.bat_status.set(st, GOOD if st == "Charging" else DIM)
             self.bat_bar.set(cap / 100, color)
-            badge = (cap, st == "Charging")
-            if badge != self.top_badge_shown:
-                self.top_badge_shown = badge
-                txt = ("%d%% +" % cap) if st == "Charging" else ("%d%%" % cap)
-                tw, _ = self.fb.measure(txt, "mono")
-                bw = tw + 24
-                self.fb.rect(W - MARGIN - 130, 20, 130, 38, BG_TOP)
-                self.fb.rrect(W - MARGIN - bw, 20, bw, 38, 12, CARD)
-                self.fb.text(txt, W - MARGIN - bw + 12, 25, color, 1, None, "mono")
         parts = []
         if b["volts"] is not None:
             parts.append("%.2fV" % b["volts"])
@@ -255,9 +477,9 @@ class Screen:
         else:
             self.sys_disk.set("disk /data not mounted", DIM)
         if lux is not None:
-            self.sys_app.set("%.0f lux   %2d ms" % (lux, frame_ms), DIM)
+            self.sys_app.set("als  %.1f lux   ui %d ms" % (lux, frame_ms), ACCENT)
         else:
-            self.sys_app.set("%2d ms" % frame_ms, DIM)
+            self.sys_app.set("ui   %d ms" % frame_ms, DIM)
 
 
 def power_off(fb, light):
@@ -299,6 +521,23 @@ def composite_pages(fb, bufs, offset_x, active_page):
     fb.show()
 
 
+def composite_shade(fb, base_buf, shade_buf, shade_y, page, num_pages, show_dots=True):
+    """Composite the pull-down shade at vertical reveal height shade_y (0..H)."""
+    if shade_y <= 0:
+        fb.blit(base_buf, 0, 0)
+        if show_dots:
+            draw_dots(fb, page, num_pages)
+    elif shade_y >= H:
+        fb.blit(shade_buf, 0, 0)
+    else:
+        fb.blit(base_buf, 0, 0)
+        if show_dots:
+            draw_dots(fb, page, num_pages)
+        fb.blit(shade_buf, 0, shade_y - H)
+        fb.rect(0, shade_y, W, 3, ACCENT)
+    fb.show()
+
+
 def animate_to_page(fb, bufs, start_x, target_page):
     """Smooth ease-out cubic slide from start_x to -target_page * W."""
     end_x = -target_page * W
@@ -318,29 +557,51 @@ def animate_to_page(fb, bufs, start_x, target_page):
             time.sleep_ms(15 - dt)
 
 
+def animate_shade(fb, base_buf, shade_buf, start_y, target_y, page, num_pages, show_dots=True):
+    """Smooth ease-out cubic vertical slide for the pull-down status shade."""
+    dist = target_y - start_y
+    if abs(dist) < 2:
+        composite_shade(fb, base_buf, shade_buf, target_y, page, num_pages, show_dots)
+        return
+    steps = 12
+    for i in range(1, steps + 1):
+        t0 = time.ticks_ms()
+        u = i / steps
+        ease = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+        cur = int(start_y + dist * ease)
+        composite_shade(fb, base_buf, shade_buf, cur, page, num_pages, show_dots)
+        dt = time.ticks_diff(time.ticks_ms(), t0)
+        if dt < 15:
+            time.sleep_ms(15 - dt)
+
+
 def main():
     sim_out = os.getenv("MPY_SIM")
     fb = hw.open_screen(sim=bool(sim_out))
     light = hw.Backlight(level=0.4) if not sim_out else None
 
-    buf0 = fbdev.FB(None, W, H)  # Page 0 (left): Flashlight
-    buf1 = fbdev.FB(None, W, H)  # Page 1 (home): Status
-    buf2 = fbdev.FB(None, W, H)  # Page 2: Graphics Demo
-    buf3 = fbdev.FB(None, W, H)  # Page 3: Sound Synth
+    buf0 = fbdev.FB(None, W, H)   # Page 0 (left): Rear LED & Haptics
+    buf1 = fbdev.FB(None, W, H)   # Page 1 (home): MicroPython Home Screen
+    buf2 = fbdev.FB(None, W, H)   # Page 2: Graphics Demo
+    buf3 = fbdev.FB(None, W, H)   # Page 3: Sound Synth
+    buf_shade = fbdev.FB(None, W, H)  # Pull-down Status Shade
     bufs = (buf0, buf1, buf2, buf3)
 
     torch = flashlight.FlashlightScreen(buf0, light)
     torch.draw_chrome()
-    screen = Screen(buf1)
+    home = HomeScreen(buf1)
+    shade = StatusShade(buf_shade)
     gfx = demo.DemoScreen(buf2)
     gfx.draw_chrome()
     gfx.tick()
     snd = sound_demo.SoundScreen(buf3)
     snd.draw_chrome()
 
-    page = 1  # default home screen is Status (Flashlight is to the left!)
+    page = 1  # default home screen
     num_pages = len(bufs)
     drag_offset = None
+    shade_open = False
+    shade_drag_y = None
 
     touch = None
     buttons = hw.Buttons.find() if not sim_out else None
@@ -354,20 +615,27 @@ def main():
     frame_ms = 0
     frames = 0
 
-    def update_status(now):
-        screen.clock_tick()
+    def update_status(now, force_sys=False):
+        home.clock_tick()
+        shade.clock_tick()
         if now - last["bat"] >= 10:
             last["bat"] = now
-            screen.battery(sysinfo.battery())
+            b = sysinfo.battery()
+            home.update_battery(b)
+            shade.battery(b)
         if now - last["wifi"] >= 3:
             last["wifi"] = now
-            screen.wifi(sysinfo.wifi(now))
+            w = sysinfo.wifi(now)
+            home.update_wifi(w)
+            shade.wifi(w)
         if now - last["gps"] >= 2:
             last["gps"] = now
-            screen.gps(sysinfo.gps(), now)
-        if now - last["sys"] >= 5:
+            g = sysinfo.gps()
+            home.update_gps(g)
+            shade.gps(g, now)
+        if force_sys or (shade_open and now - last["sys"] >= 3) or (now - last["sys"] >= 15):
             last["sys"] = now
-            screen.system(sysinfo.system(), sysinfo.storage(), als.lux(), frame_ms)
+            shade.system(sysinfo.system(), sysinfo.storage(), als.lux(), frame_ms)
 
     while True:
         now = time.time()
@@ -379,7 +647,17 @@ def main():
                 print("touch", touch.path)
         if light is None or light.is_on:
             t0 = time.ticks_ms()
-            if drag_offset is not None:
+            if shade_drag_y is not None:
+                composite_shade(fb, bufs[page], buf_shade, shade_drag_y, page, num_pages, not (page == 0 and torch.on))
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = 12
+            elif shade_open:
+                update_status(now)
+                fb.blit(buf_shade, 0, 0)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
+            elif drag_offset is not None:
                 composite_pages(fb, bufs, drag_offset, page)
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 12
@@ -418,6 +696,10 @@ def main():
         frames += 1
         if sim_out:
             if frames >= 3:
+                if os.getenv("MPY_SIM_SHADE"):
+                    update_status(now, force_sys=True)
+                    fb.blit(buf_shade, 0, 0)
+                    fb.show()
                 fb.save_ppm(sim_out)
                 print("saved", sim_out)
                 return
@@ -439,7 +721,34 @@ def main():
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
-                        if kind == "drag":
+                        if kind == "vdrag":
+                            dy = g[1]
+                            if shade_drag_y is None:
+                                update_status(time.time(), force_sys=True)
+                            if shade_open:
+                                shade_drag_y = min(H, max(0, H + dy))
+                            else:
+                                shade_drag_y = min(H, max(0, dy))
+                            composite_shade(fb, bufs[page], buf_shade, shade_drag_y, page, num_pages, not (page == 0 and torch.on))
+                        elif kind == "vdrag_end":
+                            dy = g[1]
+                            cur = shade_drag_y if shade_drag_y is not None else (H if shade_open else 0)
+                            shade_drag_y = None
+                            if shade_open:
+                                want_open = not (dy <= -120)
+                            else:
+                                want_open = (dy >= 120)
+                            if want_open:
+                                update_status(time.time(), force_sys=True)
+                            animate_shade(fb, bufs[page], buf_shade, cur, H if want_open else 0, page, num_pages, not (page == 0 and torch.on))
+                            shade_open = want_open
+                        elif shade_open:
+                            if kind == "tap":
+                                _, y = g[1], g[2]
+                                if y is not None and y >= H - 140:
+                                    animate_shade(fb, bufs[page], buf_shade, H, 0, page, num_pages, not (page == 0 and torch.on))
+                                    shade_open = False
+                        elif kind == "drag":
                             if drag_offset is None:
                                 if page == 0:
                                     torch.leave()
@@ -478,8 +787,19 @@ def main():
                                 if not torch.on:
                                     draw_dots(fb, page, num_pages)
                                 fb.show()
-                            elif page == 1 and x is not None and y is not None:
-                                screen.footer.set("Tap %d, %d" % (x, y), DIM)
+                            elif page == 1:
+                                act = home.on_tap(x, y)
+                                if act == "shade":
+                                    update_status(time.time(), force_sys=True)
+                                    animate_shade(fb, bufs[page], buf_shade, 0, H, page, num_pages)
+                                    shade_open = True
+                                elif act == "torch":
+                                    animate_to_page(fb, bufs, -page * W, 0)
+                                    page = 0
+                                elif act == "demo":
+                                    gfx.tick()
+                                    animate_to_page(fb, bufs, -page * W, 2)
+                                    page = 2
                             elif page == 2:
                                 gfx.on_tap(x, y)
                             elif page == 3:
@@ -491,18 +811,20 @@ def main():
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
                         print("button", name, "down" if val else "up")
-                        if page == 1:
-                            screen.footer.set("%s %s" % (name, "down" if val else "up"), ACCENT if val else DIM)
                         if code == hw.KEY_HOMEPAGE and val == 1 and light:
-                            torch.leave()
-                            light.toggle()
-                            if light.is_on:
-                                last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
-                        elif page == 0 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            if shade_open:
+                                animate_shade(fb, bufs[page], buf_shade, H, 0, page, num_pages, not (page == 0 and torch.on))
+                                shade_open = False
+                            else:
+                                torch.leave()
+                                light.toggle()
+                                if light.is_on:
+                                    last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
+                        elif not shade_open and page == 0 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             torch.adjust_brightness(0.1 if code == hw.KEY_VOLUMEUP else -0.1)
-                        elif page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                        elif not shade_open and page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
-                        elif page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                        elif not shade_open and page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
