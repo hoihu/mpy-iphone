@@ -136,8 +136,9 @@ class Buttons:
 
 class Touch:
     """The touchscreen's evdev device. read() returns:
-    ('drag', dx) while moving horizontally, ('drag_end', dx, dy) on release
-    after a drag, or ('tap', x, y) on a quick tap."""
+    ('drag', dx) / ('drag_end', dx, dy) for horizontal drags,
+    ('vdrag', dy, sy) / ('vdrag_end', dy, sy) for vertical drags,
+    or ('tap', x, y) on a quick tap."""
 
     def __init__(self, path):
         self.path = path
@@ -147,7 +148,7 @@ class Touch:
         self.x = self.y = None
         self.sx = self.sy = None
         self.down = False
-        self.dragging = False
+        self.axis = None  # None, "h", or "v"
 
     @staticmethod
     def find():
@@ -189,27 +190,38 @@ class Touch:
                             moved = True
                 elif code == ABS_MT_POSITION_Y:
                     self.y = value
-                    if self.down and self.sy is None:
-                        self.sy = value
+                    if self.down:
+                        if self.sy is None:
+                            self.sy = value
+                        else:
+                            moved = True
             elif typ == EV_KEY and code == BTN_TOUCH:
                 if value:
                     self.down = True
-                    self.dragging = False
+                    self.axis = None
                     self.sx = self.sy = None
                 elif self.down:
                     self.down = False
                     dx = (self.x - self.sx) if (self.sx is not None and self.x is not None) else 0
                     dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
-                    if self.dragging or (abs(dx) >= 24 and abs(dx) > abs(dy)):
+                    if self.axis == "h" or (self.axis is None and abs(dx) >= 24 and abs(dx) >= abs(dy)):
                         gestures.append(("drag_end", dx, dy))
+                    elif self.axis == "v" or (self.axis is None and abs(dy) >= 24 and abs(dy) > abs(dx)):
+                        gestures.append(("vdrag_end", dy, self.sy or 0))
                     else:
                         gestures.append(("tap", self.x, self.y))
-                    self.dragging = False
+                    self.axis = None
                     moved = False
         if moved and self.down and self.sx is not None and self.x is not None:
             dx = self.x - self.sx
             dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
-            if self.dragging or (abs(dx) >= 16 and abs(dx) > abs(dy)):
-                self.dragging = True
+            if self.axis is None:
+                if abs(dx) >= 16 and abs(dx) >= abs(dy):
+                    self.axis = "h"
+                elif abs(dy) >= 16 and abs(dy) > abs(dx):
+                    self.axis = "v"
+            if self.axis == "h":
                 gestures.append(("drag", dx))
+            elif self.axis == "v":
+                gestures.append(("vdrag", dy, self.sy or 0))
         return gestures
