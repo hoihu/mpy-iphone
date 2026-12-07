@@ -4,6 +4,8 @@
 # or when swiping back to the Status screen.
 import time
 
+import haptic
+
 W, H = 750, 1334
 MARGIN = 32
 BG_TOP = 0x060A14
@@ -42,7 +44,8 @@ class FlashlightScreen:
         self.sos_next = 0
         self.sos_lit = False
         self._mode_rects = []
-        self._toggle_rect = (MARGIN + 80, 260, W - 2 * (MARGIN + 80), 420)
+        self._haptic_rects = []
+        self._toggle_rect = (MARGIN + 80, 180, W - 2 * (MARGIN + 80), 380)
 
     def draw_chrome(self):
         fb = self.fb
@@ -73,7 +76,7 @@ class FlashlightScreen:
         self._mode_rects = []
         pw = (W - 2 * MARGIN - 20) // 2
         ph = 92
-        y0 = 760
+        y0 = 610
         for i, (name, _, col) in enumerate(MODES):
             r, c = divmod(i, 2)
             x = MARGIN + c * (pw + 20)
@@ -85,6 +88,20 @@ class FlashlightScreen:
             fb.rrect(x + 22, y + (ph - 26) // 2, 26, 26, 13, col)
             tw2, th2 = fb.measure(name, "sans")
             fb.text(name, x + 64, y + (ph - th2) // 2, FG if active else DIM, 1, None, "sans")
+
+        # Haptic motor controls (DRV2604 @ i2c-1 0x5a)
+        hy = 870
+        fb.text("HAPTIC (DRV2604)", MARGIN + 6, hy, DIM, 1, None, "sans")
+        hy += 44
+        self._haptic_rects = [
+            ("CLICK", MARGIN, hy, pw, 92, ACCENT),
+            ("BUZZ", MARGIN + pw + 20, hy, pw, 92, 0xE879F9),
+        ]
+        for name, x, y, w, h, col in self._haptic_rects:
+            fb.rrect(x, y, w, h, 22, col)
+            fb.rrect(x + 2, y + 2, w - 4, h - 4, 20, CARD)
+            tw2, th2 = fb.measure(name, "sans")
+            fb.text(name, x + (w - tw2) // 2, y + (h - th2) // 2, FG, 1, None, "sans")
 
         hint = "Vol +/-: brightness   Swipe -> status"
         hw, _ = fb.measure(hint, "sans")
@@ -156,7 +173,15 @@ class FlashlightScreen:
         for i, (px, py, pw, ph) in enumerate(self._mode_rects):
             if px <= x <= px + pw and py <= y <= py + ph:
                 self.mode = i
+                haptic.click()
                 self.draw_chrome()
+                return
+        for name, hx, hy, hw, hh, _ in self._haptic_rects:
+            if hx <= x <= hx + hw and hy <= y <= hy + hh:
+                if name == "CLICK":
+                    haptic.double_click()
+                else:
+                    haptic.buzz(220, 0.85)
                 return
 
     def tick(self):

@@ -37,7 +37,7 @@ coldplug() {
 
 # Load critical drivers immediately and finish full coldplug in parallel.
 (
-    for mod in asp apple_z2 brcmfmac apple_baseband; do
+    for mod in asp apple_z2 brcmfmac apple_baseband i2c-dev; do
         modprobe -qb "$mod" 2>/dev/null || true
     done
     coldplug
