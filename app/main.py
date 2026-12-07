@@ -9,6 +9,7 @@ import time
 
 import demo
 import fbdev
+import flashlight
 import hw
 import sound_demo
 import sysinfo
@@ -153,7 +154,7 @@ class Screen:
 
         # Footer pill
         self.footer = Label(fb, MARGIN, H - 104, W - 2 * MARGIN, 38, "sans", BG_BOT, "center")
-        self.footer.set("Swipe left for graphics demo", DIM)
+        self.footer.set("<- Flashlight   |   Demo ->", DIM)
 
     def draw_chrome(self):
         self._build()
@@ -316,22 +317,27 @@ def animate_to_page(fb, bufs, start_x, target_page):
 def main():
     sim_out = os.getenv("MPY_SIM")
     fb = hw.open_screen(sim=bool(sim_out))
-    buf0 = fbdev.FB(None, W, H)
-    buf1 = fbdev.FB(None, W, H)
-    buf2 = fbdev.FB(None, W, H)
-    bufs = (buf0, buf1, buf2)
-    screen = Screen(buf0)
-    gfx = demo.DemoScreen(buf1)
+    light = hw.Backlight(level=0.4) if not sim_out else None
+
+    buf0 = fbdev.FB(None, W, H)  # Page 0 (left): Flashlight
+    buf1 = fbdev.FB(None, W, H)  # Page 1 (home): Status
+    buf2 = fbdev.FB(None, W, H)  # Page 2: Graphics Demo
+    buf3 = fbdev.FB(None, W, H)  # Page 3: Sound Synth
+    bufs = (buf0, buf1, buf2, buf3)
+
+    torch = flashlight.FlashlightScreen(buf0, light)
+    torch.draw_chrome()
+    screen = Screen(buf1)
+    gfx = demo.DemoScreen(buf2)
     gfx.draw_chrome()
     gfx.tick()
-    snd = sound_demo.SoundScreen(buf2)
+    snd = sound_demo.SoundScreen(buf3)
     snd.draw_chrome()
 
-    page = 0
+    page = 1  # default home screen is Status (Flashlight is to the left!)
     num_pages = len(bufs)
     drag_offset = None
 
-    light = hw.Backlight(level=0.4) if not sim_out else None
     touch = None
     buttons = hw.Buttons.find() if not sim_out else None
     poller = select.poll()
@@ -374,22 +380,30 @@ def main():
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 12
             elif page == 0:
-                update_status(now)
+                torch.tick()
                 fb.blit(buf0, 0, 0)
+                if not torch.on:
+                    draw_dots(fb, page, num_pages)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = 40 if torch.on else 250
+            elif page == 1:
+                update_status(now)
+                fb.blit(buf1, 0, 0)
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 1000 - int((time.time_ns() // 1000000) % 1000)
-            elif page == 1:
+            elif page == 2:
                 gfx.tick()
-                fb.blit(buf1, 0, 0)
+                fb.blit(buf2, 0, 0)
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)
             else:
                 snd.tick()
-                fb.blit(buf2, 0, 0)
+                fb.blit(buf3, 0, 0)
                 draw_dots(fb, page, num_pages)
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
@@ -408,6 +422,7 @@ def main():
         if buttons and hw.KEY_POWER in buttons.pressed:
             held = time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER])
             if held >= 2000:
+                torch.leave()
                 power_off(fb, light)
                 return
             rem = 2000 - held
@@ -423,8 +438,11 @@ def main():
                         if kind == "drag":
                             if drag_offset is None:
                                 if page == 0:
+                                    torch.leave()
+                                    update_status(time.time())
+                                elif page == 1:
                                     gfx.tick()
-                                else:
+                                elif page == 2:
                                     update_status(time.time())
                             dx = g[1]
                             raw = -page * W + dx
@@ -444,35 +462,47 @@ def main():
                                 target = page + 1
                             elif dx >= 150 and page - 1 >= 0:
                                 target = page - 1
+                            if target != 0:
+                                torch.leave()
                             animate_to_page(fb, bufs, cur, target)
                             page = target
                         elif kind == "tap":
                             x, y = g[1], g[2]
-                            if page == 0 and x is not None and y is not None:
+                            if page == 0:
+                                torch.on_tap(x, y)
+                                fb.blit(buf0, 0, 0)
+                                if not torch.on:
+                                    draw_dots(fb, page, num_pages)
+                                fb.show()
+                            elif page == 1 and x is not None and y is not None:
                                 screen.footer.set("Tap %d, %d" % (x, y), DIM)
-                            elif page == 1:
-                                gfx.on_tap(x, y)
                             elif page == 2:
+                                gfx.on_tap(x, y)
+                            elif page == 3:
                                 snd.on_tap(x, y)
-                                fb.blit(buf2, 0, 0)
+                                fb.blit(buf3, 0, 0)
                                 draw_dots(fb, page, num_pages)
                                 fb.show()
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
                         print("button", name, "down" if val else "up")
-                        if page == 0:
+                        if page == 1:
                             screen.footer.set("%s %s" % (name, "down" if val else "up"), ACCENT if val else DIM)
                         if code == hw.KEY_HOMEPAGE and val == 1 and light:
+                            torch.leave()
                             light.toggle()
                             if light.is_on:
                                 last.update(bat=-1e9, wifi=-1e9, sys=-1e9, gps=-1e9)
-                        elif page == 1 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
-                            gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
+                        elif page == 0 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            torch.adjust_brightness(0.1 if code == hw.KEY_VOLUMEUP else -0.1)
                         elif page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
+                        elif page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
+                    torch.leave()
                     power_off(fb, light)
                     return
         else:
