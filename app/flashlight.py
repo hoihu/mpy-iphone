@@ -1,10 +1,11 @@
-# Left-side Flashlight & Torch page (Page 0 of mpy-iphone).
-# Drives the panel backlight to 100% (2047/2047) with White, Warm, Red, or
-# SOS Morse-code strobe modes, and restores normal backlight when turned off
-# or when swiping back to the Status screen.
+# Left-side Flashlight & Haptics page (Page 0 of mpy-iphone).
+# Controls the real rear True Tone dual-LED flashlight (TI LM3564 @ 0x63)
+# with Dual White, Cool, Warm, and SOS Morse-code strobe modes, plus the
+# TI DRV2604 LRA haptic vibrator.
 import time
 
 import haptic
+import torch
 
 W, H = 750, 1334
 MARGIN = 32
@@ -18,10 +19,10 @@ ACCENT = 0x4FB3FF
 WARN = 0xFFB020
 
 MODES = (
-    ("WHITE", 0xFFFFFF, 0xE2E8F0),
-    ("WARM",  0xFFE4B5, 0xFBBF24),
-    ("RED",   0xFF1A1A, 0xFF5A5F),
-    ("SOS",   0xFFFFFF, 0x4FB3FF),
+    ("DUAL", "dual", 0xFFFFFF),
+    ("COOL", "cool", 0x7DD3FC),
+    ("WARM", "warm", 0xFBBF24),
+    ("SOS",  "sos",  0xFF5A5F),
 )
 
 # Morse SOS pattern: (on_bool, duration_ms)
@@ -36,8 +37,7 @@ class FlashlightScreen:
     def __init__(self, fb, light=None):
         self.fb = fb
         self.light = light
-        self.saved_level = light.level if light else 0.4
-        self.torch_level = 1.0
+        self.level = 0.5
         self.on = False
         self.mode = 0
         self.sos_idx = 0
@@ -49,30 +49,13 @@ class FlashlightScreen:
 
     def draw_chrome(self):
         fb = self.fb
-        if self.on:
-            self._draw_lit()
-            return
         fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
         fb.rect(0, 0, W, 3, WARN)
-        fb.text("Flashlight", MARGIN, 28, FG, 1, None, "sans_lg")
+        fb.text("Rear LED & Haptics", MARGIN, 28, FG, 1, None, "sans_lg")
         self._draw_level_badge()
+        self._draw_toggle()
 
-        # Big central torch toggle button
-        tx, ty, tw, th = self._toggle_rect
-        _, _, accent = MODES[self.mode]
-        fb.rrect(tx, ty, tw, th, 44, accent)
-        fb.rrect(tx + 3, ty + 3, tw - 6, th - 6, 41, CARD)
-        # Inner glowing icon bar
-        fb.rrect(tx + tw // 2 - 44, ty + 110, 88, 88, 44, accent)
-        fb.rrect(tx + tw // 2 - 26, ty + 128, 52, 52, 26, BG_TOP)
-        lbl = "TAP TO LIGHT"
-        lw, _ = fb.measure(lbl, "sans_lg")
-        fb.text(lbl, tx + (tw - lw) // 2, ty + 246, FG, 1, None, "sans_lg")
-        sub = "Mode: %s" % MODES[self.mode][0]
-        sw, _ = fb.measure(sub, "sans")
-        fb.text(sub, tx + (tw - sw) // 2, ty + 318, DIM, 1, None, "sans")
-
-        # 2x2 mode pills
+        # 2x2 rear LED mode pills
         self._mode_rects = []
         pw = (W - 2 * MARGIN - 20) // 2
         ph = 92
@@ -103,77 +86,95 @@ class FlashlightScreen:
             tw2, th2 = fb.measure(name, "sans")
             fb.text(name, x + (w - tw2) // 2, y + (h - th2) // 2, FG, 1, None, "sans")
 
-        hint = "Vol +/-: brightness   Swipe -> status"
+        hint = "Vol +/-: LED brightness   Swipe -> status"
         hw, _ = fb.measure(hint, "sans")
         fb.text(hint, (W - hw) // 2, H - 104, DIM, 1, None, "sans")
 
+    def _draw_toggle(self):
+        fb = self.fb
+        tx, ty, tw, th = self._toggle_rect
+        name, _, accent = MODES[self.mode]
+        lit = self.on and (name != "SOS" or self.sos_lit)
+        fb.rrect(tx, ty, tw, th, 44, accent if lit else CARD_HI)
+        fb.rrect(tx + 3, ty + 3, tw - 6, th - 6, 41, accent if lit else CARD)
+        fg = BG_TOP if lit else FG
+        sub_c = BG_TOP if lit else DIM
+        # Glowing indicator circle
+        fb.rrect(tx + tw // 2 - 44, ty + 76, 88, 88, 44, BG_TOP if lit else accent)
+        fb.rrect(tx + tw // 2 - 26, ty + 94, 52, 52, 26, accent if lit else BG_TOP)
+        lbl = "LED ON" if self.on else "LED OFF"
+        lw, _ = fb.measure(lbl, "sans_lg")
+        fb.text(lbl, tx + (tw - lw) // 2, ty + 208, fg, 1, None, "sans_lg")
+        sub = "Mode: %s  (%d%%)" % (name, int(round(self.level * 100)))
+        sw, _ = fb.measure(sub, "sans")
+        fb.text(sub, tx + (tw - sw) // 2, ty + 280, sub_c, 1, None, "sans")
+
     def _draw_level_badge(self):
         fb = self.fb
-        txt = "%d%%" % int(round(self.torch_level * 100))
+        txt = "%d%%" % int(round(self.level * 100))
         tw, _ = fb.measure(txt, "mono")
         bw = tw + 24
         fb.rect(W - MARGIN - 140, 30, 140, 40, BG_TOP)
         fb.rrect(W - MARGIN - bw, 30, bw, 38, 12, CARD)
         fb.text(txt, W - MARGIN - bw + 12, 35, WARN, 1, None, "mono")
 
-    def _draw_lit(self):
-        fb = self.fb
-        name, color, _ = MODES[self.mode]
-        if name == "SOS" and not self.sos_lit:
-            fb.fill(0x000000)
+    def _apply_hw(self):
+        if not self.on:
+            torch.off()
+            return
+        name, key, _ = MODES[self.mode]
+        if key == "sos":
+            if self.sos_lit:
+                torch.on(self.level, "dual")
+            else:
+                torch.off()
         else:
-            fb.fill(color)
-        # Subtle bottom pill so user can always see how to turn off
-        pill_bg = 0x1A1A1A
-        fb.rrect(W // 2 - 150, H - 116, 300, 48, 24, pill_bg)
-        txt = "Tap to turn off"
-        tw, th = fb.measure(txt, "sans")
-        fb.text(txt, (W - tw) // 2, H - 116 + (48 - th) // 2, FG, 1, None, "sans")
+            torch.on(self.level, key)
 
     def set_on(self, enable):
         if enable == self.on:
             return
         self.on = enable
-        if enable:
-            if self.light:
-                self.saved_level = self.light.level
-                self.light.set_level(self.torch_level)
-            if MODES[self.mode][0] == "SOS":
-                self.sos_idx = 0
-                self.sos_lit = True
-                self.sos_next = time.ticks_add(time.ticks_ms(), _SOS[0][1])
-            self._draw_lit()
-        else:
-            if self.light:
-                self.light.set_level(self.saved_level)
-            self.draw_chrome()
+        if enable and MODES[self.mode][1] == "sos":
+            self.sos_idx = 0
+            self.sos_lit = True
+            self.sos_next = time.ticks_add(time.ticks_ms(), _SOS[0][1])
+        self._apply_hw()
+        self._draw_toggle()
 
     def leave(self):
-        """Ensure normal backlight is restored when swiping away from Page 0."""
+        """Called on power-off; normal page swipes keep the rear LED running."""
+        pass
+
+    def shutdown(self):
         if self.on:
             self.set_on(False)
 
     def adjust_brightness(self, delta):
-        self.torch_level = min(1.0, max(0.2, self.torch_level + delta))
-        if self.on and self.light:
-            self.light.set_level(self.torch_level)
-        elif not self.on:
-            self._draw_level_badge()
+        self.level = min(1.0, max(0.15, self.level + delta))
+        self._draw_level_badge()
+        self._draw_toggle()
+        if self.on:
+            self._apply_hw()
 
     def on_tap(self, x, y):
-        if self.on:
-            self.set_on(False)
-            return
         if x is None or y is None:
             return
         tx, ty, tw, th = self._toggle_rect
         if tx <= x <= tx + tw and ty <= y <= ty + th:
-            self.set_on(True)
+            haptic.click()
+            self.set_on(not self.on)
             return
         for i, (px, py, pw, ph) in enumerate(self._mode_rects):
             if px <= x <= px + pw and py <= y <= py + ph:
                 self.mode = i
                 haptic.click()
+                if self.on:
+                    if MODES[self.mode][1] == "sos":
+                        self.sos_idx = 0
+                        self.sos_lit = True
+                        self.sos_next = time.ticks_add(time.ticks_ms(), _SOS[0][1])
+                    self._apply_hw()
                 self.draw_chrome()
                 return
         for name, hx, hy, hw, hh, _ in self._haptic_rects:
@@ -185,13 +186,14 @@ class FlashlightScreen:
                 return
 
     def tick(self):
-        if not self.on or MODES[self.mode][0] != "SOS":
+        if not self.on or MODES[self.mode][1] != "sos":
             return False
         now = time.ticks_ms()
         if time.ticks_diff(now, self.sos_next) >= 0:
             self.sos_idx = (self.sos_idx + 1) % len(_SOS)
             self.sos_lit, dur = _SOS[self.sos_idx]
             self.sos_next = time.ticks_add(now, dur)
-            self._draw_lit()
+            self._apply_hw()
+            self._draw_toggle()
             return True
         return False

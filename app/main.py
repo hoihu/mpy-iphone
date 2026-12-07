@@ -7,6 +7,7 @@ import os
 import select
 import time
 
+import als
 import demo
 import fbdev
 import flashlight
@@ -245,7 +246,7 @@ class Screen:
         upd = g.get("updated")
         self.gps_age.set(("%ds ago" % max(0, int(now - upd))) if upd else "", DIM)
 
-    def system(self, s, st, frame_ms):
+    def system(self, s, st, lux, frame_ms):
         self.sys_up.set("up   %s   load %s" % (fmt_uptime(s["uptime"]), s["load"] or "n/a"), FG)
         if s["mem_free_mb"] is not None:
             self.sys_mem.set("ram  %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
@@ -253,7 +254,10 @@ class Screen:
             self.sys_disk.set("disk %.1f / %.1f GB free" % (st["free_gb"], st["total_gb"]), GOOD)
         else:
             self.sys_disk.set("disk /data not mounted", DIM)
-        self.sys_app.set("%2d ms" % frame_ms, DIM)
+        if lux is not None:
+            self.sys_app.set("%.0f lux   %2d ms" % (lux, frame_ms), DIM)
+        else:
+            self.sys_app.set("%2d ms" % frame_ms, DIM)
 
 
 def power_off(fb, light):
@@ -363,7 +367,7 @@ def main():
             screen.gps(sysinfo.gps(), now)
         if now - last["sys"] >= 5:
             last["sys"] = now
-            screen.system(sysinfo.system(), sysinfo.storage(), frame_ms)
+            screen.system(sysinfo.system(), sysinfo.storage(), als.lux(), frame_ms)
 
     while True:
         now = time.time()
@@ -422,7 +426,7 @@ def main():
         if buttons and hw.KEY_POWER in buttons.pressed:
             held = time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER])
             if held >= 2000:
-                torch.leave()
+                torch.shutdown()
                 power_off(fb, light)
                 return
             rem = 2000 - held
@@ -502,7 +506,7 @@ def main():
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
-                    torch.leave()
+                    torch.shutdown()
                     power_off(fb, light)
                     return
         else:
