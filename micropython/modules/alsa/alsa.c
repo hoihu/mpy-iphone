@@ -156,10 +156,13 @@ static mp_obj_t alsa_pcm_make_new(const mp_obj_type_t *type, size_t n_args, size
     unsigned int channels = (unsigned int)vals[ARG_channels].u_int;
     unsigned int period = (unsigned int)vals[ARG_period].u_int;
 
-    int fd = open(path, O_RDWR | O_CLOEXEC);
+    // Non-blocking open: a device another process holds fails with EAGAIN
+    // right away instead of waiting for it. Reads and writes then block.
+    int fd = open(path, O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-        mp_raise_OSError(errno);
+        mp_raise_OSError(errno == EAGAIN ? EBUSY : errno);
     }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 
     struct snd_pcm_hw_params hw;
     hw_params_any(&hw);

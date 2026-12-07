@@ -2,9 +2,10 @@
 # Features a live oscilloscope visualizer, 8 tappable pentatonic synth pads,
 # CHORD / MELODY buttons, and hardware Volume Up / Down control. MIC switches
 # the scope to the bottom microphone's live waveform, with a level meter for
-# each of the three built-in microphones. REC records the bottom microphone
-# (up to REC_MAX_S seconds, tap again to stop) and PLAY plays it back on the
-# speaker, normalized and scaled by the volume.
+# each of the three built-in microphones. REC starts and stops the background
+# recorder (recorder.py: the bottom microphone to a WAV file on /data, which
+# keeps running on other pages and with the display off) and PLAY plays the
+# newest recording back on the speaker, normalized and scaled by the volume.
 import math
 import os
 import struct
@@ -12,8 +13,10 @@ import time
 
 try:
     import mic
+    import recorder
 except ImportError:
     mic = None
+    recorder = None
 
 try:
     import alsa
@@ -33,7 +36,6 @@ ACCENT = 0x4FB3FF
 GOOD = 0x3DDC84
 WARN = 0xFFB020
 
-REC_MAX_S = 10
 REC_RATE = 48000
 
 PADS = (
@@ -63,13 +65,21 @@ class SoundScreen:
         self._btn_rects = []
         self.mic = None        # mic.Mic while the MIC button is on
         self.mic_scale = 400   # scope full scale in sample units (auto-ranging)
-        self.mode = None       # None, "rec" or "play"
-        self.rec_buf = None    # S16_LE mono, allocated by the first REC
-        self.rec_len = 0       # samples recorded
-        self.rec_peak = 1
-        self.rec_own_mic = False  # REC switched the microphones on itself
-        self.play_pos = 0
+        self.mode = None       # None, "rec" (background recorder) or "play"
+        self.rec_file = None   # the recording PLAY plays
+        self.rec_peak = 1      # its peak, in sample units
+        self.rec_poll = 0      # ticks_ms of the last look at the recorder
+        self.play_f = None
+        self.play_buf = bytearray(REC_RATE // 10 * 2)
+        self.play_pos = 0      # samples played
         self.play_gain = 1.0
+        if recorder is not None:
+            if recorder.running():
+                self.mode = "rec"   # the app restarted during a recording
+                self.status = "REC"
+            else:
+                self.rec_file = recorder.latest()
+                self.rec_peak = 0   # unknown: measured when PLAY is tapped
         # The PCM is opened by the first note and closed by close(): holding
         # it open keeps the speaker amp and audio clocks powered.
 
@@ -217,58 +227,114 @@ class SoundScreen:
         self._draw_vol()
 
     def _rec_toggle(self):
-        if self.mode == "rec":
+        if recorder is None:
+            self.status = "no recorder"
+        elif self.mode == "rec":
             self._rec_stop()
         else:
             if self.mode == "play":
                 self._play_stop()
-            if self.mic is None:
-                self._mic_toggle()
-                self.rec_own_mic = self.mic is not None
-            if self.mic is not None:
-                if self.rec_buf is None:
-                    self.rec_buf = bytearray(REC_MAX_S * REC_RATE * 2)
-                self.rec_len = 0
-                self.rec_peak = 1
+            # the recorder process needs the microphones for itself
+            self._mic_off()
+            if mic is None or not mic.available():
+                self.status = "no microphone"
+            else:
+                recorder.start()
                 self.mode = "rec"
-                self.status = "REC 0.0s"
+                self.rec_poll = 0
+                self.status = "REC 0s"
         self._redraw_buttons()
 
     def _rec_stop(self):
+        st = recorder.stop() or {}
         self.mode = None
-        if self.rec_own_mic:
-            self._mic_off()
-            self.rec_own_mic = False
-        self.status = "recorded %.1fs" % (self.rec_len / REC_RATE)
+        self.wave_amp = 0.04
+        if st.get("state") == "done" and st.get("seconds", 0) > 0:
+            self.rec_file = st["file"]
+            self.rec_peak = int(st.get("peak", 0) * 32768)
+            self.status = "saved %.1fs" % st["seconds"]
+        else:
+            self.status = st.get("error", "not recorded")[:18]
+
+    def _rec_tick(self):
+        """The recorder runs by itself; show its time and level."""
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self.rec_poll) >= 500:
+            self.rec_poll = now
+            st = recorder.status() or {}
+            if st.get("state") == "recording" and recorder.running():
+                self.status = "REC %ds" % int(st.get("seconds", 0))
+                # the scope pulses with the recording's peak so far
+                self.wave_amp = max(self.wave_amp, min(1.0, 0.15 + st.get("peak", 0) * 6))
+                self._draw_status()
+            elif st.get("state") != "recording" or time.time() - st.get("updated", 0) > 3:
+                # it stopped by itself: the time limit, an error, or it died
+                self._rec_stop()
+                self._redraw_buttons()
+
+    def _measure_peak(self, path):
+        """Peak of a WAV file from at most ~4000 samples spread over it."""
+        peak = 1
+        try:
+            size = os.stat(path)[6] - 44
+            step = max(2, (size // 4000) & ~1)
+            with open(path, "rb") as f:
+                pos = 44
+                while pos + 2 <= 44 + size:
+                    f.seek(pos)
+                    v = struct.unpack("<h", f.read(2))[0]
+                    if v < 0:
+                        v = -v
+                    if v > peak:
+                        peak = v
+                    pos += step
+        except (OSError, ValueError):
+            pass
+        return peak
 
     def _play_toggle(self):
         if self.mode == "play":
             self._play_stop()
-        elif self.rec_len == 0:
+        elif self.mode == "rec":
+            self.status = "stop REC first"
+        elif not self.rec_file:
             self.status = "nothing recorded"
         else:
-            if self.mode == "rec":
-                self._rec_stop()
             # the microphones would only hear the speaker
             self._mic_off()
-            if self.pcm is None:
+            try:
+                self.play_f = open(self.rec_file, "rb")
+                self.play_f.seek(44)
+            except OSError:
+                self.play_f = None
+                self.status = "file is gone"
+                self.rec_file = None
+            if self.play_f and self.pcm is None:
                 self._open_pcm()
-            if self.pcm:
+            if self.play_f and self.pcm:
+                if self.rec_peak <= 0:
+                    self.rec_peak = self._measure_peak(self.rec_file)
                 self._set_play_gain()
                 self.play_pos = 0
                 self.mode = "play"
-                self.status = "PLAY 0.0s"
+                self.status = "PLAY 0s"
+            elif self.play_f:
+                self.play_f.close()
+                self.play_f = None
         self._redraw_buttons()
 
     def _set_play_gain(self):
-        # Bring the recording's peak (as the scope saw it) near full scale,
-        # then apply the volume: 0.25, the default, plays it at that level.
-        # At most 16x, so a recording of a silent room does not become a roar.
+        # Bring the recording's peak near full scale, then apply the volume:
+        # 0.25, the default, plays it at that level. At most 16x, so a
+        # recording of a silent room does not become a roar.
         norm = min(16.0, 24000 / max(self.rec_peak, 1))
         self.play_gain = norm * self.vol / 0.25
 
     def _play_stop(self, drain=False):
         self.mode = None
+        if self.play_f:
+            self.play_f.close()
+            self.play_f = None
         if self.pcm:
             try:
                 # 100 ms of silence so the amplifier powers down without a pop
@@ -277,16 +343,19 @@ class SoundScreen:
                     self.pcm.flush()
             except OSError:
                 pass
-        self.status = "recorded %.1fs" % (self.rec_len / REC_RATE)
+        self.status = "tap a pad"
         self.wave_amp = 0.04
 
     def _play_tick(self):
-        n = min(REC_RATE // 10, self.rec_len - self.play_pos)
+        try:
+            n = self.play_f.readinto(self.play_buf) // 2
+        except OSError:
+            n = 0
         if n <= 0:
             self._play_stop(True)
             self._redraw_buttons()
             return
-        chunk = memoryview(self.rec_buf)[self.play_pos * 2:(self.play_pos + n) * 2]
+        chunk = memoryview(self.play_buf)[:n * 2]
         try:
             self.pcm.write_mono(chunk, self.play_gain)
         except OSError as e:
@@ -295,14 +364,18 @@ class SoundScreen:
             self._redraw_buttons()
             return
         self._draw_samples(chunk, n, 2, 0, WARN)
+        before = self.play_pos
         self.play_pos += n
-        if self.play_pos * 10 // REC_RATE % 5 == 0:
-            self.status = "PLAY %.1fs" % (self.play_pos / REC_RATE)
+        if self.play_pos // REC_RATE != before // REC_RATE:
+            self.status = "PLAY %ds" % (self.play_pos // REC_RATE)
             self._draw_status()
 
     def _mic_toggle(self):
         if self.mic is not None:
             self._mic_off()
+        elif self.mode == "rec":
+            self.status = "busy: recording"
+            self._draw_status()
         elif mic is None or not mic.available():
             self.status = "no microphone"
             self._draw_status()
@@ -325,8 +398,6 @@ class SoundScreen:
             except OSError:
                 pass
             self.mic = None
-            if self.mode == "rec":
-                self.mode = None
             self.status = "tap a pad"
             self.wave_amp = 0.04
 
@@ -346,20 +417,7 @@ class SoundScreen:
             return
         step = mic.BUS_SLOTS * 2
         off = mic.SLOTS["bottom"] * 2
-        peak = self._draw_samples(raw, got, step, off, 0xFF5A5F)
-        if self.mode == "rec":
-            room = memoryview(self.rec_buf)[self.rec_len * 2:]
-            before = self.rec_len
-            self.rec_len += alsa.channel(raw, mic.BUS_SLOTS, mic.SLOTS["bottom"], room, got)
-            if peak > self.rec_peak:
-                self.rec_peak = peak
-            if self.rec_len >= REC_MAX_S * REC_RATE or self.rec_len == before:
-                self._rec_stop()
-                self._redraw_buttons()
-                return
-            if self.rec_len * 10 // REC_RATE != before * 10 // REC_RATE:
-                self.status = "REC %.1fs" % (self.rec_len / REC_RATE)
-                self._draw_status()
+        self._draw_samples(raw, got, step, off, 0xFF5A5F)
         # level meters, -72 dBFS .. -12 dBFS (a quiet room to a loud voice)
         mw = (W - 2 * MARGIN - 40) // 3
         my = H - 104
@@ -382,12 +440,13 @@ class SoundScreen:
             fb.text(name, mx + 12, my + 6, FG, 1, None, "mono")
 
     def close(self):
-        """Release the speaker and the microphones (leaving the page, display off)."""
+        """Release the speaker and the microphones (leaving the page, display
+        off). A background recording keeps running."""
         if self.mode == "play":
             self._play_stop()
-        if self.mic is not None or self.mode:
+            self._redraw_buttons()
+        if self.mic is not None:
             self._mic_off()
-            self.mode = None
             self._redraw_buttons()
         if self.pcm:
             try:
@@ -434,9 +493,6 @@ class SoundScreen:
         for name, bx, by, bw, bh, _ in self._btn_rects:
             if bx <= x <= bx + bw and by <= y <= by + bh:
                 if name == "MIC":
-                    if self.mode == "rec":
-                        self._rec_stop()
-                    self.rec_own_mic = False
                     self._mic_toggle()
                     self._redraw_buttons()
                 elif name == "REC":
@@ -463,6 +519,8 @@ class SoundScreen:
             old = self.active_pad
             self.active_pad = -1
             self._draw_pad(old)
+        if self.mode == "rec":
+            self._rec_tick()
         if self.mode == "play":
             self._play_tick()
         elif self.mic is not None:

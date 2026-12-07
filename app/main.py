@@ -16,6 +16,7 @@ import fbdev
 import flashlight
 import gps
 import hw
+import recorder
 import sound_demo
 import sysinfo
 
@@ -513,8 +514,8 @@ SUSPEND_AFTER_MS = 3000
 
 def may_suspend():
     mode = sysinfo.read("/run/sleep-mode", "auto")
-    if mode == "never":
-        return False
+    if mode == "never" or recorder.running():
+        return False  # a background recording keeps the phone awake
     return mode == "always" or sysinfo.battery()["charger"] is not True
 
 

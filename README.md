@@ -40,7 +40,7 @@ phone finishes booting from internal flash and runs untethered on battery.
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`). |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
 | `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
 | `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
@@ -102,8 +102,10 @@ Local Network (and restart), or let the tools fall back to serial.
   pentatonic synth pads, `CHORD`/`MELODY`, and Volume +/- control over the
   onboard CS35L19 speaker. `MIC` switches the scope to the bottom
   microphone's live waveform, with a level meter for each of the three
-  built-in microphones; `REC` records the bottom microphone (up to 10 s)
-  and `PLAY` plays it back on the speaker.
+  built-in microphones; `REC` starts and stops the background recorder
+  (a WAV file under `/data/var/recordings`, which keeps recording on other
+  pages and with the display off) and `PLAY` plays the newest recording
+  back on the speaker.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
@@ -135,6 +137,9 @@ always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
   back) through the CS42L67 codec: `Mic.read()`, `levels()`, `gain()`,
   `record_wav()`. 48 kHz, 16 bit; the capture device of the speaker's
   sound card (the codec shares the amplifier's TDM bus).
+- `recorder` (`app/recorder.py`): background recording of one microphone
+  to a WAV file by a separate process: `start()`, `stop()`, `status()`,
+  `running()`, `latest()`. The phone does not suspend while it runs.
 - `pmu` (`app/pmu.py`): kernel-exposed D2186 PMU ADC, RTC, baseband power, and
   PMU GPIOs.
 
