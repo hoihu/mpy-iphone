@@ -40,7 +40,7 @@ phone finishes booting from internal flash and runs untethered on battery.
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py` and the three `game_*.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py`, the three `game_*.py` and `neon_art.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
 | `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
 | `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
@@ -121,11 +121,14 @@ Local Network (and restart), or let the tools fall back to serial.
     each with its own colour theme, drifting lights and a neon grid floor;
     tough, steel, bomb (chain explosions) and prism bricks, and multi-ball,
     wide, laser, fireball, slow-motion and extra-life capsules.
-  - **Neon Drive** (`app/game_neon.py`): synthwave pseudo-3D racer in an
-    open-top sports car with driver and passenger. Hold to drive; the car
-    heads for the spot across the road under your finger, and slides wide
-    with smoking tyres if you take a curve too fast. Hills, traffic and
-    checkpoints against the clock.
+  - **Neon Drive** (`app/game_neon.py`, art in `app/neon_art.py`):
+    pseudo-3D racer through four zones per lap (Sunset Beach, Neon City,
+    Crystal Desert, Emerald Hills), each with its own sky, horizon, sun,
+    ground and roadside. Hold to drive; the car heads for the spot across
+    the road under your finger, and slides out of a bend with smoking tyres
+    if you take it too fast. Detailed pre-rendered cars (an open-top car
+    with driver and passenger, coupes, a pickup, a van, a police car),
+    traffic and checkpoints against the clock.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
