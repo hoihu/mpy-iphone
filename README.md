@@ -102,7 +102,11 @@ Local Network (and restart), or let the tools fall back to serial.
   pentatonic synth pads, `CHORD`/`MELODY`, and Volume +/- control over the
   onboard CS35L19 speaker.
 
-Hardware controls: **Home** toggles the display on/off; holding **Power** for
+Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
+tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
+(any button wakes it; Wi-Fi/SSH are down while suspended). `echo
+always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
+`never` to keep SSH reachable with the screen off. Holding **Power** for
 2 s flushes `/data` and cleanly powers off the phone.
 
 ### Built-in C modules & Python libraries

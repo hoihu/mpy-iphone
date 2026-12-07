@@ -1,3 +1,19 @@
+From 96a1c5fe0ae73b0903e007849470a2b96f138595 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Mon, 7 Dec 2026 16:58:07 +0100
+Subject: [PATCH] arm64: dts: apple: t7000-n61: enable onboard CS35L19 speaker
+
+Add the T7000 audio path (NCO clock, I2S switch, MCA2, SmartIO DMA) and
+wire the iPhone 6's CS35L19 mono speaker amplifier to it as a
+simple-audio-card. Adjust the SIO DMA channel map and the T7000 MCA
+MCLK settings (12 MHz, control 0x58) to match.
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts | 56 +++++++++++++++++++++++++
+ arch/arm64/boot/dts/apple/t7000.dtsi    | 56 +++++++++++++++++++++++++
+ drivers/soc/apple/apple-sio-core.c      |  3 +-
+ sound/soc/apple/s8000-mca.c             |  3 +-
+ 4 files changed, 115 insertions(+), 3 deletions(-)
+
 diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
 index 10a8d3887..5f4ef6a2d 100644
 --- a/arch/arm64/boot/dts/apple/t7000-n61.dts
@@ -174,3 +190,6 @@ index 12a00737c..188039587 100644
  	.stream_irqs = MCA_IRQ_FRAME_ERROR,
  	.attenuation = 4,
  	.sio_xfer16 = 0x21,
+-- 
+2.50.1 (Apple Git-155)
+

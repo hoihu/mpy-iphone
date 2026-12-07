@@ -143,7 +143,8 @@ def session(q):
         if poll_cmd(q, cid):
             last = time.time()
         got = False
-        for svc, rcid, msgid, tlvs in q.indications(500):
+        # Tracking off (display asleep): nothing to parse, so wake up less.
+        for svc, rcid, msgid, tlvs in q.indications(500 if tracking else 2000):
             got = True
             if tracking and svc == PDS and msgid == PDS_EVENT_REPORT_IND and 0x10 in tlvs:
                 s = tlvs[0x10].split(b"\0")[0].decode("ascii", "replace")

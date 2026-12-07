@@ -39,7 +39,7 @@ class SoundScreen:
     def __init__(self, fb):
         self.fb = fb
         self.pcm = None
-        self.status = "checking..."
+        self.status = "tap a pad"
         self.vol = 0.25
         self.active_pad = -1
         self.active_until = 0
@@ -48,7 +48,8 @@ class SoundScreen:
         self.phase = 0.0
         self._pad_rects = []
         self._btn_rects = []
-        self._open_pcm()
+        # The PCM is opened by the first note and closed by close(): holding
+        # it open keeps the speaker amp and audio clocks powered.
 
     def _open_pcm(self):
         if alsa is None:
@@ -144,6 +145,17 @@ class SoundScreen:
         for px in range(0, w, 6):
             y = int(mid - math.sin(self.phase + px * cycles * 0.025) * amp)
             fb.rect(x0 + px, y - 3, 5, 6, col)
+
+    def close(self):
+        """Release the speaker (leaving the page, display off)."""
+        if self.pcm:
+            try:
+                self.pcm.close()
+            except OSError:
+                pass
+            self.pcm = None
+            self.status = "tap a pad"
+            self._draw_status()
 
     def adjust_volume(self, delta):
         self.vol = min(0.8, max(0.05, self.vol + delta))
