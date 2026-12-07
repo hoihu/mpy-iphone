@@ -31,6 +31,14 @@ if [ -x "$repo/build/n61-sahara" ]; then
         fi
     done
 fi
+# SmartIO firmware (audio DMA). Orchard's RAM payload leaves it out; the flash
+# install appends the whole cache (install-boot.sh). Without it no sound card
+# comes up after tools/boot.sh.
+sio="${ORCHARD_CACHE:-$HOME/Library/Caches/orchard}/firmware/n61/lib/firmware/apple/t7000-smartio.bin"
+if [ -f "$sio" ]; then
+    mkdir -p "$root/lib/firmware/apple"
+    install -m 644 "$sio" "$root/lib/firmware/apple/t7000-smartio.bin"
+fi
 if [ -f "$repo/secrets/wpa_supplicant.conf" ]; then
     install -m 600 "$repo/secrets/wpa_supplicant.conf" "$root/etc/wpa_supplicant.conf"
 else

@@ -40,9 +40,9 @@ phone finishes booting from internal flash and runs untethered on battery.
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`). |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`). |
 | `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
-| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI and iPhone 6 CS35L19 speaker audio). |
+| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
 | `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`). |
 | `tools/` | Build, flash install, DFU launch, live deploy, shell, and preview scripts. |
@@ -100,7 +100,9 @@ Local Network (and restart), or let the tools fall back to serial.
   (`3D CUBE`, `PLASMA`, `SPARKS`; Volume +/- switches modes).
 - **Page 3 — Sound Synth** (`app/sound_demo.py`): live waveform scope, 8
   pentatonic synth pads, `CHORD`/`MELODY`, and Volume +/- control over the
-  onboard CS35L19 speaker.
+  onboard CS35L19 speaker. `MIC` switches the scope to the bottom
+  microphone's live waveform, with a level meter for each of the three
+  built-in microphones.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
@@ -114,8 +116,9 @@ always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 - `fbdev`: `/dev/fb0` drawing (`fill`, `rect`, `rrect`, `gradient`, `frame`,
   `blit`, `measure`, `text` with `"pixel"`, `"sans"`, `"sans_lg"`, `"mono"`,
   `"clock"` anti-aliased fonts, `show`, `save_ppm`).
-- `alsa`: zero-dependency Linux ALSA PCM playback (`alsa.PCM`, `write`, `tone`,
-  `flush`) driving the iPhone 6's CS35L19 speaker.
+- `alsa`: zero-dependency Linux ALSA PCM playback and capture (`alsa.PCM`,
+  `write`, `tone`, `flush`, `readinto`) and mixer controls (`alsa.ctl`),
+  driving the iPhone 6's CS35L19 speaker and CS42L67 microphones.
 - `gpio` / `i2c`: Linux `/dev/gpiochip*` (v2) and `/dev/i2c-*` (`I2C_RDWR`) C
   modules.
 - `gps` (`app/gps.py`): sync and `asyncio` API over `gpsd.py` (QMI PDS).
@@ -126,6 +129,10 @@ always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 - `haptic` (`app/haptic.py`): DRV2604 LRA motor (`i2c-1 @ 0x5a`, GPIO 76).
 - `als` (`app/als.py`): CT819 / TSL2581 ambient light sensor (`0x29`, GPIOs
   65/64).
+- `mic` (`app/mic.py`): the three built-in microphones (bottom, front,
+  back) through the CS42L67 codec: `Mic.read()`, `levels()`, `gain()`,
+  `record_wav()`. 48 kHz, 16 bit; the capture device of the speaker's
+  sound card (the codec shares the amplifier's TDM bus).
 - `pmu` (`app/pmu.py`): kernel-exposed D2186 PMU ADC, RTC, baseband power, and
   PMU GPIOs.
 
