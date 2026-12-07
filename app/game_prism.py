@@ -106,26 +106,33 @@ CAPS = {
     "+": (0xFFD23F, "1UP"),
 }
 
-_bg = None
+_bg = {}
 _sprites = {}
+# each level has its own hue: the backdrop, lattice and lights take it on
+LEVEL_HUE = (0.83, 0.36, 0.96, 0.62, 0.52, 0.08)
 
 
-def background():
-    global _bg
-    if _bg is not None:
-        return _bg
+def background(level):
+    """The level's backdrop: tinted gradient, soft lights and a lattice."""
+    hue = LEVEL_HUE[level % len(LEVEL_HUE)]
+    fb = _bg.get(hue)
+    if fb is not None:
+        return fb
     fb = fbdev.FB(None, W, H)
-    fb.gradient(0, 0, W, H, 0x070616, 0x120826)
-    fb.glow(80, 240, 420, 0x3A0A40, 120)
-    fb.glow(W - 60, H - 260, 460, 0x06304A, 130)
-    fb.glow(W // 2, H // 2, 300, 0x1A0A40, 90)
-    # a faint diamond lattice
+    top = hsv(hue, 0.7, 0.09)
+    mid = hsv(hue + 0.08, 0.75, 0.16)
+    fb.gradient(0, 0, W, H // 2, top, mid)
+    fb.gradient(0, H // 2, W, H - H // 2, mid, hsv(hue, 0.6, 0.05))
+    fb.glow(80, 240, 420, hsv(hue, 0.8, 0.28), 120)
+    fb.glow(W - 60, H - 360, 460, hsv(hue + 0.5, 0.8, 0.22), 120)
+    fb.glow(W // 2, H // 2, 300, hsv(hue + 0.1, 0.8, 0.18), 90)
+    lat = hsv(hue, 0.5, 0.16)
     for i in range(-H, W + H, 90):
-        fb.line(i, 0, i + H, H, 0x1A1438, 1)
-        fb.line(i, H, i + H, 0, 0x1A1438, 1)
-    # floor glow under the paddle line
-    fb.gradient(0, PAD_Y + 60, W, H - PAD_Y - 60, 0x120826, 0x05030E)
-    _bg = fb
+        fb.line(i, 0, i + H, H, lat, 1)
+        fb.line(i, H, i + H, 0, lat, 1)
+    # the floor under the paddle line, where the neon grid runs
+    fb.gradient(0, PAD_Y + 40, W, H - PAD_Y - 40, hsv(hue, 0.7, 0.07), 0x020106)
+    _bg[hue] = fb
     return fb
 
 
@@ -178,7 +185,6 @@ class Game:
     def __init__(self, fb, kit):
         self.fb = fb
         self.kit = kit
-        self.bg = background()
         self.reset()
 
     def reset(self):
@@ -200,6 +206,11 @@ class Game:
     def start_level(self):
         name, rows = LEVELS[self.level % len(LEVELS)]
         self.level_name = name
+        self.bg = background(self.level)
+        self.hue = LEVEL_HUE[self.level % len(LEVEL_HUE)]
+        self.bokeh = [[uniform(0, W), uniform(WALL_T, PAD_Y), uniform(12, 34), uniform(18, 60), rnd()]
+                      for _ in range(16)]
+        self.floor_pulse = 0.0
         self.grid = []
         self.left = 0
         for r, line in enumerate(rows):
@@ -254,6 +265,13 @@ class Game:
         self.text.tick(dt)
         self.banner = max(0.0, self.banner - dt)
         self.wall_flash = [max(0.0, f - dt * 4) for f in self.wall_flash]
+        self.floor_pulse = max(0.0, self.floor_pulse - dt * 2.5)
+        for b in self.bokeh:
+            b[1] -= b[3] * dt
+            b[0] += math.sin(self.t * 0.7 + b[4] * 6) * 8 * dt
+            if b[1] < WALL_T - 40:
+                b[1] = PAD_Y + 20
+                b[0] = uniform(0, W)
         for k in list(self.powers):
             self.powers[k] -= dt
             if self.powers[k] <= 0:
@@ -385,6 +403,7 @@ class Game:
                 self.text.add(self.pad_x, PAD_Y - 70, "COMBO x%d" % self.combo, 0xFFD23F, 3)
             self.combo = 0
             self.parts.burst(b[0], PAD_Y, 0x22E1FF, 8, 260, 0.35, 3, 0, 1.6, -1.5708)
+            self.floor_pulse = 1.0
             self.kit.buzz.pulse(10, 0.4)
 
     def cell(self, x, y):
@@ -450,6 +469,7 @@ class Game:
         p.burst(cx, cy, col, 9, 420, 1.1, 9, 2)
         p.burst(cx, cy, mix(col, 0xFFFFFF, 0.5), 10, 520, 0.45, 2, 0)
         p.add(cx, cy, 0, 0, 0.3, col, 60, 3)
+        p.ring(cx, cy, col, 90, 0.4, 3)
         if self.combo >= 3:
             self.text.add(cx, cy, str(pts), mix(col, 0xFFFFFF, 0.5), 2, 0.7)
         self.kit.buzz.pulse(12, 0.45)
@@ -531,6 +551,7 @@ class Game:
         fb = self.fb
         fb.blit(self.bg, 0, 0)
         t = self.t
+        self.draw_backdrop(fb, t)
         # neon walls that flash on impact
         for i, (x, y, w, h) in enumerate(((WALL_L - 6, WALL_T, 6, PAD_Y + 80 - WALL_T),
                                           (WALL_R, WALL_T, 6, PAD_Y + 80 - WALL_T),
@@ -612,6 +633,33 @@ class Game:
 
         self.text.draw(fb)
         self.draw_hud(fb)
+
+    def draw_backdrop(self, fb, t):
+        hue = self.hue
+        # slow aurora: three big soft lights wandering behind the bricks
+        for i in range(3):
+            ax = W / 2 + math.sin(t * (0.13 + i * 0.05) + i * 2.1) * 300
+            ay = 420 + math.sin(t * (0.09 + i * 0.04) + i * 1.3) * 260
+            fb.glow(ax, ay, 210, hsv(hue + i * 0.09, 0.8, 0.34), 115)
+        # rising bokeh
+        for x, y, r, v, ph in self.bokeh:
+            a = 0.5 + 0.5 * math.sin(t * 1.5 + ph * 6)
+            fb.glow(x, y, int(r), hsv(hue + ph * 0.3, 0.6, 0.5), int(30 + 50 * a))
+        # neon grid floor under the paddle, scrolling toward you
+        top, bot = PAD_Y + 44, H
+        vx = W / 2
+        pulse = self.floor_pulse
+        gc = hsv(hue, 0.85, 0.45 + 0.45 * pulse)
+        for i in range(-8, 9):
+            fb.line(vx + i * 30, top, vx + i * 150, bot, gc, 1.5)
+        ph = (t * 0.6) % 1.0
+        for k in range(7):
+            f = ((k + ph) / 7.0) ** 2
+            y = top + f * (bot - top)
+            fb.rect(0, int(y), W, 1 + int(f * 2), gc)
+        fb.rect(0, top, W, 2, hsv(hue, 0.6, 0.6 + 0.4 * pulse))
+        if pulse > 0:
+            fb.glow(self.pad_x, top + 30, int(160 + 80 * pulse), hsv(hue, 0.8, 0.6), int(200 * pulse))
 
     def draw_hud(self, fb):
         fb.text("%07d" % self.score, 28, 30, 0xFFFFFF, 4)

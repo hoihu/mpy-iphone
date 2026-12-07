@@ -1,7 +1,10 @@
 # NEON DRIVE: a synthwave pseudo-3D racer for the arcade page (games.py).
 #
-# Hold a finger on the screen to drive: the car steers toward your finger
-# and accelerates while you touch, and coasts when you let go. Race the clock
+# Hold a finger on the screen to drive: where your finger is across the
+# screen is where the car heads for across the road (middle = middle of the
+# road, edges = road edges). It accelerates while you touch and coasts when
+# you let go. Fast through a curve the tyres lose grip: the car slides wide
+# and smokes, so ease off. Race the clock
 # down a looping highway of curves and hills, weave through traffic and pass
 # checkpoint gates for more time. Off the road you slow down; hitting a car or
 # a palm costs speed.
@@ -287,6 +290,9 @@ class Game:
         self.ending = 0.0
         self.sky_x = 0.0
         self.lean = 0.0
+        self.vx = 0.0
+        self.target = 0.0
+        self.slide = 0.0
         self.bump = 0.0
         self.gate_flash = 0.0
         self.parts = Particles(260)
@@ -328,16 +334,27 @@ class Game:
 
         sp = self.speed / MAXV
         seg = self.segs[self.seg_at(self.pos + PLAYER_Z)]
-        dx = dt * 2.0 * sp
-        steer = 0.0
         if touch.down:
-            steer = clamp((touch.x - W / 2) / 200.0, -1.0, 1.0)
+            # absolute: the finger's place across the screen is the place
+            # across the road the car heads for
+            self.target = clamp((touch.x - W / 2) / (W / 2) * 1.15, -1.35, 1.35)
             self.speed += MAXV / 4.2 * dt
+            want = clamp((self.target - self.x) * 5.0, -2.4, 2.4) * (0.35 + 0.65 * sp)
         else:
             self.speed -= MAXV / 3.0 * dt
-        self.x += steer * dx * 1.15
-        self.x -= dx * sp * seg[0] * 0.32
-        self.lean += (steer * sp - self.lean) * min(1.0, dt * 8)
+            want = 0.0
+        # lateral motion with grip: less grip the faster you go, and the
+        # curve pushes the car outward with the square of the speed
+        grip = 9.0 - 5.0 * sp * sp
+        self.vx += (want - self.vx) * min(1.0, dt * grip)
+        cf = sp * sp * seg[0] * 0.42
+        self.x += (self.vx - cf) * dt
+        # the car points into the turn and its tail slides out
+        yaw = clamp(self.vx * 0.32 + seg[0] * sp * 0.11, -1.0, 1.0)
+        self.lean += (yaw - self.lean) * min(1.0, dt * 7)
+        self.slide = abs(cf) * 1.2 + abs(want - self.vx) * 0.5
+        if self.slide > 1.25 and sp > 0.45:
+            self.smoke(min(1.0, (self.slide - 1.25) * 1.5))
 
         off = abs(self.x) > 1.0
         if off and self.speed > MAXV / 4:
@@ -395,6 +412,17 @@ class Game:
             self.ending = 2.2
             self.kit.buzz.pulse(150, 1.0)
 
+    def smoke(self, k):
+        """Tyre smoke from both rear wheels while the car slides."""
+        if rnd() > 0.35 + 0.6 * k:
+            return
+        drift = -1 if self.lean > 0 else 1
+        for side in (-1, 1):
+            self.parts.add(W / 2 + side * 146 + uniform(-14, 14), H - 116, drift * uniform(60, 220) + side * 40,
+                           uniform(-150, -40), uniform(0.5, 0.9), 0x5A5068, uniform(30, 50) * (0.6 + k), 3)
+        if rnd() < 0.08:
+            self.kit.buzz.pulse(15, 0.35)
+
     def crash(self, keep):
         self.speed = MAXV * keep
         self.bump = 0.4
@@ -448,13 +476,26 @@ class Game:
             dx += s[0]
             proj.append((s1, x1, y1, maxy))
             if y2 >= maxy or y1 <= y2:
+                prev_grid = None    # hidden: grid lines must not bridge it
                 continue
+            # The part of this segment nearer than the hill in front (below
+            # maxy) is hidden: cut its near edge back to maxy, so nothing is
+            # drawn over the crest.
+            if y1 > maxy:
+                k = (maxy - y2) / (y1 - y2)
+                x1 = x2 + (x1 - x2) * k
+                w1 = w2 + (w1 - w2) * k
+                y1 = maxy
             f = n * FOG // DRAW
             alt = (i // RUMBLE) % 2
-            yt, yb = int(y2), int(min(y1, maxy)) + 1
-            fb.rect(0, yt, W, yb - yt, T_GRASS[alt][f])
-            if alt and (i // RUMBLE) % 4 == 1:
-                fb.rect(0, yt, W, 2, T_GRID[f])
+            # rows whose pixel centres lie in [y2, y1): the same rule the
+            # quads use, so bands and road meet without overdrawing
+            yt = int(math.ceil(y2 - 0.5))
+            yb = int(math.ceil(y1 - 0.5))
+            if yb > yt:
+                fb.rect(0, yt, W, yb - yt, T_GRASS[alt][f])
+                if alt and (i // RUMBLE) % 4 == 1:
+                    fb.rect(0, yt, W, min(2, yb - yt), T_GRID[f])
             r1, r2 = w1 * 0.14, w2 * 0.14
             rc = T_RUMB[alt][f]
             fb.quad(x1 - w1 - r1, y1, x1 - w1, y1, x2 - w2, y2, x2 - w2 - r2, y2, rc)
@@ -556,62 +597,119 @@ class Game:
                     cx + math.cos(a) * r1, cy + math.sin(a) * r1, 0xE0D0FF, 2, int(120 * k))
 
     def draw_player(self, fb):
-        x = W / 2
-        bounce = math.sin(self.t * 31) * 2.5 * (self.speed / MAXV)
+        """An open-top sports car from behind, driver and passenger aboard."""
+        t = self.t
+        sp = self.speed / MAXV
+        yaw = self.lean
+        bounce = math.sin(t * 31) * 2.5 * sp
         if self.bump > 0:
-            bounce += math.sin(self.t * 70) * 8
-        y = H - 120 + bounce
-        lean = self.lean
-        sk = lean * 26
-        # shadow and underglow
-        fb.glow(x, y + 8, 210, 0x6010A0, 200)
-        fb.blend(int(x - 170), int(y - 6), 340, 22, 0x000000, 150)
-        # body (a wedge seen from behind), skewed into the turn
-        fb.quad(x - 160 + sk * 0.3, y - 70, x + 160 + sk * 0.3, y - 70, x + 172, y, x - 172, y, 0x2A0A40)
-        fb.quad(x - 154 + sk * 0.4, y - 74, x + 154 + sk * 0.4, y - 74, x + 164, y - 22, x - 164, y - 22, 0xC0185A)
-        fb.quad(x - 154 + sk * 0.4, y - 74, x + 154 + sk * 0.4, y - 74, x + 158 + sk * 0.38, y - 60,
-                x - 158 + sk * 0.38, y - 60, 0xFF5A9A)
-        fb.quad(x - 104 + sk, y - 142, x + 104 + sk, y - 142, x + 140 + sk * 0.5, y - 74, x - 140 + sk * 0.5, y - 74,
-                0x6A0E3A)
-        fb.quad(x - 92 + sk, y - 134, x + 92 + sk, y - 134, x + 124 + sk * 0.5, y - 80, x - 124 + sk * 0.5, y - 80,
-                0x12081E)
-        fb.line(x - 70 + sk, y - 126, x + 10 + sk, y - 126, 0x5A3A8A, 3)
-        # spoiler
-        fb.quad(x - 168 + sk * 0.7, y - 108, x + 168 + sk * 0.7, y - 108, x + 168 + sk * 0.7, y - 96,
-                x - 168 + sk * 0.7, y - 96, 0x1A0828)
-        fb.rect(int(x - 150 + sk * 0.7), int(y - 96), 10, 24, 0x1A0828)
-        fb.rect(int(x + 140 + sk * 0.7), int(y - 96), 10, 24, 0x1A0828)
-        # tail lights
-        brake = 1.0 if self.speed < MAXV * 0.3 else 0.55
+            bounce += math.sin(t * 70) * 8
+        if abs(self.x) > 1.0 and sp > 0.1:
+            bounce += math.sin(t * 47) * 5
+        x = W / 2 - clamp(self.slide * (1 if yaw < 0 else -1) * 10, -26, 26)
+        y = H - 112 + bounce
+        sk = yaw * 34          # upper parts shift into the turn
+        roll = yaw * 7         # the body leans out of it
+
+        # shadow and neon underglow
+        fb.glow(x, y + 10, 220, 0x6010A0, 200)
+        fb.blend(int(x - 190), int(y - 4), 380, 26, 0x000000, 150)
+
+        # windshield frame and glass, the farthest part
+        wy = y - 210
+        fb.quad(x - 132 + sk, wy, x + 132 + sk, wy, x + 150 + sk * 0.8, y - 150, x - 150 + sk * 0.8, y - 150,
+                0x5A80C0, 45)
+        fb.line(x - 132 + sk, wy, x + 132 + sk, wy, 0xC8D0E8, 5)
+        fb.line(x - 132 + sk, wy, x - 150 + sk * 0.8, y - 150, 0xC8D0E8, 5)
+        fb.line(x + 132 + sk, wy, x + 150 + sk * 0.8, y - 150, 0xC8D0E8, 5)
+
+        # passenger (right): long blond hair streaming in the wind
+        hx, hy = x + 60 + sk * 0.9, y - 172
+        fb.rrect(int(hx - 34), int(hy + 14), 68, 30, 12, 0xFF4F9A)
+        flow = -1 if yaw > 0.15 else 1
+        for i in range(5):
+            wave = math.sin(t * 18 + i * 1.3) * (6 + 10 * sp)
+            ln = 30 + 40 * sp + i * 6
+            fb.tri(hx - 6, hy - 14 + i * 6, hx + 6, hy - 6 + i * 6,
+                   hx + flow * ln, hy + 6 + i * 9 + wave, 0xF2C84A if i % 2 else 0xE0A830)
+        fb.disc(hx, hy, 22, 0xF2C84A)
+        fb.disc(hx - 6, hy - 6, 10, 0xFFE08A)
+
+        # driver (left): dark hair, arms up on the wheel
+        dx_, dy_ = x - 60 + sk * 0.9, y - 172
+        fb.rrect(int(dx_ - 36), int(dy_ + 14), 72, 30, 12, 0x2A4AA8)
+        wheel_x = dx_ + 2 + yaw * 6
+        fb.ring(wheel_x, dy_ - 10, 26, 6, 0x1A1A22)
         for side in (-1, 1):
-            lx = x + side * 112 + sk * 0.4
-            fb.rect(int(lx - 38), int(y - 52), 76, 16, 0xFF2040)
-            fb.glow(lx, y - 44, int(60 + 30 * brake), 0xFF1030, int(200 * brake))
-        fb.rect(int(x - 40 + sk * 0.4), int(y - 50), 80, 12, 0x100810)
-        fb.text("MPY", int(x - 23 + sk * 0.4), int(y - 48), 0x05D9E8, 2)
-        # tyres
-        fb.rect(int(x - 170), int(y - 12), 64, 26, 0x050508)
-        fb.rect(int(x + 106), int(y - 12), 64, 26, 0x050508)
-        # exhaust flames at speed
-        if self.speed > MAXV * 0.7 and int(self.t * 30) % 3:
-            for side in (-1, 1):
-                fb.glow(x + side * 48, y - 6, 26, 0x3080FF, 220)
+            ax = dx_ + side * 30
+            hx2 = wheel_x + side * 22 + yaw * 8 * side
+            fb.line(ax, dy_ + 22, hx2, dy_ - 14, 0x2A4AA8, 10)
+            fb.disc(hx2, dy_ - 14, 7, 0xE8B090)
+        fb.disc(dx_, dy_, 21, 0x3A2418)
+        fb.disc(dx_ + 5, dy_ - 7, 8, 0x5A3A24)
+
+        # seats behind the occupants' shoulders
+        for side in (-1, 1):
+            sx = x + side * 60 + sk * 0.75
+            fb.rrect(int(sx - 40), int(y - 148), 80, 44, 14, 0x3A1018)
+
+        # rear deck (red), with a side panel showing as the car turns
+        side_w = abs(yaw) * 34
+        if yaw > 0.05:
+            fb.quad(x - 168 + sk * 0.3, y - 118 - roll, x - 176, y - 64, x - 176 - side_w, y - 60, x - 168 - side_w,
+                    y - 112 - roll, 0x8A0E22)
+        elif yaw < -0.05:
+            fb.quad(x + 168 + sk * 0.3, y - 118 + roll, x + 176, y - 64, x + 176 + side_w, y - 60, x + 168 + side_w,
+                    y - 112 + roll, 0x8A0E22)
+        fb.quad(x - 168 + sk * 0.3, y - 118 - roll, x + 168 + sk * 0.3, y - 118 + roll, x + 178, y - 64, x - 178, y - 64,
+                0xE0203C)
+        fb.line(x - 166 + sk * 0.3, y - 116 - roll, x + 166 + sk * 0.3, y - 116 + roll, 0xFF8094, 3)
+        fb.quad(x - 120 + sk * 0.35, y - 112, x + 120 + sk * 0.35, y - 112, x + 110 + sk * 0.3, y - 98,
+                x - 110 + sk * 0.3, y - 98, 0x2A0810)
+
+        # tail with lights and plate
+        fb.quad(x - 178, y - 64, x + 178, y - 64, x + 170, y - 12, x - 170, y - 12, 0xA8122A)
+        brake = 1.0 if self.speed < MAXV * 0.3 or self.slide > 1.25 else 0.55
+        for side in (-1, 1):
+            lx = x + side * 116
+            fb.rect(int(lx - 46), int(y - 54), 92, 18, 0xFF2040)
+            fb.rect(int(lx - 46), int(y - 54), 92, 4, 0xFFA0A8)
+            fb.glow(lx, y - 45, int(60 + 34 * brake), 0xFF1030, int(200 * brake))
+        fb.rect(int(x - 44), int(y - 50), 88, 22, 0x14080C)
+        fb.rect(int(x - 34), int(y - 46), 68, 14, 0xE8E8F0)
+        fb.text("MPY", int(x - 23), int(y - 45), 0x101030, 2)
+        fb.rect(int(x - 174), int(y - 14), 348, 10, 0xC8D0E0)
+
+        # tyres, tread rolling with the speed
+        roll_off = int(self.pos * 0.08) % 10
+        for side in (-1, 1):
+            tx = int(x + side * 147) - 30
+            fb.rect(tx, int(y - 30), 60, 44, 0x0A0A10)
+            for k in range(5):
+                ty = int(y - 30) + (k * 10 + roll_off) % 44
+                fb.rect(tx + 4, ty, 52, 2, 0x24242E)
+        # exhausts, with blue flames at top speed
+        for side in (-1, 1):
+            ex = x + side * 46
+            fb.disc(ex, y - 6, 8, 0x303038)
+            if sp > 0.85 and int(t * 30) % 3:
+                fb.glow(ex, y - 2, 24, 0x3080FF, 220)
 
     def draw_hud(self, fb):
         fb.blend(0, 0, W, 112, 0x000000, 120)
         tl = int(math.ceil(self.time_left))
         col = 0xFF3050 if self.time_left < 10 and int(self.t * 4) % 2 else 0xFFD23F
         fb.text("TIME", 28, 22, scale(col, 0.7), 2)
-        fb.text("%2d" % tl, 28, 44, col, 6)
-        fb.text("SCORE", 170, 22, 0xFF8AC0, 2)
-        fb.text("%07d" % self.score, 170, 50, 0xFFFFFF, 4)
+        fb.text("%2d" % min(tl, 99), 28, 44, col, 6)
+        fb.text("SCORE", 190, 22, 0xFF8AC0, 2)
+        fb.text("%07d" % self.score, 190, 50, 0xFFFFFF, 4)
+        # speedometer right of the car
         kmh = int(self.speed / MAXV * 296)
-        fb.text("%3d" % kmh, W - 270, H - 150, 0xFFFFFF, 6)
-        fb.text("KM/H", W - 120, H - 118, 0x05D9E8, 2)
-        # rev bar
-        bw = int(240 * self.speed / MAXV)
-        fb.rect(W - 270, H - 86, 240, 10, 0x2A0E3A)
-        fb.gradient(W - 270, H - 86, max(1, bw), 10, 0x05D9E8, 0xFF2A6D)
+        fb.text("%3d" % kmh, W - 176, H - 150, 0xFFFFFF, 5)
+        fb.text("KM/H", W - 120, H - 106, 0x05D9E8, 2)
+        bw = int(150 * self.speed / MAXV)
+        fb.rect(W - 176, H - 78, 150, 8, 0x2A0E3A)
+        fb.gradient(W - 176, H - 78, max(1, bw), 8, 0x05D9E8, 0xFF2A6D)
         fb.text("%.1f KM" % (self.dist / 100000.0), 28, H - 96, 0x9A8AC0, 2)
         if self.count > 0:
             c = int(math.ceil(self.count - 0.2))

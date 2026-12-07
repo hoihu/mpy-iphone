@@ -109,15 +109,22 @@ Local Network (and restart), or let the tools fall back to serial.
 - **Page 4 — Arcade** (`app/games.py`): three games with live previews,
   pause and best scores (on `/data`). While a game runs, the page owns the
   touchscreen (no swipes); the pause button leads back to the menu.
-  - **Nebula Strike** (`app/game_nebula.py`): vertical sci-fi shooter. The
-    ship flies above your finger and fires on its own; saucer swarms, diving
-    darts, turrets, and the Leviathan mothership every fifth wave; spread,
-    rapid, shield and nova-bomb power-ups.
+  - **Nebula Strike** (`app/game_nebula.py`): vertical sci-fi shooter
+    across three nebula sectors with drifting planets and a warp jump after
+    each boss. The ship flies above your finger and fires on its own; the
+    bomb button (bottom left) sets off a nova. Saucer swarms, diving darts,
+    turrets, laser sentries, chain-reacting mines and splitting asteroids;
+    three bosses in turn (Leviathan, Hydra, Overmind) that return stronger
+    and recoloured; spread, rapid, shield, homing-missile, wing-drone and
+    bomb drops.
   - **Prism Break** (`app/game_prism.py`): neon breakout with six levels,
+    each with its own colour theme, drifting lights and a neon grid floor;
     tough, steel, bomb (chain explosions) and prism bricks, and multi-ball,
     wide, laser, fireball, slow-motion and extra-life capsules.
-  - **Neon Drive** (`app/game_neon.py`): synthwave pseudo-3D racer. Hold to
-    drive and steer toward your finger; curves, hills, traffic and
+  - **Neon Drive** (`app/game_neon.py`): synthwave pseudo-3D racer in an
+    open-top sports car with driver and passenger. Hold to drive; the car
+    heads for the spot across the road under your finger, and slides wide
+    with smoking tyres if you take a curve too fast. Hills, traffic and
     checkpoints against the clock.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
