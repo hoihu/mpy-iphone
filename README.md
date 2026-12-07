@@ -126,7 +126,10 @@ Local Network (and restart), or let the tools fall back to serial.
     Crystal Desert, Emerald Hills), each with its own sky, horizon, sun,
     ground and roadside. Hold to drive; the car heads for the spot across
     the road under your finger, and slides out of a bend with smoking tyres
-    if you take it too fast. Detailed pre-rendered cars (an open-top car
+    if you take it too fast. The screen edges steer you off the road: the
+    verge slows you, and hitting a palm, tree or building wrecks the car
+    (it spins out and is put back on the road); bumping traffic knocks you
+    aside or slows you to its pace. Detailed pre-rendered cars (an open-top car
     with driver and passenger, coupes, a pickup, a van, a police car),
     traffic and checkpoints against the clock.
 

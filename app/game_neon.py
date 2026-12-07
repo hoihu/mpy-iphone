@@ -4,7 +4,10 @@
 # screen is where the car heads for across the road (middle = middle of the
 # road, edges = road edges). It accelerates while you touch and coasts when
 # you let go. Fast through a curve the tyres lose grip: the car slides wide,
-# out of the bend, and smokes, so ease off.
+# out of the bend, and smokes, so ease off. Toward the screen edges the
+# target runs off the road: the verge slows you down, and hitting a palm, a
+# tree or a building wrecks the car (it spins out and is put back on the
+# road). Bumping into traffic slows you down and knocks you sideways.
 #
 # A lap runs through four zones, each with its own sky, horizon, ground and
 # roadside: Sunset Beach, Neon City, Crystal Desert and Emerald Hills. The
@@ -38,6 +41,11 @@ PLAYER_Z = CAM_H * DEPTH
 CAR_WORLD = 451      # traffic sprite width in world units
 
 FOG = 16
+
+# How far each roadside thing reaches across, in road half widths (trunks
+# and posts, not canopies); flowers and umbrellas you can drive through
+HIT_W = {"palm": 0.12, "tree": 0.16, "tower": 0.55, "hut": 0.45, "mill": 0.12, "lamp": 0.06,
+         "cactus": 0.14, "crystal": 0.2, "board": 0.12, "pyramid": 1.4}
 
 
 def _fog(c, haze):
@@ -168,6 +176,10 @@ class Game:
         self.target = 0.0
         self.slide = 0.0
         self.bump = 0.0
+        self.hit_cd = 0.0
+        self.wreck = 0.0
+        self.wreck_from = 0.0
+        self.spin_dir = 1
         self.gate_flash = 0.0
         self.zone = 0
         self.zone_banner = 2.5
@@ -211,14 +223,23 @@ class Game:
 
         sp = self.speed / MAXV
         seg = self.segs[self.seg_at(self.pos + PLAYER_Z)]
+        self.hit_cd = max(0.0, self.hit_cd - dt)
+        if self.wreck > 0:
+            self.step_wreck(dt, tl)
+            return
         if touch.down:
             # absolute: the finger's place across the screen is the place
-            # across the road the car heads for
-            self.target = clamp((touch.x - W / 2) / (W / 2) * 1.15, -1.35, 1.35)
-            self.speed += MAXV / 4.2 * dt
+            # across the road the car heads for; the outer fifth of the
+            # screen on either side reaches out over the verge
+            u = clamp((touch.x - W / 2) / (W / 2), -1.0, 1.0)
+            au = abs(u)
+            tgt = au * 1.15 if au < 0.8 else 0.92 + (au - 0.8) * 6.5
+            self.target = tgt if u >= 0 else -tgt
+            # strong pull from a standstill, tapering toward top speed
+            self.speed += MAXV * (0.26 - 0.19 * sp) * dt
             want = clamp((self.target - self.x) * 5.0, -2.4, 2.4) * (0.35 + 0.65 * sp)
         else:
-            self.speed -= MAXV / 3.0 * dt
+            self.speed -= MAXV / 4.5 * dt
             want = 0.0
         # lateral motion with grip: less grip the faster you go. A curve
         # (positive = to the right) pushes the car outward, to its left,
@@ -236,8 +257,8 @@ class Game:
             self.smoke(min(1.0, (self.slide - 1.25) * 1.5))
 
         off = abs(self.x) > 1.0
-        if off and self.speed > MAXV / 4:
-            self.speed -= MAXV * 0.9 * dt
+        if off and self.speed > MAXV * 0.35:
+            self.speed -= MAXV * 0.6 * dt
             if rnd() < 0.8:
                 g = ZONES[seg[4]]["ground"][0]
                 self.parts.add(W / 2 + uniform(-150, 150), H - 110, uniform(-150, 150), uniform(-260, -80),
@@ -246,18 +267,23 @@ class Game:
         self.x = clamp(self.x, -2.6, 2.6)
         self.speed = clamp(self.speed, 0.0, MAXV)
 
-        # roadside collisions when off the road
-        if off:
-            ps = self.seg_at(self.pos + PLAYER_Z)
-            for spr in self.segs[ps][3]:
-                if spr[0] in ("palm", "lamp", "cactus", "tree", "tower", "mill", "hut") and abs(self.x - spr[1]) < 0.36:
-                    self.crash(0.15)
-                    self.pos = (self.pos - SEG * 2) % tl
-                    break
-
         pz_old = (self.pos + PLAYER_Z) % tl
         self.pos = (self.pos + self.speed * dt) % tl
         pz = (self.pos + PLAYER_Z) % tl
+
+        # roadside objects: check every segment passed this frame, so
+        # nothing is skipped at speed
+        if off:
+            a = int(pz_old // SEG)
+            b = int(pz // SEG)
+            if b < a:
+                b += self.N
+            for i in range(a, b + 1):
+                for spr in self.segs[i % self.N][3]:
+                    hw = HIT_W.get(spr[0])
+                    if hw and abs(self.x - spr[1]) < hw + 0.18:
+                        self.start_wreck(spr[1])
+                        return
         # traffic: a car whose gap ahead wraps to "far behind" was just passed
         for c in self.cars:
             before = (c[0] - pz_old) % tl
@@ -267,10 +293,8 @@ class Game:
                 self.passed += 1
                 self.score += 100
                 self.text.add(W / 2, H - 440, "OVERTAKE", 0x05D9E8, 3, 0.7)
-            elif gap < SEG * 1.2 and abs(self.x - c[1]) < 0.55 and self.speed > c[2]:
-                self.crash(c[2] / MAXV * 0.85)
-                self.pos = (c[0] - PLAYER_Z - SEG * 1.3) % tl
-                break
+            elif gap < SEG * 1.2 and abs(self.x - c[1]) < 0.5 and self.speed > c[2] and self.hit_cd <= 0:
+                self.bump_car(c)
         self.dist += self.speed * dt
         self.score += int(self.speed * dt / 40)
         self.sky_x += seg[0] * sp * dt * 60
@@ -308,13 +332,72 @@ class Game:
         if rnd() < 0.08:
             self.kit.buzz.pulse(15, 0.35)
 
-    def crash(self, keep):
-        self.speed = MAXV * keep
-        self.bump = 0.4
-        self.kit.shake.kick(20)
-        self.kit.buzz.pulse(90, 1.0)
-        self.parts.burst(W / 2, H - 220, 0xFFD23F, 26, 700, 0.6, 4, 0, 2.2, -1.5708)
-        self.parts.burst(W / 2, H - 220, 0xFF2A6D, 10, 500, 0.8, 8, 2, 2.2, -1.5708)
+    def bump_car(self, c):
+        """Contact with traffic: no teleport. A glancing touch knocks the car
+        sideways and costs a little speed; running into the back of one
+        drops you to its pace and gives it a shove."""
+        side = 1 if self.x >= c[1] else -1
+        glancing = abs(self.x - c[1]) > 0.28
+        cx = self.car_x()
+        if glancing:
+            self.vx = side * 2.4
+            self.speed *= 0.88
+            self.kit.shake.kick(6)
+            self.kit.buzz.pulse(30, 0.6)
+            sx = cx - side * 170
+            self.parts.burst(sx, H - 170, 0xFFD23F, 14, 520, 0.4, 3, 0, 1.4, 3.1416 if side > 0 else 0.0)
+        else:
+            self.speed = min(self.speed, c[2] * 0.9)
+            c[2] = min(MAXV * 0.75, c[2] * 1.15)
+            self.vx = side * 1.2
+            self.bump = 0.25
+            self.kit.shake.kick(11)
+            self.kit.buzz.pulse(50, 0.8)
+            self.parts.burst(cx, H - 250, 0xFFD23F, 18, 560, 0.45, 3, 0, 1.8, -1.5708)
+        self.hit_cd = 0.6
+        self.text.add(cx, H - 470, "BUMP!", 0xFFD23F, 3, 0.5)
+
+    def start_wreck(self, ox):
+        """Hit a roadside object: the car spins to a stop, then is put back
+        on the road. It costs time, not the game."""
+        self.wreck = 1.8
+        self.wreck_from = self.x
+        self.spin_dir = -1 if self.x < ox else 1
+        self.speed = min(self.speed, MAXV * 0.45)
+        self.vx = 0.0
+        self.kit.shake.kick(26)
+        self.kit.buzz.pulse(140, 1.0)
+        cx = self.car_x()
+        p = self.parts
+        p.burst(cx, H - 200, 0xFFD23F, 30, 760, 0.7, 4, 0, 2.6, -1.5708)
+        p.burst(cx, H - 200, 0xE0203C, 14, 560, 1.1, 10, 2, 2.6, -1.5708)
+        p.add(cx, H - 180, 0, 0, 0.4, 0xFFF0C0, 160, 3)
+        self.text.add(cx, H - 470, "CRASH!", 0xFF3050, 5, 1.0)
+
+    def step_wreck(self, dt, tl):
+        self.wreck -= dt
+        self.speed *= math.exp(-dt * 3.0)
+        self.pos = (self.pos + self.speed * dt) % tl
+        self.dist += self.speed * dt
+        self.time_left -= dt
+        # spin (the car frames swing back and forth fast), then settle
+        k = max(0.0, self.wreck - 0.6) / 1.2
+        self.lean = math.sin(self.t * 22) * k * self.spin_dir
+        if rnd() < 0.5 * k + 0.1:
+            self.smoke(0.8)
+        # in the last 0.6 s the car is lifted back onto the road
+        if self.wreck < 0.6:
+            dest = clamp(self.wreck_from, -0.6, 0.6)
+            self.x += (dest - self.x) * min(1.0, dt * 6)
+        if self.wreck <= 0:
+            self.wreck = 0.0
+            self.lean = 0.0
+            self.vx = 0.0
+            self.hit_cd = 1.0
+        if self.time_left <= 0:
+            self.time_left = 0
+            self.wreck = 0.0
+            self.ending = 2.2
 
     # ---------------------------------------------------------------- draw
     def draw(self):
