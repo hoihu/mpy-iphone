@@ -16,3 +16,5 @@
 /payload/rootfs/usr/libexec/n61-baseband-boot
 /payload/rootfs/usr/share/mpy-modem/
 /payload/rootfs/lib/firmware/apple/t7000-smartio.bin
+__pycache__/
+*.pyc
