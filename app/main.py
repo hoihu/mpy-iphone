@@ -514,12 +514,11 @@ def gps_tracking(enable):
 #   never   display off only (SSH keeps working)
 SUSPEND_AFTER_MS = 3000
 
-# The kernel has no way to suspend the modem: left alone it stays powered
-# through the whole sleep. modem-up takes it down before the suspend and boots
-# it again after the wake-up; GPS is back some seconds later, and starts its
-# search from scratch. The pid file is modem-up's sign that it can do this.
-MODEM_UP = "/usr/libexec/modem-up"
-MODEM_UP_PID = "/run/modem-up.pid"
+# phone-sleep does the suspend, and around it switches off what the kernel
+# leaves running through a sleep: the modem (GPS is back some seconds after
+# the wake-up and starts its search from scratch) and the display panel. It
+# restarts the touch controller, so the touchscreen has to be found again.
+PHONE_SLEEP = "/usr/libexec/phone-sleep"
 
 
 def may_suspend():
@@ -531,20 +530,22 @@ def may_suspend():
 
 def suspend():
     """Suspend to idle; returns True after a wake-up, False if it didn't sleep."""
-    os.system("sync")
-    modem = sysinfo.read(MODEM_UP_PID) is not None
-    if modem:
-        os.system(MODEM_UP + " sleep")
-    slept = True
     try:
-        with open("/sys/power/state", "w") as f:
-            f.write("freeze")
-    except OSError as e:
-        print("suspend failed:", e)
-        slept = False
-    if modem:
-        os.system(MODEM_UP + " wake")
-    return slept
+        os.stat(PHONE_SLEEP)
+    except OSError:
+        # a system image from before phone-sleep: the kernel's suspend alone
+        os.system("sync")
+        try:
+            with open("/sys/power/state", "w") as f:
+                f.write("freeze")
+        except OSError as e:
+            print("suspend failed:", e)
+            return False
+        return True
+    if os.system(PHONE_SLEEP) != 0:
+        print("suspend failed")
+        return False
+    return True
 
 
 def draw_dots(fb, page, total):
@@ -709,9 +710,22 @@ def main():
             last["sys"] = now
             shade.system(sysinfo.system(), sysinfo.storage(), als.lux(), frame_ms)
 
+    def drop_touch():
+        # The touchscreen went away (its driver restarts around a sleep):
+        # let go of it; the loop below finds the new one.
+        try:
+            poller.unregister(touch.f)
+        except (OSError, KeyError, ValueError):
+            pass
+        try:
+            touch.f.close()
+        except OSError:
+            pass
+        last["touch"] = -1e9
+
     while True:
         now = time.time()
-        if touch is None and not sim_out and now - last.get("touch", -1e9) >= 2:
+        if touch is None and not sim_out and now - last.get("touch", -1e9) >= 0.5:
             last["touch"] = now
             touch = hw.Touch.find()
             if touch:
@@ -811,11 +825,19 @@ def main():
 
         if dark_since is not None and timeout < 0:
             timeout = SUSPEND_AFTER_MS
+        if touch is None and (light is None or light.is_on):
+            timeout = 500 if timeout < 0 else min(timeout, 500)  # look for it again soon
         if touch or buttons:
             for obj, _ in poller.poll(timeout):
                 fresh = False  # input: it may have drawn, or changed what is shown
                 if touch and obj == touch.f:
-                    for g in touch.read():
+                    try:
+                        gestures = touch.read()
+                    except OSError:
+                        drop_touch()
+                        touch = None
+                        continue
+                    for g in gestures:
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
@@ -971,6 +993,9 @@ def main():
                     time.sleep_ms(100)
                     if buttons:
                         buttons.read(time.ticks_ms())
+                    if touch:
+                        drop_touch()
+                        touch = None
                     dark_since = None
                     wake()
                 else:

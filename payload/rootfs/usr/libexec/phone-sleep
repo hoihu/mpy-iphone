@@ -1,0 +1,130 @@
+#!/bin/sh
+# Suspend the phone to idle with the parts switched off that the kernel
+# leaves running through a sleep, and bring them back after the wake-up
+# (Home or Power). The app calls this once the display has been dark for a
+# moment; tools/sleep-current.sh measures it.
+#   phone-sleep          sleep now; returns after the wake-up
+#   phone-sleep panel    only check the panel, and wake it if it sleeps
+# Exit status 1: the suspend failed (everything is back on all the same).
+# /run/phone-sleep.last then holds how long the sleep was and what the fuel
+# gauge read at the wake-up: its average over the last second asleep.
+# To try a saving, $PRE and $POST are run as shell commands right before the
+# suspend and right after the wake-up.
+#
+# What goes off, and what it is worth on battery (README, "Power"):
+#   modem and its USB host   about 18 mA   (modem-up sleep)
+#   display panel            about 19 mA   (sleep-in; needs a reset to wake)
+#   touch controller         the kernel stops it, but it must start again
+#                            only after the panel is back: its baseline
+#                            is taken against the running panel, and one
+#                            taken against a sleeping panel makes touches
+#                            out of nothing
+set -u
+
+# The panel link: Apple's mipi-dsim, a Synopsys MIPI DSI host that the boot
+# loader leaves in video mode with commands allowed in the blanking.
+DSI=$((0x206600000))
+DSI_VERSION=0x3133302A
+LCD_RESET=$((0x20e300004))  # pin 1 of the SoC's GPIO block; low resets the panel
+TOUCH_DRV=/sys/bus/spi/drivers/apple-z2
+TOUCH_DEV=spi2.0
+BAT=/sys/class/power_supply/battery
+# /data/var/panel-sleep holds 0 to leave the panel alone.
+PANEL=$(cat /data/var/panel-sleep 2>/dev/null || echo 1)
+
+rd() { busybox devmem $((DSI + $1)) 32; }
+wr() { busybox devmem $((DSI + $1)) 32 "$2"; }
+# DCS short write without a parameter (GEN_HDR)
+dcs() { wr 0x6c $(( ($1 << 8) | 0x05 )); }
+# DCS read of one byte; prints the word received, or nothing
+dcs_read() {
+    wr 0x6c $(( ($1 << 8) | 0x06 ))
+    i=0
+    while [ "$i" -lt 30 ]; do
+        s=$(rd 0x74)    # CMD_PKT_STATUS: bit 6 read busy, bit 4 nothing received
+        [ $((s & 0x50)) = 0 ] && { rd 0x70; return; }
+        i=$((i + 1))
+    done
+}
+# A read the panel never answered leaves the host waiting with lane 0 turned
+# around (PHY_STATUS bit 1). Reset the host's state machines, and the PHY's
+# digital half if the lane is still turned; the PLL and the settings stay.
+link_recover() {
+    [ $(( $(rd 0x74) & 0x40 )) = 0 ] && return
+    wr 0x04 0; sleep 0.05; wr 0x04 1; sleep 0.1
+    if [ $(( $(rd 0xb0) & 2 )) != 0 ]; then
+        wr 0xa0 0xd; sleep 0.05; wr 0xa0 0xf; sleep 0.3
+    fi
+}
+panel_present() { [ "$PANEL" != 0 ] && [ "$(rd 0x00 2>/dev/null)" = "$DSI_VERSION" ]; }
+# 0x1C: sleep out, normal mode, display on. Only ask a panel that is awake:
+# asleep it does not answer (hence link_recover).
+panel_is_on() {
+    m=$(dcs_read 0x0a)
+    link_recover
+    [ "$m" = 0x0000001C ]
+}
+panel_sleep() {
+    dcs 0x28; sleep 0.1     # display off
+    dcs 0x10; sleep 0.2     # sleep in
+}
+# Sleep-out alone does not bring this panel back from sleep-in: it takes a
+# reset first, as the boot loader does on every power-up. The panel answers
+# 0x0C until it has finished waking, about half a second after sleep-out.
+panel_wake() {
+    tries=0
+    while [ "$tries" -lt 3 ]; do
+        v=$(busybox devmem $LCD_RESET 32)
+        busybox devmem $LCD_RESET 32 $((v & ~1)); sleep 0.02
+        busybox devmem $LCD_RESET 32 $((v | 1)); sleep 0.05
+        dcs 0x11; sleep 0.15    # sleep out
+        dcs 0x29                # display on
+        n=0
+        while [ "$n" -lt 12 ]; do
+            sleep 0.1
+            m=$(dcs_read 0x0a)
+            [ "$m" = 0x0000001C ] && return 0
+            [ -n "$m" ] || break    # no answer: start over
+            n=$((n + 1))
+        done
+        link_recover
+        tries=$((tries + 1))
+    done
+    echo "phone-sleep: the panel did not come back"
+    return 1
+}
+
+if [ "${1:-}" = panel ]; then
+    panel_present || exit 0
+    panel_is_on || panel_wake
+    exit
+fi
+
+modem=0
+[ -s /run/modem-up.pid ] && modem=1
+panel=0
+panel_present && panel_is_on && panel=1
+
+sync
+[ "$modem" = 0 ] || /usr/libexec/modem-up sleep
+if [ "$panel" = 1 ]; then
+    [ ! -e "$TOUCH_DRV/$TOUCH_DEV" ] || echo "$TOUCH_DEV" > "$TOUCH_DRV/unbind"
+    panel_sleep
+fi
+
+[ -z "${PRE:-}" ] || sh -c "$PRE"
+t0=$(date +%s)
+q0=$(cat $BAT/charge_now 2>/dev/null)
+status=0
+echo freeze > /sys/power/state || status=1
+ua=$(cat $BAT/current_now 2>/dev/null)
+echo "slept $(( $(date +%s) - t0 )) s; $(( ${ua:-0} / 1000 )) mA at the wake-up; charge ${q0:-?} -> $(cat $BAT/charge_now 2>/dev/null) uAh" > /run/phone-sleep.last
+[ -z "${POST:-}" ] || sh -c "$POST"
+
+if [ "$panel" = 1 ]; then
+    panel_wake
+    # loading the controller's firmware takes a second: don't hold up the picture
+    [ -e "$TOUCH_DRV/$TOUCH_DEV" ] || ( echo "$TOUCH_DEV" > "$TOUCH_DRV/bind" ) >/dev/null 2>&1 &
+fi
+[ "$modem" = 0 ] || /usr/libexec/modem-up wake
+exit $status

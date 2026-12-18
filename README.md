@@ -44,7 +44,7 @@ phone finishes booting from internal flash and runs untethered on battery.
 | `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
 | `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
-| `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`). |
+| `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`). |
 | `tools/` | Build, flash install, DFU launch, live deploy, shell, and preview scripts. |
 | `vendor/m1n1/` | The orchard#589 workaround patch for `m1n1` (binaries are git-ignored; see below). |
 | `secrets/` | Git-ignored per-device Wi-Fi and modem TSS files. |
@@ -66,6 +66,7 @@ tools/deploy.sh --rootfs   # also sync MicroPython and system scripts into RAM
 tools/install-boot.sh      # update kernel/initrd/DTB on /dev/asp0n1p2 for tools/launch.sh
 tools/shell.sh 'mpy-app log 20'   # run a command on the phone (no arg: interactive SSH)
 tools/screenshot.sh        # capture /dev/fb0 to build/phone-screen.png
+tools/sleep-current.sh     # battery current asleep, by the phone's fuel gauge (unplug, wait, Home)
 tools/sim.sh               # render off-screen preview without the phone: build/screen.png
 tools/wifi.sh SSID_FILE PASSWORD_FILE   # configure Wi-Fi
 ```
@@ -135,8 +136,9 @@ Local Network (and restart), or let the tools fall back to serial.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
-with the modem powered off (Home or Power wakes it; Wi-Fi/SSH are down while
-suspended, and GPS is back about 6 s after the wake-up). `echo
+with the modem and the display panel off (`phone-sleep`). Home or Power
+wakes it: the picture is back within a second, touch a second later, GPS
+some seconds after that; Wi-Fi/SSH are down while suspended. `echo
 always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 `never` to keep SSH reachable with the screen off. Holding **Power** for
 2 s flushes `/data` and cleanly powers off the phone.
@@ -151,17 +153,47 @@ its own fuel gauge, the cable unplugged:
 | Home page, backlight 40 %, GPS searching | 251 mA |
 | Display off, awake (`sleep-mode never`, or on the charger) | 220 mA |
 | Suspended, modem left on (before the modem was powered off) | 172 mA |
-| Suspended, modem and its USB host off (now) | 154 mA |
+| Suspended, modem and its USB host off | 154 mA |
+| ... and the display panel asleep (now; from the charger-side saving) | about 135 mA |
 
-Asleep, the phone still draws about two thirds of what it draws awake: on
-the A8 Linux can only clock-gate the idle CPUs, there is no suspend-to-RAM,
-and the kernel leaves the display panel and its link running behind the dark
-backlight (`t7000-n61.dts`: "the panel stays on in system sleep"). Unbinding
-the touch controller, blocking Bluetooth, taking Wi-Fi down and blanking the
-framebuffer changed nothing that the gauge could resolve; the modem is the
-one part userspace can switch off. Its USB host controller has to go with
-it: powered off alone, the modem made the sleep cost more (about 200 mA) and
-the wake-up 3 s longer. The rest needs kernel work.
+Asleep, the phone still draws more than half of what it draws awake: on the
+A8 Linux can only clock-gate the idle CPUs, and there is no suspend-to-RAM.
+`phone-sleep` switches off what the kernel leaves running through a sleep.
+What was tried against that floor, each measured on the phone:
+
+- The modem: 18 mA, but only together with its USB host controller. Powered
+  off alone, the modem made the sleep cost more (about 200 mA) and the
+  wake-up 3 s longer.
+- The display panel: about 20 mA in sleep-in (DCS `0x28`, `0x10`). Half a
+  second after a sleep-out alone it was still not back: it takes a pulse on
+  its reset line
+  (GPIO 1) first, then `0x11` and `0x29`, and it reports "on" (power mode
+  `0x1C`) half a second later, with a normal picture. Never read from the
+  sleeping panel: it does not answer, and the host then waits forever with
+  lane 0 turned around (`PHY_STATUS` bit 1) until its PHY is reset; that
+  hung the panel until the next reset.
+- The panel link is a Synopsys MIPI DSI host (`0x206600000`; commands go out
+  through `GEN_HDR` at `+0x6c` while the picture runs). Stopping its clock
+  lane, the video stream or the PHY, and cutting the panel's supply rails
+  (display PMU register `0x05`) on top of sleep-in, saved nothing more that
+  could be told from noise (2 to 5 mA).
+- Touch controller: about 15 mA awake; the kernel stops it in suspend. It
+  has to start again only after the panel is back: a baseline taken against
+  a sleeping panel makes touches out of nothing once the panel runs.
+- Bluetooth, Wi-Fi (disconnected by its driver in suspend) and a blanked
+  framebuffer: nothing the gauge resolves.
+- Power domains: the SoC's power manager shows nothing running that Linux
+  does not account for (all 95 entries of Apple's device tree checked).
+- Open: with no cable attached, the kernel still treats the USB session as
+  alive and keeps the USB PHY powered through the sleep ("keeping the USB
+  session over sleep" in the log). `tools/sleep-current.sh` takes commands to
+  run around the suspend, to try `soft_connect` there.
+
+`tools/sleep-current.sh` measures the sleep on battery: unplug, wait,
+press Home, plug in. `echo 0 > /data/var/panel-sleep` leaves the panel
+alone, and `phone-sleep panel` wakes a panel that stayed dark. Apple's device
+tree, which names all of this, is still in memory on a running phone (the
+128 KB reserved block that `/proc/iomem` shows at `0x805549000`).
 
 Awake, what costs power is CPU time, and steeply so: one busy core adds
 about 0.2 W at 300 MHz, 0.6 W at 840 MHz and 2.2 W at 1392 MHz, and the
