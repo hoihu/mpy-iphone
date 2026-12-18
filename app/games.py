@@ -11,6 +11,7 @@
 import math
 import time
 
+import fbdev
 import gamekit
 from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
 
@@ -28,6 +29,16 @@ CARD_X, CARD_W = 32, W - 64
 CARD_Y0, CARD_H, CARD_GAP = 214, 318, 22
 PREV_H = 196
 PAUSE = (W - 62, 62, 40)    # pause button: centre and radius
+
+# Frames cost power: a core that is busy two thirds of the time runs at its
+# top clock speed and draws well over a watt. So the menu keeps what never
+# changes (the sky and the big soft lights, two thirds of a frame's work) in
+# a buffer of its own, stops moving when nobody has touched it for a while,
+# and the pause and game-over screens are drawn once.
+MENU_MS = 33                # menu frame interval (30 fps)
+MENU_IDLE_S = 20            # the menu stands still after this long untouched
+PULSE_MS = 150              # game over with a new best: the line pulses,
+PULSE_S = 8                 # for this long
 
 
 class Kit:
@@ -53,6 +64,11 @@ class ArcadeScreen:
         self.stars = [[uniform(0, W), uniform(0, H), uniform(10, 60)] for _ in range(70)]
         self.buttons = []
         self.cards = [(CARD_X, CARD_Y0 + i * (CARD_H + CARD_GAP), CARD_W, CARD_H) for i in range(len(GAMES))]
+        self.backdrop = None        # the menu's sky and lights, drawn once
+        self.drawn = None           # the mode of the frame in the buffer
+        self.final = False          # ... and whether that frame is the last one
+        self.over_at = 0            # ticks_ms when the game ended
+        self.touched = time.ticks_ms()   # the menu's last sign of life
 
     # -------------------------------------------------------------- control
     @property
@@ -63,6 +79,32 @@ class ArcadeScreen:
     @property
     def active(self):
         return self.mode == "play"
+
+    @property
+    def still(self):
+        """True when the next tick() would draw nothing new."""
+        if self.mode == "menu":
+            return time.ticks_diff(time.ticks_ms(), self.touched) >= MENU_IDLE_S * 1000
+        return self.final and self.drawn == self.mode
+
+    @property
+    def pulsing(self):
+        return (self.mode == "over" and self.new_best
+                and time.ticks_diff(time.ticks_ms(), self.over_at) < PULSE_S * 1000)
+
+    def interval(self):
+        """Milliseconds from one frame to the next; None while still."""
+        if self.still:
+            return None
+        if self.mode == "play":
+            return 16
+        if self.mode == "menu":
+            return MENU_MS
+        return PULSE_MS if self.drawn == self.mode else 1
+
+    def poke(self):
+        """Somebody is here (a touch, the page came into view): the menu moves."""
+        self.touched = time.ticks_ms()
 
     def set_touch(self, down, x, y):
         self.kit.touch.update(down, x, y)
@@ -97,6 +139,7 @@ class ArcadeScreen:
         self.kit.shake = gamekit.Shake()
 
     def on_tap(self, x, y):
+        self.poke()
         if x is None or y is None:
             return
         if self.mode == "menu":
@@ -123,15 +166,23 @@ class ArcadeScreen:
 
     # ---------------------------------------------------------------- frame
     def tick(self):
+        """Advance and draw one frame. Returns False if the buffer already
+        holds what there is to see (see `still`)."""
         now = time.ticks_ms()
-        dt = clamp(time.ticks_diff(now, self.last) / 1000.0, 0.0, 0.05)
-        self.last = now
-        self.t += dt
         kit = self.kit
         kit.buzz.tick()
+        if self.still:
+            self.last = now
+            return False
+        # menu frames are further apart than a game's; let its motion keep up
+        dt = clamp(time.ticks_diff(now, self.last) / 1000.0, 0.0, 0.05 if self.mode == "play" else 0.1)
+        self.last = now
+        self.t += dt
+        self.drawn = self.mode
+        self.final = False
         if self.mode == "menu":
             self.draw_menu(dt)
-            return
+            return True
         g = self.game
         if self.mode == "play":
             kit.touch.frame()
@@ -141,6 +192,7 @@ class ArcadeScreen:
             self.draw_pause_button()
             if g.over:
                 self.mode = "over"
+                self.over_at = now
                 if hasattr(g, "banner"):
                     g.banner = 0.0
                 self.new_best = self.best.submit(GAMES[self.idx].NAME, g.score)
@@ -154,6 +206,8 @@ class ArcadeScreen:
                 self.draw_pause()
             else:
                 self.draw_over()
+            self.final = not self.pulsing
+        return True
 
     def present(self, screen):
         """Show the page buffer on the screen, shaken while a game shakes."""
@@ -165,11 +219,21 @@ class ArcadeScreen:
             screen.blit(self.fb, 0, 0)
 
     # ----------------------------------------------------------------- menu
+    def draw_backdrop(self):
+        bg = fbdev.FB(None, W, H)
+        bg.gradient(0, 0, W, H, BG0, BG1)
+        bg.glow(W // 2, 120, 330, 0x3A0A50, 130)
+        # each card's light, which shows around the card and between the cards
+        for (x, y, w, h), mod in zip(self.cards, GAMES):
+            bg.glow(x + w // 2, y + h // 2, int(w * 0.42), scale(mod.ACCENT, 0.3), 85)
+        return bg
+
     def draw_menu(self, dt):
         fb = self.fb
         t = self.t
-        fb.gradient(0, 0, W, H, BG0, BG1)
-        fb.glow(W // 2, 120, 330, 0x3A0A50, 130)
+        if self.backdrop is None:
+            self.backdrop = self.draw_backdrop()
+        fb.blit(self.backdrop, 0, 0)
         for s in self.stars:
             s[1] += s[2] * dt
             if s[1] > H:
@@ -188,9 +252,9 @@ class ArcadeScreen:
     def draw_card(self, fb, i, mod, t):
         x, y, w, h = self.cards[i]
         acc = mod.ACCENT
+        # the card's rim breathes (its light behind is part of the backdrop)
         pulse = 0.5 + 0.5 * math.sin(t * 2 + i * 2.1)
-        fb.glow(x + w // 2, y + h // 2, int(w * 0.42), scale(acc, 0.3), int(60 + 50 * pulse))
-        fb.rrect(x, y, w, h, 30, mix(acc, 0x000000, 0.55))
+        fb.rrect(x, y, w, h, 30, mix(acc, 0x000000, 0.7 - 0.3 * pulse))
         fb.rrect(x + 3, y + 3, w - 6, h - 6, 27, 0x0C0A1C)
         # live preview, inset
         px, py, pw, ph = x + 14, y + 14, w - 28, PREV_H
@@ -243,7 +307,7 @@ class ArcadeScreen:
         text_center(fb, mod.NAME, 430, DIM, 3)
         neon_text(fb, "%d" % self.game.score, 500, FG, 8, glow=False)
         if self.new_best:
-            k = 0.6 + 0.4 * math.sin(self.t * 6)
+            k = 0.6 + 0.4 * math.sin(self.t * 6) if self.pulsing else 1.0
             neon_text(fb, "NEW BEST!", 600, scale(0xFFD23F, k), 5)
         else:
             text_center(fb, "BEST %d" % self.best.get(mod.NAME), 610, DIM, 3)

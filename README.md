@@ -135,10 +135,47 @@ Local Network (and restart), or let the tools fall back to serial.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
-(any button wakes it; Wi-Fi/SSH are down while suspended). `echo
+with the modem powered off (Home or Power wakes it; Wi-Fi/SSH are down while
+suspended, and GPS is back about 6 s after the wake-up). `echo
 always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 `never` to keep SSH reachable with the screen off. Holding **Power** for
 2 s flushes `/data` and cleanly powers off the phone.
+
+### Power
+
+Measured on this phone (battery at 915 cycles, 1460 mAh left of 1751) with
+its own fuel gauge, the cable unplugged:
+
+| State | Battery current |
+|---|---|
+| Home page, backlight 40 %, GPS searching | 251 mA |
+| Display off, awake (`sleep-mode never`, or on the charger) | 220 mA |
+| Suspended, modem left on (before the modem was powered off) | 172 mA |
+| Suspended, modem and its USB host off (now) | 154 mA |
+
+Asleep, the phone still draws about two thirds of what it draws awake: on
+the A8 Linux can only clock-gate the idle CPUs, there is no suspend-to-RAM,
+and the kernel leaves the display panel and its link running behind the dark
+backlight (`t7000-n61.dts`: "the panel stays on in system sleep"). Unbinding
+the touch controller, blocking Bluetooth, taking Wi-Fi down and blanking the
+framebuffer changed nothing that the gauge could resolve; the modem is the
+one part userspace can switch off. Its USB host controller has to go with
+it: powered off alone, the modem made the sleep cost more (about 200 mA) and
+the wake-up 3 s longer. The rest needs kernel work.
+
+Awake, what costs power is CPU time, and steeply so: one busy core adds
+about 0.2 W at 300 MHz, 0.6 W at 840 MHz and 2.2 W at 1392 MHz, and the
+governor picks the top speed once a core is busy about two thirds of the
+time. The backlight at 40 % and GPS tracking are each about 0.1 W.
+So the pages draw only when something changed: the LED, sound and arcade
+pages stand still when idle, the arcade menu stops moving after 20 s
+untouched, and a paused or finished game is drawn once.
+
+To measure on the charger: a USB host limits the input to 500 mA, which the
+charger then draws in full, so `current_now` of
+`/sys/class/power_supply/battery` rises by what the system saves (about
+±10 mA of noise). Exact numbers need the cable out and a script on the phone
+that logs the gauge. A sleep can only be ended by Home or Power.
 
 ### Built-in C modules & Python libraries
 

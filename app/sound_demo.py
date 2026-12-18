@@ -50,6 +50,13 @@ PADS = (
 )
 
 
+# The scope at rest shows a ripple of this amplitude and then stands still,
+# so the idle page needs no frames. A value just above it makes tick() draw
+# that resting ripple once more (after a recording, the microphone, a clip).
+WAVE_REST = 0.04
+WAVE_SETTLE = 0.041
+
+
 class SoundScreen:
     def __init__(self, fb):
         self.fb = fb
@@ -59,7 +66,7 @@ class SoundScreen:
         self.active_pad = -1
         self.active_until = 0
         self.wave_freq = 440.0
-        self.wave_amp = 0.0
+        self.wave_amp = WAVE_REST
         self.phase = 0.0
         self._pad_rects = []
         self._btn_rects = []
@@ -248,7 +255,7 @@ class SoundScreen:
     def _rec_stop(self):
         st = recorder.stop() or {}
         self.mode = None
-        self.wave_amp = 0.04
+        self.wave_amp = WAVE_SETTLE
         if st.get("state") == "done" and st.get("seconds", 0) > 0:
             self.rec_file = st["file"]
             self.rec_peak = int(st.get("peak", 0) * 32768)
@@ -257,20 +264,23 @@ class SoundScreen:
             self.status = st.get("error", "not recorded")[:18]
 
     def _rec_tick(self):
-        """The recorder runs by itself; show its time and level."""
+        """The recorder runs by itself; show its time and level. Returns
+        True when it looked (twice a second), and may have drawn."""
         now = time.ticks_ms()
-        if time.ticks_diff(now, self.rec_poll) >= 500:
-            self.rec_poll = now
-            st = recorder.status() or {}
-            if st.get("state") == "recording" and recorder.running():
-                self.status = "REC %ds" % int(st.get("seconds", 0))
-                # the scope pulses with the recording's peak so far
-                self.wave_amp = max(self.wave_amp, min(1.0, 0.15 + st.get("peak", 0) * 6))
-                self._draw_status()
-            elif st.get("state") != "recording" or time.time() - st.get("updated", 0) > 3:
-                # it stopped by itself: the time limit, an error, or it died
-                self._rec_stop()
-                self._redraw_buttons()
+        if time.ticks_diff(now, self.rec_poll) < 500:
+            return False
+        self.rec_poll = now
+        st = recorder.status() or {}
+        if st.get("state") == "recording" and recorder.running():
+            self.status = "REC %ds" % int(st.get("seconds", 0))
+            # the scope pulses with the recording's peak so far
+            self.wave_amp = max(self.wave_amp, min(1.0, 0.15 + st.get("peak", 0) * 6))
+            self._draw_status()
+        elif st.get("state") != "recording" or time.time() - st.get("updated", 0) > 3:
+            # it stopped by itself: the time limit, an error, or it died
+            self._rec_stop()
+            self._redraw_buttons()
+        return True
 
     def _measure_peak(self, path):
         """Peak of a WAV file from at most ~4000 samples spread over it."""
@@ -344,7 +354,7 @@ class SoundScreen:
             except OSError:
                 pass
         self.status = "tap a pad"
-        self.wave_amp = 0.04
+        self.wave_amp = WAVE_SETTLE
 
     def _play_tick(self):
         try:
@@ -399,7 +409,7 @@ class SoundScreen:
                 pass
             self.mic = None
             self.status = "tap a pad"
-            self.wave_amp = 0.04
+            self.wave_amp = WAVE_SETTLE
 
     def _mic_tick(self):
         """Scope: the bottom microphone. Meters: peak of all three, in dB."""
@@ -510,20 +520,32 @@ class SoundScreen:
                 return
 
     def tick(self):
-        self.phase += 0.35
-        if self.wave_amp > 0.04:
-            self.wave_amp *= 0.88
-        else:
-            self.wave_amp = 0.04
-        if self.active_pad >= 0 and time.ticks_diff(time.ticks_ms(), self.active_until) >= 0:
-            old = self.active_pad
-            self.active_pad = -1
-            self._draw_pad(old)
-        if self.mode == "rec":
-            self._rec_tick()
+        """Advance one frame. Returns False when nothing moved: the idle
+        page stands still, and main.py then neither redraws nor hurries."""
+        changed = False
+        if self.active_pad >= 0:
+            changed = True      # stay awake to put the pad's light out on time
+            if time.ticks_diff(time.ticks_ms(), self.active_until) >= 0:
+                old = self.active_pad
+                self.active_pad = -1
+                self._draw_pad(old)
+        if self.mode == "rec" and self._rec_tick():
+            changed = True
         if self.mode == "play":
             self._play_tick()
+            changed = True
         elif self.mic is not None:
             self._mic_tick()
-        else:
+            changed = True
+        elif self.wave_amp > WAVE_REST:
+            self.phase += 0.35
+            self.wave_amp = max(WAVE_REST, self.wave_amp * 0.88)
             self._draw_wave()
+            changed = True
+        return changed
+
+    @property
+    def idle(self):
+        """Nothing plays, records, listens or moves."""
+        return (self.mode is None and self.mic is None and self.active_pad < 0
+                and self.wave_amp <= WAVE_REST)

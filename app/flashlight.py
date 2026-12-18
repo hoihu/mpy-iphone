@@ -185,7 +185,15 @@ class FlashlightScreen:
                     haptic.buzz(220, 0.85)
                 return
 
+    def wait_ms(self):
+        """How long tick() has nothing to do: until the next SOS step, or a
+        second when the LED is steady or off."""
+        if not self.on or MODES[self.mode][1] != "sos":
+            return 1000
+        return min(1000, max(1, time.ticks_diff(self.sos_next, time.ticks_ms())))
+
     def tick(self):
+        """Run the SOS pattern. Returns True when it redrew the page."""
         if not self.on or MODES[self.mode][1] != "sos":
             return False
         now = time.ticks_ms()

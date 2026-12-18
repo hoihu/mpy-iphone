@@ -9,7 +9,33 @@
 #   5. gpsd.py (QMI PDS), restarted when it exits
 #   modem-up          all of it (init starts it)
 #   modem-up boot     steps 1-4 only
+#   modem-up sleep    power the modem off (the app, before it suspends)
+#   modem-up wake     boot it again and restart the GPS daemon
 set -u
+SLEEP=/run/modem.sleep
+STATE=/run/modem.state
+SUP=/run/modem-up.pid
+
+# sleep/wake only leave a note for the running modem-up (the loop at the
+# end), which owns the modem, and nudge it. Before the first boot finished
+# there is no such loop yet, and the modem just stays as it is.
+case "${1:-}" in
+sleep)
+    [ -s "$SUP" ] && kill -0 "$(cat "$SUP")" 2>/dev/null || exit 0
+    touch "$SLEEP"
+    kill -USR1 "$(cat "$SUP")" 2>/dev/null
+    # Back once the modem is off, so that it is before the system suspends.
+    # A modem that is still booting stays on through this sleep.
+    i=0
+    while [ "$(cat "$STATE" 2>/dev/null)" != off ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    exit 0
+    ;;
+wake)
+    rm -f "$SLEEP"
+    [ -s "$SUP" ] && kill -USR1 "$(cat "$SUP")" 2>/dev/null
+    exit 0
+    ;;
+esac
 fw=/lib/firmware/apple/mav10
 share=/usr/share/mpy-modem
 BB=/sys/bus/platform/devices/baseband
@@ -116,7 +142,51 @@ if ! boot_modem; then
     exit 1
 fi
 [ "${1:-}" = boot ] && exit 0
+
+# Keep the GPS daemon running, and take the modem down and up again around
+# a suspend: powered, it draws current through the whole sleep, because the
+# kernel has no way to suspend it. USR1 (modem-up sleep|wake) ends the waits.
+echo $$ > "$SUP"
+echo on > "$STATE"
+trap : USR1
+nap() { sleep "$1" & wait $!; kill $! 2>/dev/null; }
 while :; do
-    micropython "$share/gpsd.py" /dev/cdc-wdm0 >> /run/gpsd.log 2>&1
-    sleep 5
+    if [ -e "$SLEEP" ]; then
+        echo off > "$BB/control"
+        # Without its host controller too: bound to a dead modem it costs
+        # more in the sleep than the modem saves, and holds up the wake-up
+        # for seconds of failing resets. boot_modem binds it again.
+        [ ! -e "$EHCI_DRV/$EHCI_DEV" ] || echo "$EHCI_DEV" > "$EHCI_DRV/unbind"
+        gps off
+        echo off > "$STATE"
+        echo "modem-up: modem off for sleep"
+        while [ -e "$SLEEP" ]; do nap 3600; done
+        echo booting > "$STATE"
+        gps "modem booting"
+        tries=0
+        until boot_modem; do
+            tries=$((tries + 1))
+            echo "modem-up: modem boot after sleep failed ($tries)"
+            if [ "$tries" -ge 3 ]; then
+                gps "modem boot failed"
+                rm -f "$SUP"
+                exit 1
+            fi
+            [ -e "$SLEEP" ] && break
+            nap 5
+        done
+        [ -e "$SLEEP" ] && continue
+        echo on > "$STATE"
+        echo "modem-up: modem back after sleep"
+    fi
+    micropython "$share/gpsd.py" /dev/cdc-wdm0 >> /run/gpsd.log 2>&1 &
+    gpsd=$!
+    while kill -0 "$gpsd" 2>/dev/null; do
+        wait "$gpsd"
+        if [ -e "$SLEEP" ]; then
+            kill "$gpsd" 2>/dev/null
+            wait "$gpsd" 2>/dev/null
+        fi
+    done
+    [ -e "$SLEEP" ] || nap 5
 done

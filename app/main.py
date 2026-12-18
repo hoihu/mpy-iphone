@@ -284,7 +284,7 @@ class HomeScreen:
             sats = g.get("sats_used")
             txt = "GPS %d" % sats if sats else "GPS"
             col = GOOD
-        elif g and g.get("state") in ("searching", "starting"):
+        elif g and g.get("state") in ("searching", "starting", "modem booting"):
             txt = "GPS"
             col = WARN
         else:
@@ -459,7 +459,7 @@ class StatusShade:
             self.gps_pos.set("%.5f %s   %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
                                                     abs(lon), "E" if lon >= 0 else "W"), FG)
         else:
-            color = WARN if state in ("searching", "starting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
+            color = WARN if state in ("searching", "starting", "modem booting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
             self.gps_state.set((state[0].upper() + state[1:]) if state else "?", color)
             self.gps_pos.set("Waiting for satellites...", DIM)
         parts = []
@@ -507,12 +507,19 @@ def gps_tracking(enable):
 
 
 # Asleep (Home), the phone suspends to idle once it has been dark for
-# SUSPEND_AFTER_MS: the kernel powers the panel, storage, Wi-Fi and the CPUs
-# down, and any hardware button wakes it. /run/sleep-mode overrides when:
+# SUSPEND_AFTER_MS: the kernel stops the touch controller, Wi-Fi, storage and
+# the CPUs' work, and Home or Power wakes it. /run/sleep-mode overrides when:
 #   auto    (default) only on battery, so a tethered phone stays reachable
 #   always  also on the charger / USB host
 #   never   display off only (SSH keeps working)
 SUSPEND_AFTER_MS = 3000
+
+# The kernel has no way to suspend the modem: left alone it stays powered
+# through the whole sleep. modem-up takes it down before the suspend and boots
+# it again after the wake-up; GPS is back some seconds later, and starts its
+# search from scratch. The pid file is modem-up's sign that it can do this.
+MODEM_UP = "/usr/libexec/modem-up"
+MODEM_UP_PID = "/run/modem-up.pid"
 
 
 def may_suspend():
@@ -525,13 +532,19 @@ def may_suspend():
 def suspend():
     """Suspend to idle; returns True after a wake-up, False if it didn't sleep."""
     os.system("sync")
+    modem = sysinfo.read(MODEM_UP_PID) is not None
+    if modem:
+        os.system(MODEM_UP + " sleep")
+    slept = True
     try:
         with open("/sys/power/state", "w") as f:
             f.write("freeze")
     except OSError as e:
         print("suspend failed:", e)
-        return False
-    return True
+        slept = False
+    if modem:
+        os.system(MODEM_UP + " wake")
+    return slept
 
 
 def draw_dots(fb, page, total):
@@ -664,6 +677,10 @@ def main():
     frame_ms = 0
     frames = 0
     dark_since = None  # ticks_ms when the display went off; None once suspend was tried
+    # True while the screen shows the current page's buffer as it is. The
+    # pages that can stand still (LED, sound, arcade) are then neither copied
+    # to the screen again nor woken up for: a frame nobody needs costs power.
+    fresh = False
 
     def wake():
         light.on()
@@ -702,6 +719,7 @@ def main():
                 print("touch", touch.path)
         if light is None or light.is_on:
             t0 = time.ticks_ms()
+            shown, fresh = fresh, False
             if shade_drag_y is not None:
                 composite_shade(fb, bufs[page], buf_shade, shade_drag_y, page, num_pages, not (page == 0 and torch.on))
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
@@ -717,13 +735,14 @@ def main():
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = 12
             elif page == 0:
-                torch.tick()
-                fb.blit(buf0, 0, 0)
-                if not torch.on:
-                    draw_dots(fb, page, num_pages)
-                fb.show()
-                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-                timeout = 40 if torch.on else 250
+                if torch.tick() or not shown:
+                    fb.blit(buf0, 0, 0)
+                    if not torch.on:
+                        draw_dots(fb, page, num_pages)
+                    fb.show()
+                    frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                fresh = True
+                timeout = torch.wait_ms()
             elif page == 1:
                 update_status(now)
                 fb.blit(buf1, 0, 0)
@@ -739,27 +758,33 @@ def main():
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)
             elif page == 3:
-                snd.tick()
-                fb.blit(buf3, 0, 0)
-                draw_dots(fb, page, num_pages)
-                fb.show()
-                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-                timeout = max(5, 40 - frame_ms)
+                if snd.tick() or not shown:
+                    fb.blit(buf3, 0, 0)
+                    draw_dots(fb, page, num_pages)
+                    fb.show()
+                    frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                    timeout = max(5, 40 - frame_ms)
+                else:
+                    timeout = 1000 if snd.idle else 100
+                fresh = True
             elif arcade.active and time.ticks_diff(game_due, t0) > 0:
                 # woken early by a touch: take the input, keep the frame rate
                 timeout = time.ticks_diff(game_due, t0)
+                fresh = shown
             else:
-                arcade.tick()
-                arcade.present(fb)
-                if not arcade.capturing:
-                    draw_dots(fb, page, num_pages)
-                fb.show()
-                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-                game_due = time.ticks_add(t0, 16)
-                if arcade.active:
-                    timeout = max(1, time.ticks_diff(game_due, time.ticks_ms()))
+                if arcade.tick() or not shown:
+                    arcade.present(fb)
+                    if not arcade.capturing:
+                        draw_dots(fb, page, num_pages)
+                    fb.show()
+                    frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                fresh = True
+                every = arcade.interval()
+                if every is None:
+                    timeout = 1000  # a still screen: wait for a touch
                 else:
-                    timeout = max(5, 33 - frame_ms)
+                    game_due = time.ticks_add(t0, every)
+                    timeout = max(1, time.ticks_diff(game_due, time.ticks_ms()))
         else:
             timeout = -1
 
@@ -788,6 +813,7 @@ def main():
             timeout = SUSPEND_AFTER_MS
         if touch or buttons:
             for obj, _ in poller.poll(timeout):
+                fresh = False  # input: it may have drawn, or changed what is shown
                 if touch and obj == touch.f:
                     for g in touch.read():
                         if light is not None and not light.is_on:
@@ -898,6 +924,7 @@ def main():
                                 arcade.on_tap(x, y)
                     if page == 4:
                         arcade.set_touch(touch.down, touch.x, touch.y)
+                        arcade.poke()
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):
                         name = hw.KEY_NAMES.get(code, str(code))
