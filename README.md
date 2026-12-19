@@ -136,9 +136,8 @@ Local Network (and restart), or let the tools fall back to serial.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
-with the modem and the display panel off (`phone-sleep`). Home or Power
-wakes it: the picture is back within a second, touch a second later, GPS
-some seconds after that; Wi-Fi/SSH are down while suspended. `echo
+with the modem off (`phone-sleep`). Home or Power wakes it; GPS is back
+some seconds later, and Wi-Fi/SSH are down while suspended. `echo
 always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 `never` to keep SSH reachable with the screen off. Holding **Power** for
 2 s flushes `/data` and cleanly powers off the phone.
@@ -154,8 +153,8 @@ is less current from a full battery than from a half empty one.
 | Home page, backlight 40 %, GPS searching | 251 mA at 3.83 V | 0.96 W |
 | Display off, awake (`sleep-mode never`, or on the charger) | 220 mA at 3.81 V | 0.84 W |
 | Suspended, modem left on (before `phone-sleep`) | 172 mA at about 3.7 V | 0.64 W |
-| Suspended, modem and its USB host off | 154 mA at about 3.7 V | 0.57 W |
-| Suspended, panel asleep as well (`phone-sleep` now) | 121 mA at about 4.25 V | 0.51 W |
+| Suspended, modem and its USB host off (`phone-sleep` now) | 154 mA at about 3.7 V | 0.57 W |
+| Suspended, panel asleep as well (off by default, see below) | 121 mA at about 4.25 V | 0.51 W |
 
 The last row was taken on a full battery (8 minutes asleep, gauge at the
 wake-up and charge counter agree); at 3.7 V it would read about 138 mA.
@@ -168,14 +167,27 @@ What was tried against that floor, each measured on the phone:
 - The modem: 18 mA (70 mW), but only together with its USB host controller. Powered
   off alone, the modem made the sleep cost more (about 200 mA) and the
   wake-up 3 s longer.
-- The display panel: about 20 mA (70 mW) in sleep-in (DCS `0x28`, `0x10`). Half a
-  second after a sleep-out alone it was still not back: it takes a pulse on
-  its reset line
-  (GPIO 1) first, then `0x11` and `0x29`, and it reports "on" (power mode
-  `0x1C`) half a second later, with a normal picture. Never read from the
-  sleeping panel: it does not answer, and the host then waits forever with
-  lane 0 turned around (`PHY_STATUS` bit 1) until its PHY is reset; that
-  hung the panel until the next reset.
+- The display panel: about 20 mA (70 mW) in sleep-in (DCS `0x28`, `0x10`),
+  but waking it is not reliable yet, so `phone-sleep` leaves it alone unless
+  `/data/var/panel-sleep` holds 1. What is known, each watched on the phone:
+  - Sleep-out alone does not bring it back; it takes a pulse on its reset
+    line (GPIO 1) first, then `0x11` and `0x29`. It then reports "on" (power
+    mode `0x1C`, the only status it implements) whether the picture is right
+    or not.
+  - Reset under the running link, or with the host in command mode: the
+    picture comes back shifted sideways with wrap-around and the colours
+    swapped. The host reports no errors in that state.
+  - Link restarted first (host `PWR_UP` off and on, then the PHY's digital
+    reset, `PHY_RSTZ` `0xd` then `0xf`), then the panel reset and 0.2 s
+    before each of `0x11` and `0x29`: a good picture 5 times out of 5 in
+    one run, and on each of three single tries, on a phone that stayed
+    awake.
+  - The same sequence right after a suspend: a wrong picture 5 times out of
+    5. `phone-sleep reset` afterwards puts it right. What the suspend
+    changes is not known.
+  - Never read from the sleeping panel: it does not answer, and the host
+    then waits forever with lane 0 turned around (`PHY_STATUS` bit 1) until
+    the link is restarted; that hung the panel until its next reset.
 - The panel link is a Synopsys MIPI DSI host (`0x206600000`; commands go out
   through `GEN_HDR` at `+0x6c` while the picture runs). Stopping its clock
   lane, the video stream or the PHY, and cutting the panel's supply rails
@@ -194,9 +206,8 @@ What was tried against that floor, each measured on the phone:
   run around the suspend, to try `soft_connect` there.
 
 `tools/sleep-current.sh` measures the sleep on battery: unplug, wait,
-press Home, plug in. `echo 0 > /data/var/panel-sleep` leaves the panel
-alone, and `phone-sleep panel` wakes a panel that stayed dark. Apple's device
-tree, which names all of this, is still in memory on a running phone (the
+press Home, plug in. `phone-sleep reset` puts a bad or missing picture
+right. Apple's device tree, which names all of this, is still in memory on a running phone (the
 128 KB reserved block that `/proc/iomem` shows at `0x805549000`).
 
 Awake, what costs power is CPU time, and steeply so: one busy core adds
