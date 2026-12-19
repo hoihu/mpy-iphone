@@ -41,7 +41,7 @@ phone finishes booting from internal flash and runs untethered on battery.
 | Path | What |
 |---|---|
 | `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py`, the three `game_*.py` and `neon_art.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
-| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`). |
+| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`) and `patches/` on top: the aarch64 native emitter for `@micropython.native`/`@micropython.viper` (upstream PR #19697). |
 | `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
 | `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`). |

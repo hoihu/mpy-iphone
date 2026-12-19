@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build MicroPython's unix port as one static aarch64 Linux binary, with this
-# repo's C modules (modules/*), in an arm64 Alpine container (native on an
-# Apple Silicon Mac). Output: build/micropython.
+# repo's C modules (modules/*) and patches (patches/*.patch), in an arm64
+# Alpine container (native on an Apple Silicon Mac). Output: build/micropython.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -14,9 +14,21 @@ podman run --rm --platform linux/arm64 \
     -e VERSION="$version" \
     docker.io/library/alpine:3.22 sh -euc '
 apk add --no-cache build-base git python3 linux-headers pkgconf >/dev/null
+# Each patch set gets its own checkout in the shared cache volume, so the
+# pristine one (and other branches building from it) is never modified.
 src=/cache/micropython-$VERSION
+if ls /work/micropython/patches/*.patch >/dev/null 2>&1; then
+    src=$src-$(cat /work/micropython/patches/*.patch | sha256sum | cut -c1-12)
+fi
 if [ ! -d "$src/.git" ]; then
-    git clone -q --depth 1 --branch "$VERSION" https://github.com/micropython/micropython "$src"
+    rm -rf "$src" "$src.tmp"
+    git clone -q --depth 1 --branch "$VERSION" https://github.com/micropython/micropython "$src.tmp"
+    for p in /work/micropython/patches/*.patch; do
+        [ -e "$p" ] || continue
+        echo "applying $(basename "$p")"
+        git -C "$src.tmp" apply "$p"
+    done
+    mv "$src.tmp" "$src"
 fi
 cd "$src"
 make -s -C ports/unix submodules VARIANT=standard
