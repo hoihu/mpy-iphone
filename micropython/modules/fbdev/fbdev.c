@@ -25,7 +25,11 @@
 //   fb.blend(x, y, w, h, color, alpha)       # translucent rectangle
 //   fb.blit(src, dx, dy, mode=0, sx, sy, w, h)  # mode 0 copy, 1 skip black,
 //                                               # 2 add (light), sub-rect
-//   fb.sblit(src, dx, dy, dw, dh, mode=1, clip_y)  # scaled (nearest) blit
+//   fb.sblit(src, dx, dy, dw, dh, mode=1, clip_y)  # scaled (nearest) blit,
+//                                                   # mirrored if dw/dh < 0
+//
+// For the racer (racer.c): fb.road(...) paints a pseudo-3D road and
+// fb.precip(...) rain or snow; see there.
 
 #include <errno.h>
 #include <math.h>
@@ -123,6 +127,15 @@ static inline uint32_t *row32(fbdev_obj_t *s, int y) {
     return (uint32_t *)(s->back + (size_t)y * s->stride);
 }
 
+// Add two pixels byte by byte, each byte saturating at 255 (no carries
+// from one channel into the next).
+static inline uint32_t add_sat(uint32_t a, uint32_t b) {
+    uint32_t t = (a & 0x7f7f7f7fu) + (b & 0x7f7f7f7fu);
+    uint32_t sum = t ^ ((a ^ b) & 0x80808080u);
+    uint32_t over = ((a & b) | ((a | b) & ~sum)) & 0x80808080u;
+    return sum | ((over >> 7) * 0xffu);
+}
+
 static inline uint32_t mix8(uint32_t d, uint32_t sa, uint32_t ia) {
     // (d * ia + sa) / 255, with sa = source * alpha
     uint32_t v = d * ia + sa + 128;
@@ -150,8 +163,21 @@ static void span(fbdev_obj_t *s, int y, int x0, int x1, uint32_t px, mp_int_t rg
         return;
     }
     uint32_t a = (uint32_t)alpha, ia = 255 - a;
-    uint32_t sr = ((rgb >> 16) & 0xff) * a, sg = ((rgb >> 8) & 0xff) * a, sb = (rgb & 0xff) * a;
     uint32_t amask = s->alen ? (((1u << s->alen) - 1) << s->aoff) : 0;
+    if (s->roff == 16 && s->goff == 8 && s->boff == 0) {
+        // XRGB: red and blue blended together in one multiply, green in
+        // another (out of 256 rather than 255: at most one step darker)
+        uint32_t a1 = a + (a >> 7), ia1 = 256 - a1;
+        uint32_t srb = ((uint32_t)rgb & 0xff00ff) * a1, sg2 = ((uint32_t)rgb & 0x00ff00) * a1;
+        for (int x = x0; x < x1; x++) {
+            uint32_t d = p[x];
+            uint32_t rb = ((d & 0xff00ff) * ia1 + srb) >> 8;
+            uint32_t g = ((d & 0x00ff00) * ia1 + sg2) >> 8;
+            p[x] = (rb & 0xff00ff) | (g & 0x00ff00) | amask;
+        }
+        return;
+    }
+    uint32_t sr = ((rgb >> 16) & 0xff) * a, sg = ((rgb >> 8) & 0xff) * a, sb = (rgb & 0xff) * a;
     for (int x = x0; x < x1; x++) {
         uint32_t d = p[x];
         p[x] = (mix8((d >> s->roff) & 0xff, sr, ia) << s->roff)
@@ -624,15 +650,9 @@ static mp_obj_t fbdev_quad(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_quad_obj, 10, 11, fbdev_quad);
 
-// line(x0, y0, x1, y1, color, width=1, alpha=255)
-static mp_obj_t fbdev_line(size_t n_args, const mp_obj_t *args) {
-    fbdev_obj_t *s = get_fb(args[0]);
-    float x0 = argf(args[1]), y0 = argf(args[2]);
-    float x1 = argf(args[3]), y1 = argf(args[4]);
-    mp_int_t rgb = mp_obj_get_int(args[5]);
-    float w = n_args > 6 ? argf(args[6]) : 1.0f;
-    int a = opt_alpha(n_args, args, 7);
-    uint32_t px = pack(s, rgb);
+// A line of width w: one pixel wide by Bresenham, wider as two triangles.
+static void draw_line(fbdev_obj_t *s, float x0, float y0, float x1, float y1,
+    uint32_t px, mp_int_t rgb, float w, int a) {
     if (w <= 1.0f) {
         // Bresenham: exactly one pixel per step along the major axis
         int ix0 = (int)floorf(x0), iy0 = (int)floorf(y0);
@@ -649,16 +669,24 @@ static mp_obj_t fbdev_line(size_t n_args, const mp_obj_t *args) {
         int lx = (int)floorf(x0 < x1 ? x0 : x1), ly = (int)floorf(y0 < y1 ? y0 : y1);
         int hx = (int)floorf(x0 > x1 ? x0 : x1), hy = (int)floorf(y0 > y1 ? y0 : y1);
         mark_clipped(s, lx, ly, hx + 1, hy + 1);
-        return mp_const_none;
+        return;
     }
     float ddx = x1 - x0, ddy = y1 - y0, len = sqrtf(ddx * ddx + ddy * ddy);
     if (len < 1e-3f) {
         fill_disc(s, x0, y0, w / 2, px, rgb, a);
-        return mp_const_none;
+        return;
     }
     float nx = -ddy / len * w / 2, ny = ddx / len * w / 2;
     fill_tri(s, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, px, rgb, a);
     fill_tri(s, x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, px, rgb, a);
+}
+
+// line(x0, y0, x1, y1, color, width=1, alpha=255)
+static mp_obj_t fbdev_line(size_t n_args, const mp_obj_t *args) {
+    fbdev_obj_t *s = get_fb(args[0]);
+    mp_int_t rgb = mp_obj_get_int(args[5]);
+    draw_line(s, argf(args[1]), argf(args[2]), argf(args[3]), argf(args[4]),
+        pack(s, rgb), rgb, n_args > 6 ? argf(args[6]) : 1.0f, opt_alpha(n_args, args, 7));
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_line_obj, 6, 8, fbdev_line);
@@ -717,23 +745,33 @@ static mp_obj_t fbdev_glow(size_t n_args, const mp_obj_t *args) {
     int x0 = cx - r < 0 ? 0 : cx - r, x1 = cx + r > s->width ? s->width : cx + r;
     int y0 = cy - r < 0 ? 0 : cy - r, y1 = cy + r > s->height ? s->height : cy + r;
     if (x1 <= x0 || y1 <= y0) return mp_const_none;
-    int64_t r2 = (int64_t)r * r;
+    if (r > 30000) r = 30000;
+    int32_t r2 = r * r;
+    // f = (r2 - d2) * 256 / r2 by a multiply: 2^24 / r2 in 16.16 fixed point
+    uint64_t inv = ((uint64_t)1 << 40) / (uint64_t)r2;
     uint32_t amask = s->alen ? (((1u << s->alen) - 1) << s->aoff) : 0;
+    int packed = s->roff == 16 && s->goff == 8 && s->boff == 0;
+    uint32_t crb = (uint32_t)rgb & 0xff00ffu, cg8 = (uint32_t)rgb & 0x00ff00u;
     for (int y = y0; y < y1; y++) {
         uint32_t *p = row32(s, y);
         int dy = y - cy;
-        int64_t dy2 = (int64_t)dy * dy;
+        int32_t dy2 = dy * dy;
         if (dy2 >= r2) continue;
         int hw = (int)sqrtf((float)(r2 - dy2));
         int xa = cx - hw < x0 ? x0 : cx - hw, xb = cx + hw > x1 ? x1 : cx + hw;
         for (int x = xa; x < xb; x++) {
             int dx = x - cx;
-            int64_t d2 = dy2 + (int64_t)dx * dx;
+            int32_t d2 = dy2 + dx * dx;
             if (d2 >= r2) continue;
-            uint32_t f = (uint32_t)((r2 - d2) * 256 / r2);          // 0..256
+            uint32_t f = (uint32_t)(((uint64_t)(r2 - d2) * inv) >> 32);   // 0..256
             uint32_t w = ((f * f) >> 8) * (uint32_t)st >> 8;          // 0..256
             if (w == 0) continue;
             uint32_t d = p[x];
+            if (packed) {
+                uint32_t add = (((crb * w) >> 8) & 0xff00ffu) | (((cg8 * w) >> 8) & 0x00ff00u);
+                p[x] = add_sat(d, add) | amask;
+                continue;
+            }
             uint32_t rr = ((d >> s->roff) & 0xff) + ((cr * w) >> 8);
             uint32_t gg = ((d >> s->goff) & 0xff) + ((cg * w) >> 8);
             uint32_t bb = ((d >> s->boff) & 0xff) + ((cb * w) >> 8);
@@ -771,6 +809,14 @@ static void blit_row32(const fbdev_obj_t *dst, uint32_t *d, const uint32_t *sp, 
         for (int i = 0; i < n; i++) {
             uint32_t v = sp[i];
             if (v & rgbmask) d[i] = v;
+        }
+        return;
+    }
+    if (dst->roff == 16 && dst->goff == 8 && dst->boff == 0
+        && src->roff == 16 && src->goff == 8 && src->boff == 0) {
+        for (int i = 0; i < n; i++) {
+            uint32_t v = sp[i] & 0xffffffu;
+            if (v) d[i] = add_sat(d[i], v) | amask;
         }
         return;
     }
@@ -832,8 +878,9 @@ static mp_obj_t fbdev_blit(size_t n_args, const mp_obj_t *args) {
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_blit_obj, 4, 9, fbdev_blit);
 
 // sblit(src, dx, dy, dw, dh, mode=1, clip_y=height): the whole of src scaled
-// (nearest neighbour) to dw x dh at (dx, dy), drawing only rows above clip_y;
-// modes as for blit. 32 bpp only.
+// (nearest neighbour) to |dw| x |dh| at (dx, dy), drawing only rows above
+// clip_y; modes as for blit. A negative dw mirrors src left to right, a
+// negative dh upside down. 32 bpp only.
 static mp_obj_t fbdev_sblit(size_t n_args, const mp_obj_t *args) {
     fbdev_obj_t *dst = get_fb(args[0]);
     if (!mp_obj_is_type(args[1], &fbdev_type)) {
@@ -845,7 +892,10 @@ static mp_obj_t fbdev_sblit(size_t n_args, const mp_obj_t *args) {
     int dw = mp_obj_get_int(args[4]), dh = mp_obj_get_int(args[5]);
     int mode = n_args > 6 ? mp_obj_get_int(args[6]) : 1;
     int clip = n_args > 7 ? mp_obj_get_int(args[7]) : dst->height;
-    if (dw <= 0 || dh <= 0 || dw > 8 * dst->width || dh > 8 * dst->height) return mp_const_none;
+    int flipx = dw < 0, flipy = dh < 0;
+    if (flipx) dw = -dw;
+    if (flipy) dh = -dh;
+    if (dw == 0 || dh == 0 || dw > 8 * dst->width || dh > 8 * dst->height) return mp_const_none;
     int x0 = dx < 0 ? 0 : dx, x1 = dx + dw > dst->width ? dst->width : dx + dw;
     int y0 = dy < 0 ? 0 : dy, y1 = dy + dh > dst->height ? dst->height : dy + dh;
     if (y1 > clip) y1 = clip;
@@ -857,11 +907,14 @@ static mp_obj_t fbdev_sblit(size_t n_args, const mp_obj_t *args) {
     for (int y = y0; y < y1; y++) {
         uint32_t syy = ((uint32_t)(y - dy) * stepy) >> 16;
         if (syy >= (uint32_t)src->height) syy = src->height - 1;
+        if (flipy) syy = src->height - 1 - syy;
         const uint32_t *sr = row32(src, (int)syy);
         uint32_t fx = (uint32_t)(x0 - dx) * stepx;
+        uint32_t last = (uint32_t)src->width - 1;
         for (int x = x0; x < x1; x++, fx += stepx) {
             uint32_t sxx = fx >> 16;
-            tmp[x - x0] = sr[sxx < (uint32_t)src->width ? sxx : (uint32_t)src->width - 1];
+            if (sxx > last) sxx = last;
+            tmp[x - x0] = sr[flipx ? last - sxx : sxx];
         }
         uint32_t *d = row32(dst, y) + x0;
         if (mode == 0) {
@@ -944,6 +997,9 @@ static mp_obj_t fbdev_close(mp_obj_t self_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(fbdev_close_obj, fbdev_close);
 
+// fb.road() and fb.precip(), for the racer
+#include "racer.c"
+
 static void fbdev_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
     if (dest[0] != MP_OBJ_NULL) {
         dest[1] = MP_OBJ_SENTINEL; // read-only: fall back to the locals dict
@@ -975,6 +1031,8 @@ static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_ring), MP_ROM_PTR(&fbdev_ring_obj) },
     { MP_ROM_QSTR(MP_QSTR_glow), MP_ROM_PTR(&fbdev_glow_obj) },
     { MP_ROM_QSTR(MP_QSTR_blend), MP_ROM_PTR(&fbdev_blend_obj) },
+    { MP_ROM_QSTR(MP_QSTR_road), MP_ROM_PTR(&fbdev_road_obj) },
+    { MP_ROM_QSTR(MP_QSTR_precip), MP_ROM_PTR(&fbdev_precip_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },
     { MP_ROM_QSTR(MP_QSTR_save_ppm), MP_ROM_PTR(&fbdev_save_ppm_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&fbdev_close_obj) },
