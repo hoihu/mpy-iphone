@@ -146,25 +146,29 @@ always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
 ### Power
 
 Measured on this phone (battery at 915 cycles, 1460 mAh left of 1751) with
-its own fuel gauge, the cable unplugged:
+its own fuel gauge, the cable unplugged. Compare by power: the same power
+is less current from a full battery than from a half empty one.
 
-| State | Battery current |
-|---|---|
-| Home page, backlight 40 %, GPS searching | 251 mA |
-| Display off, awake (`sleep-mode never`, or on the charger) | 220 mA |
-| Suspended, modem left on (before the modem was powered off) | 172 mA |
-| Suspended, modem and its USB host off | 154 mA |
-| ... and the display panel asleep (now; from the charger-side saving) | about 135 mA |
+| State | Battery current | Power |
+|---|---|---|
+| Home page, backlight 40 %, GPS searching | 251 mA at 3.83 V | 0.96 W |
+| Display off, awake (`sleep-mode never`, or on the charger) | 220 mA at 3.81 V | 0.84 W |
+| Suspended, modem left on (before `phone-sleep`) | 172 mA at about 3.7 V | 0.64 W |
+| Suspended, modem and its USB host off | 154 mA at about 3.7 V | 0.57 W |
+| Suspended, panel asleep as well (`phone-sleep` now) | 121 mA at about 4.25 V | 0.51 W |
+
+The last row was taken on a full battery (8 minutes asleep, gauge at the
+wake-up and charge counter agree); at 3.7 V it would read about 138 mA.
 
 Asleep, the phone still draws more than half of what it draws awake: on the
 A8 Linux can only clock-gate the idle CPUs, and there is no suspend-to-RAM.
 `phone-sleep` switches off what the kernel leaves running through a sleep.
 What was tried against that floor, each measured on the phone:
 
-- The modem: 18 mA, but only together with its USB host controller. Powered
+- The modem: 18 mA (70 mW), but only together with its USB host controller. Powered
   off alone, the modem made the sleep cost more (about 200 mA) and the
   wake-up 3 s longer.
-- The display panel: about 20 mA in sleep-in (DCS `0x28`, `0x10`). Half a
+- The display panel: about 20 mA (70 mW) in sleep-in (DCS `0x28`, `0x10`). Half a
   second after a sleep-out alone it was still not back: it takes a pulse on
   its reset line
   (GPIO 1) first, then `0x11` and `0x29`, and it reports "on" (power mode

@@ -7,13 +7,15 @@
 #   phone-sleep panel    only check the panel, and wake it if it sleeps
 # Exit status 1: the suspend failed (everything is back on all the same).
 # /run/phone-sleep.last then holds how long the sleep was and what the fuel
-# gauge read at the wake-up: its average over the last second asleep.
+# gauge read at the wake-up: its average current over the last second
+# asleep. Compare sleeps by power, current times voltage: a full battery
+# gives the same power at less current than a half empty one.
 # To try a saving, $PRE and $POST are run as shell commands right before the
 # suspend and right after the wake-up.
 #
 # What goes off, and what it is worth on battery (README, "Power"):
-#   modem and its USB host   about 18 mA   (modem-up sleep)
-#   display panel            about 19 mA   (sleep-in; needs a reset to wake)
+#   modem and its USB host   about 70 mW   (modem-up sleep)
+#   display panel            about 70 mW   (sleep-in; needs a reset to wake)
 #   touch controller         the kernel stops it, but it must start again
 #                            only after the panel is back: its baseline
 #                            is taken against the running panel, and one
@@ -118,7 +120,8 @@ q0=$(cat $BAT/charge_now 2>/dev/null)
 status=0
 echo freeze > /sys/power/state || status=1
 ua=$(cat $BAT/current_now 2>/dev/null)
-echo "slept $(( $(date +%s) - t0 )) s; $(( ${ua:-0} / 1000 )) mA at the wake-up; charge ${q0:-?} -> $(cat $BAT/charge_now 2>/dev/null) uAh" > /run/phone-sleep.last
+uv=$(cat $BAT/voltage_now 2>/dev/null)
+echo "slept $(( $(date +%s) - t0 )) s; $(( ${ua:-0} / 1000 )) mA at $(( ${uv:-0} / 1000 )) mV at the wake-up; charge ${q0:-?} -> $(cat $BAT/charge_now 2>/dev/null) uAh" > /run/phone-sleep.last
 [ -z "${POST:-}" ] || sh -c "$POST"
 
 if [ "$panel" = 1 ]; then
