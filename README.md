@@ -90,7 +90,7 @@ Local Network (and restart), or let the tools fall back to serial.
 
 ## UI & MicroPython APIs
 
-`app/main.py` provides a 5-page finger-tracking horizontal pager:
+`app/main.py` provides a 6-page finger-tracking horizontal pager:
 
 - **Page 0 (left) — Rear LED & Haptics** (`app/flashlight.py`): controls the
   real rear True Tone dual LED (`DUAL`, `COOL`, `WARM`, `SOS` strobe; Volume
@@ -133,6 +133,12 @@ Local Network (and restart), or let the tools fall back to serial.
     aside or slows you to its pace. Detailed pre-rendered cars (an open-top car
     with driver and passenger, coupes, a pickup, a van, a police car),
     traffic and checkpoints against the clock.
+- **Page 5 (right) — Viper** (`app/viper_demo.py`): per-pixel effects drawn
+  by `@micropython.viper` machine code (`app/viper_kernels.py`) into a
+  half-resolution buffer that `fbdev` scales 2x: `JULIA` (a morphing Julia
+  set in 64-bit fixed point; a tap picks another shape), `FIRE` (a tap
+  throws in heat) and `PLASMA`; Volume +/- switches modes. The readout shows
+  the kernel's time per frame.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
