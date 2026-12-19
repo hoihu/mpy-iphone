@@ -2,8 +2,9 @@
 #   Page 0 (left):  Rear True Tone LED & DRV2604 Haptics
 #   Page 1 (home):  Phone-style status bar, Retina clock, MicroPython emblem, dock
 #   Page 2:         Interactive 3-mode fbdev graphics demo
-#   Page 4 (right): Arcade: three games (games.py)
 #   Page 3:         CS35L19 speaker sound synthesizer
+#   Page 4:         Arcade: three games (games.py)
+#   Page 5 (right): Viper: per-pixel effects in @micropython.viper (viper_demo.py)
 # Swipe down from any page to pull down the detailed Battery / Wi-Fi / GPS / System shade.
 # Swipe left/right to slide between pages; Home toggles display; hold Power 2s to power off.
 import os
@@ -21,6 +22,7 @@ import hw
 import recorder
 import sound_demo
 import sysinfo
+import viper_demo
 
 W, H = 750, 1334
 MARGIN = 32
@@ -640,8 +642,9 @@ def main():
     buf2 = fbdev.FB(None, W, H)   # Page 2: Graphics Demo
     buf3 = fbdev.FB(None, W, H)   # Page 3: Sound Synth
     buf4 = fbdev.FB(None, W, H)   # Page 4: Arcade
+    buf5 = fbdev.FB(None, W, H)   # Page 5: Viper
     buf_shade = fbdev.FB(None, W, H)  # Pull-down Status Shade
-    bufs = (buf0, buf1, buf2, buf3, buf4)
+    bufs = (buf0, buf1, buf2, buf3, buf4, buf5)
 
     torch = flashlight.FlashlightScreen(buf0, light)
     torch.draw_chrome()
@@ -656,6 +659,9 @@ def main():
     arcade.screen = fb
     arcade.tick()
     game_due = time.ticks_ms()   # next game frame (the arcade runs at 60 fps)
+    vip = viper_demo.ViperScreen(buf5)
+    vip.draw_chrome()
+    vip.tick()
 
     page = 1  # default home screen
     num_pages = len(bufs)
@@ -781,6 +787,13 @@ def main():
                 else:
                     timeout = 1000 if snd.idle else 100
                 fresh = True
+            elif page == 5:
+                vip.tick()
+                fb.blit(buf5, 0, 0)
+                draw_dots(fb, page, num_pages)
+                fb.show()
+                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                timeout = max(5, 33 - frame_ms)
             elif arcade.active and time.ticks_diff(game_due, t0) > 0:
                 # woken early by a touch: take the input, keep the frame rate
                 timeout = time.ticks_diff(game_due, t0)
@@ -884,6 +897,10 @@ def main():
                                     update_status(time.time())
                                 elif page == 3:
                                     arcade.tick()
+                                elif page == 4:
+                                    vip.tick()
+                                elif page == 5:
+                                    arcade.tick()
                             dx = g[1]
                             raw = -page * W + dx
                             if raw > 0:
@@ -909,6 +926,8 @@ def main():
                                 snd.close()
                             if page == 4 and target != 4:
                                 arcade.leave()
+                            if page == 5 and target != 5:
+                                vip.leave()
                             page = target
                         elif kind == "tap":
                             x, y = g[1], g[2]
@@ -944,6 +963,8 @@ def main():
                                 fb.show()
                             elif page == 4:
                                 arcade.on_tap(x, y)
+                            elif page == 5:
+                                vip.on_tap(x, y)
                     if page == 4:
                         arcade.set_touch(touch.down, touch.x, touch.y)
                         arcade.poke()
@@ -974,6 +995,8 @@ def main():
                             torch.adjust_brightness(0.1 if code == hw.KEY_VOLUMEUP else -0.1)
                         elif not shade_open and page == 2 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             gfx.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
+                        elif not shade_open and page == 5 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            vip.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
                         elif not shade_open and page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
             if buttons and hw.KEY_POWER in buttons.pressed:

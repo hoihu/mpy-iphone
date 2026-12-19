@@ -1,0 +1,1774 @@
+AArch64 native and viper code emitters for @micropython.native/@micropython.viper.
+
+From upstream micropython PR #19697 (StrideZhou, head 546e9042d8), limited to the
+compiler (py/), the unix port, the generic GC helper and the new tests; its QEMU
+boards, semihosting, libm and CI parts are left out. Applies to v1.29.0.
+https://github.com/micropython/micropython/pull/19697
+
+diff --git a/ports/unix/mpconfigport.h b/ports/unix/mpconfigport.h
+index 9b66d86..84ab5f0 100644
+--- a/ports/unix/mpconfigport.h
++++ b/ports/unix/mpconfigport.h
+@@ -79,6 +79,15 @@
+ #if !defined(MICROPY_EMIT_ARM) && defined(__arm__) && !defined(__thumb2__)
+     #define MICROPY_EMIT_ARM        (1)
+ #endif
++// AArch64 native code needs writable+executable memory, which Apple Silicon
++// lacks without MAP_JIT, so only autodetect the emitter elsewhere.
++#if !defined(MICROPY_EMIT_AARCH64) && defined(__aarch64__) && !(defined(__APPLE__) && defined(__MACH__))
++    #define MICROPY_EMIT_AARCH64    (1)
++#endif
++// AArch64 has no .mpy architecture ID yet, so native .mpy files cannot be loaded.
++#if !defined(MICROPY_PERSISTENT_CODE_LOAD_NATIVE) && defined(__aarch64__)
++    #define MICROPY_PERSISTENT_CODE_LOAD_NATIVE (0)
++#endif
+ #if !defined(MICROPY_EMIT_RV32) && defined(__riscv) && __riscv_xlen == 32
+     #define MICROPY_EMIT_RV32       (1)
+ #endif
+@@ -110,7 +119,7 @@ typedef long mp_off_t;
+ // if running on intel-based macOS, or on architectures for which there is no
+ // specialised GC pointer discovery mechanism.
+ #if (defined(__APPLE__) && defined(__MACH__) && (defined(__i386__) || defined(__x86_64__))) || \
+-    (!(defined(MICROPY_GCREGS_SETJMP) || defined(__x86_64__) || defined(__i386__) || defined(__thumb2__) || defined(__thumb__) || defined(__arm__) || (defined(__riscv) && __riscv_xlen <= 64) || (defined(__loongarch__) && defined(__loongarch64))))
++    (!(defined(MICROPY_GCREGS_SETJMP) || defined(__x86_64__) || defined(__i386__) || defined(__thumb2__) || defined(__thumb__) || defined(__arm__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen <= 64) || (defined(__loongarch__) && defined(__loongarch64))))
+ #define MICROPY_GCREGS_SETJMP       (1)
+ #endif
+ 
+diff --git a/ports/unix/variants/minimal/mpconfigvariant.h b/ports/unix/variants/minimal/mpconfigvariant.h
+index 0e280a8..dfbe226 100644
+--- a/ports/unix/variants/minimal/mpconfigvariant.h
++++ b/ports/unix/variants/minimal/mpconfigvariant.h
+@@ -33,6 +33,7 @@
+ #define MICROPY_EMIT_X64 (0)
+ #define MICROPY_EMIT_THUMB (0)
+ #define MICROPY_EMIT_ARM (0)
++#define MICROPY_EMIT_AARCH64 (0)
+ 
+ // Tune the parser to use less RAM by default.
+ #define MICROPY_ALLOC_QSTR_CHUNK_INIT (64)
+diff --git a/py/asmaarch64.c b/py/asmaarch64.c
+new file mode 100644
+index 0000000..2c74d8c
+--- /dev/null
++++ b/py/asmaarch64.c
+@@ -0,0 +1,618 @@
++/*
++ * This file is part of the MicroPython project, http://micropython.org/
++ *
++ * The MIT License (MIT)
++ *
++ * Copyright (c) 2026 MicroPython Contributors
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++
++#include <assert.h>
++#include <string.h>
++
++#include "py/mpconfig.h"
++
++#if MICROPY_EMIT_AARCH64
++
++#include "py/asmaarch64.h"
++#include "py/runtime.h" // for mp_raise_NotImplementedError
++
++// Internal scratch register; see ASM_AARCH64_REG_TEMP_INTERNAL in py/asmaarch64.h.
++#define REG_TEMP ASM_AARCH64_REG_TEMP_INTERNAL
++
++static void emit(asm_aarch64_t *as, uint op) {
++    uint8_t *c = mp_asm_base_get_cur_to_write_bytes(&as->base, 4);
++    if (c != NULL) {
++        // Write the bytes little-endian explicitly, so the emitter also works
++        // on big-endian hosts (as in asmthumb.c and asmrv32.c).
++        c[0] = op;
++        c[1] = op >> 8;
++        c[2] = op >> 16;
++        c[3] = op >> 24;
++    }
++}
++
++static uint asm_aarch64_op_add_reg(uint rd, uint rn, uint rm) {
++    return 0x8b000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_sub_reg(uint rd, uint rn, uint rm) {
++    return 0xcb000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_and_reg(uint rd, uint rn, uint rm) {
++    return 0x8a000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_orr_reg(uint rd, uint rn, uint rm) {
++    return 0xaa000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_eor_reg(uint rd, uint rn, uint rm) {
++    return 0xca000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_mvn_reg(uint rd, uint rm) {
++    return 0xaa2003e0 | (rm << 16) | rd;
++}
++
++static uint asm_aarch64_op_mov_reg(uint rd, uint rn) {
++    return asm_aarch64_op_orr_reg(rd, 0x1f, rn);
++}
++
++static uint asm_aarch64_op_movz(uint rd, uint imm16, uint shift) {
++    return 0xd2800000 | (shift << 21) | (imm16 << 5) | rd;
++}
++
++static uint asm_aarch64_op_movk(uint rd, uint imm16, uint shift) {
++    return 0xf2800000 | (shift << 21) | (imm16 << 5) | rd;
++}
++
++static uint asm_aarch64_op_movn(uint rd, uint imm16, uint shift) {
++    return 0x92800000 | (shift << 21) | (imm16 << 5) | rd;
++}
++
++static uint asm_aarch64_op_add_imm(uint rd, uint rn, uint imm12) {
++    return 0x91000000 | (imm12 << 10) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_sub_imm(uint rd, uint rn, uint imm12) {
++    return 0xd1000000 | (imm12 << 10) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_subs_reg(uint rd, uint rn, uint rm) {
++    return 0xeb000000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_cmp_reg(uint rn, uint rm) {
++    return asm_aarch64_op_subs_reg(0x1f, rn, rm);
++}
++
++static uint asm_aarch64_op_mul_reg(uint rd, uint rn, uint rm) {
++    return 0x9b007c00 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_ldr_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0xf9400000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldr32_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0xb9400000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldr32_reg(uint rt, uint rn, uint rm) {
++    return 0xb8606800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldrh_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0x79400000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldrh_reg(uint rt, uint rn, uint rm) {
++    return 0x78606800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldrb_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0x39400000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_ldrb_reg(uint rt, uint rn, uint rm) {
++    return 0x38606800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_str_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0xf9000000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_str32_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0xb9000000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_str32_reg(uint rt, uint rn, uint rm) {
++    return 0xb8206800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_strh_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0x79000000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_strh_reg(uint rt, uint rn, uint rm) {
++    return 0x78206800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_strb_reg_imm(uint rt, uint rn, uint imm12) {
++    return 0x39000000 | (imm12 << 10) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_strb_reg(uint rt, uint rn, uint rm) {
++    return 0x38206800 | (rm << 16) | (rn << 5) | rt;
++}
++
++static uint asm_aarch64_op_stp_pre(uint rt1, uint rt2, uint rn, int imm7) {
++    return 0xa9800000 | ((imm7 & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt1;
++}
++
++static uint asm_aarch64_op_ldp_post(uint rt1, uint rt2, uint rn, int imm7) {
++    return 0xa8c00000 | ((imm7 & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt1;
++}
++
++static uint asm_aarch64_op_stp_signed(uint rt1, uint rt2, uint rn, int imm7) {
++    return 0xa9000000 | ((imm7 & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt1;
++}
++
++static uint asm_aarch64_op_ldp_signed(uint rt1, uint rt2, uint rn, int imm7) {
++    return 0xa9400000 | ((imm7 & 0x7f) << 15) | (rt2 << 10) | (rn << 5) | rt1;
++}
++
++// LDUR/STUR family; imm9 is a signed byte offset in -256..255.
++static uint asm_aarch64_op_ldst_ur(uint base, uint rt, uint rn, int imm9) {
++    return base | ((uint)(imm9 & 0x1ff) << 12) | (rn << 5) | rt;
++}
++
++#define ASM_AARCH64_OP_LDUR32 (0xb8400000)
++#define ASM_AARCH64_OP_LDURH  (0x78400000)
++#define ASM_AARCH64_OP_LDURB  (0x38400000)
++#define ASM_AARCH64_OP_STUR32 (0xb8000000)
++#define ASM_AARCH64_OP_STURH  (0x78000000)
++#define ASM_AARCH64_OP_STURB  (0x38000000)
++
++static uint asm_aarch64_op_lsl_reg(uint rd, uint rn, uint rm) {
++    return 0x9ac02000 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_lsr_reg(uint rd, uint rn, uint rm) {
++    return 0x9ac02400 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_asr_reg(uint rd, uint rn, uint rm) {
++    return 0x9ac02800 | (rm << 16) | (rn << 5) | rd;
++}
++
++static uint asm_aarch64_op_neg_reg(uint rd, uint rn) {
++    return asm_aarch64_op_sub_reg(rd, 0x1f, rn);
++}
++
++static void asm_aarch64_sp_adjust(asm_aarch64_t *as, uint amount, bool is_sub) {
++    if (amount == 0) {
++        return;
++    }
++    assert(amount % 16 == 0);
++    uint hi = amount >> 12;
++    uint lo = amount & 0xfff;
++    // A frame beyond the shifted ADD/SUB immediate pair (ie >16MB) cannot
++    // occur: the emitter caps frame slots at 4096 (~32KB), see
++    // asm_aarch64_mov_local_check().
++    assert(hi <= 4095);
++    if (hi != 0) {
++        emit(as, (is_sub
++            ? asm_aarch64_op_sub_imm(ASM_AARCH64_REG_SP, ASM_AARCH64_REG_SP, hi)
++            : asm_aarch64_op_add_imm(ASM_AARCH64_REG_SP, ASM_AARCH64_REG_SP, hi)) | (1 << 22));
++    }
++    if (lo != 0) {
++        emit(as, is_sub
++            ? asm_aarch64_op_sub_imm(ASM_AARCH64_REG_SP, ASM_AARCH64_REG_SP, lo)
++            : asm_aarch64_op_add_imm(ASM_AARCH64_REG_SP, ASM_AARCH64_REG_SP, lo));
++    }
++}
++
++void asm_aarch64_entry(asm_aarch64_t *as, int num_locals) {
++    assert(num_locals >= 0);
++
++    // Save callee-saved registers used by the emitter (x19-x21 = REG_LOCAL_1-3,
++    // x28 = REG_FUN_TABLE) plus fp/lr.
++    emit(as, asm_aarch64_op_stp_pre(ASM_AARCH64_REG_X29, ASM_AARCH64_REG_X30, ASM_AARCH64_REG_SP, -6));
++    emit(as, asm_aarch64_op_stp_signed(ASM_AARCH64_REG_X21, ASM_AARCH64_REG_X28, ASM_AARCH64_REG_SP, 2));
++    emit(as, asm_aarch64_op_stp_signed(ASM_AARCH64_REG_X19, ASM_AARCH64_REG_X20, ASM_AARCH64_REG_SP, 4));
++    emit(as, asm_aarch64_op_add_imm(ASM_AARCH64_REG_X29, ASM_AARCH64_REG_SP, 0));
++
++    as->stack_adjust = ((uint)num_locals * 8 + 15) & ~(uint)15;
++    asm_aarch64_sp_adjust(as, as->stack_adjust, true);
++}
++
++void asm_aarch64_exit(asm_aarch64_t *as) {
++    asm_aarch64_sp_adjust(as, as->stack_adjust, false);
++
++    emit(as, asm_aarch64_op_ldp_signed(ASM_AARCH64_REG_X19, ASM_AARCH64_REG_X20, ASM_AARCH64_REG_SP, 4));
++    emit(as, asm_aarch64_op_ldp_signed(ASM_AARCH64_REG_X21, ASM_AARCH64_REG_X28, ASM_AARCH64_REG_SP, 2));
++    emit(as, asm_aarch64_op_ldp_post(ASM_AARCH64_REG_X29, ASM_AARCH64_REG_X30, ASM_AARCH64_REG_SP, 6));
++    emit(as, 0xd65f03c0);
++}
++
++void asm_aarch64_mov_reg_reg(asm_aarch64_t *as, uint reg_dest, uint reg_src) {
++    emit(as, asm_aarch64_op_mov_reg(reg_dest, reg_src));
++}
++
++void asm_aarch64_mov_reg_i64_optimised(asm_aarch64_t *as, uint rd, int64_t imm) {
++    uint64_t u = (uint64_t)imm;
++
++    if (u == 0) {
++        emit(as, asm_aarch64_op_mov_reg(rd, 0x1f)); // MOV Rd, XZR
++        return;
++    }
++
++    // Split the value into 16-bit halfwords and count the non-zero ones
++    // (num_nz) and the ones that are not 0xffff (num_not_ffff).  A MOVZ base
++    // fills zero halfwords for free, a MOVN base fills 0xffff halfwords for
++    // free, and MOVK patches the rest -- the strategy compilers use.
++    uint16_t hw[4];
++    int num_nz = 0;
++    int num_not_ffff = 0;
++    for (int i = 0; i < 4; ++i) {
++        hw[i] = (u >> (i * 16)) & 0xffff;
++        if (hw[i] != 0) {
++            ++num_nz;
++        }
++        if (hw[i] != 0xffff) {
++            ++num_not_ffff;
++        }
++    }
++
++    if (num_nz == 1) {
++        // Exactly one non-zero halfword: a single MOVZ at that position.
++        for (int i = 0; i < 4; ++i) {
++            if (hw[i] != 0) {
++                emit(as, asm_aarch64_op_movz(rd, hw[i], i));
++                break;
++            }
++        }
++    } else if (num_not_ffff == 0) {
++        // All halfwords are 0xffff (imm == -1): a single MOVN #0.
++        emit(as, asm_aarch64_op_movn(rd, 0, 0));
++    } else if (num_not_ffff == 1) {
++        // Exactly one halfword is not 0xffff: a single MOVN of the inverse.
++        for (int i = 0; i < 4; ++i) {
++            if (hw[i] != 0xffff) {
++                emit(as, asm_aarch64_op_movn(rd, ~hw[i] & 0xffff, i));
++                break;
++            }
++        }
++    } else {
++        // General case: pick the cheaper base (MOVZ costs num_nz instructions,
++        // MOVN costs num_not_ffff), placed on the first halfword that needs it;
++        // patch the other non-default halfwords with MOVK.
++        bool movn_base = num_not_ffff < num_nz;
++        bool emitted_base = false;
++        for (int i = 0; i < 4; ++i) {
++            if (movn_base ? (hw[i] == 0xffff) : (hw[i] == 0)) {
++                continue; // already correct once the base is emitted
++            }
++            if (!emitted_base) {
++                emitted_base = true;
++                if (movn_base) {
++                    emit(as, asm_aarch64_op_movn(rd, ~hw[i] & 0xffff, i));
++                } else {
++                    emit(as, asm_aarch64_op_movz(rd, hw[i], i));
++                }
++            } else {
++                emit(as, asm_aarch64_op_movk(rd, hw[i], i));
++            }
++        }
++    }
++}
++
++// LDR/STR (immediate) scale the 12-bit field by 8, so slot numbers must stay
++// below 4096 or the encoding overflows into neighbouring bits; report as in
++// asm_thumb_mov_local_check().
++static void asm_aarch64_mov_local_check(asm_aarch64_t *as, int local_num) {
++    assert(local_num >= 0);
++    if (as->base.pass >= MP_ASM_PASS_EMIT && (uint)local_num >= 4096) {
++        mp_raise_NotImplementedError(MP_ERROR_TEXT("too many locals for native method"));
++    }
++}
++
++void asm_aarch64_mov_local_reg(asm_aarch64_t *as, int local_num, uint rd) {
++    asm_aarch64_mov_local_check(as, local_num);
++    emit(as, asm_aarch64_op_str_reg_imm(rd, ASM_AARCH64_REG_SP, local_num & 0xfff));
++}
++
++void asm_aarch64_mov_reg_local(asm_aarch64_t *as, uint rd, int local_num) {
++    asm_aarch64_mov_local_check(as, local_num);
++    emit(as, asm_aarch64_op_ldr_reg_imm(rd, ASM_AARCH64_REG_SP, local_num & 0xfff));
++}
++
++void asm_aarch64_cmp_reg_reg(asm_aarch64_t *as, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_cmp_reg(rn, rm));
++}
++
++void asm_aarch64_setcc_reg(asm_aarch64_t *as, uint rd, uint cond) {
++    // CSINC cannot express the always-true '111x' conditions (AL/NV), and
++    // the native emitter only ever passes conditions 0..13 (see the ccs
++    // table in emit_native_binary_op).
++    assert(cond < ASM_AARCH64_CC_AL);
++    // CSET Xd, cond = CSINC Xd, XZR, XZR, invert(cond)
++    emit(as, 0x9a9f07e0 | ((cond ^ 1) << 12) | rd);
++}
++
++void asm_aarch64_mvn_reg_reg(asm_aarch64_t *as, uint rd, uint rm) {
++    emit(as, asm_aarch64_op_mvn_reg(rd, rm));
++}
++
++void asm_aarch64_add_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_add_reg(rd, rn, rm));
++}
++
++void asm_aarch64_sub_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_sub_reg(rd, rn, rm));
++}
++
++void asm_aarch64_rsb_reg_reg_imm(asm_aarch64_t *as, uint rd, uint rn, uint imm) {
++    assert(imm == 0);
++    emit(as, asm_aarch64_op_neg_reg(rd, rn));
++}
++
++void asm_aarch64_mul_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_mul_reg(rd, rn, rm));
++}
++
++void asm_aarch64_and_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_and_reg(rd, rn, rm));
++}
++
++void asm_aarch64_eor_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_eor_reg(rd, rn, rm));
++}
++
++void asm_aarch64_orr_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm) {
++    emit(as, asm_aarch64_op_orr_reg(rd, rn, rm));
++}
++
++void asm_aarch64_mov_reg_local_addr(asm_aarch64_t *as, uint rd, int local_num) {
++    asm_aarch64_mov_local_check(as, local_num);
++    uint byte_off = (uint)local_num * 8;
++    uint hi = byte_off >> 12;
++    uint lo = byte_off & 0xfff;
++    if (hi == 0) {
++        emit(as, asm_aarch64_op_add_imm(rd, ASM_AARCH64_REG_SP, lo));
++        return;
++    }
++    assert(hi <= 4095);
++    emit(as, asm_aarch64_op_add_imm(rd, ASM_AARCH64_REG_SP, hi) | (1 << 22));
++    if (lo != 0) {
++        emit(as, asm_aarch64_op_add_imm(rd, rd, lo));
++    }
++}
++
++void asm_aarch64_mov_reg_pcrel(asm_aarch64_t *as, uint reg_dest, uint label) {
++    assert(label < as->base.max_num_labels);
++    mp_uint_t dest = as->base.label_offsets[label];
++    mp_int_t rel = (mp_int_t)dest - (mp_int_t)as->base.code_offset;
++
++    // ADR Xd, label: PC-relative, ±1MB range.  The code buffer is not
++    // guaranteed to be page aligned, so ADRP+ADD cannot be used here.
++    // Encoding: 0_immlo[1:0]_10000_immhi[18:0]_Rd[4:0]
++    // A native method larger than 1MB is not reachable in practice: its
++    // source alone would exceed the heap of every supported target.
++    assert(MP_FIT_SIGNED(21, rel));
++    uint immlo = rel & 0x3;
++    uint immhi = (rel >> 2) & 0x7ffff;
++    emit(as, 0x10000000 | (immlo << 29) | (immhi << 5) | reg_dest);
++}
++
++void asm_aarch64_lsl_reg_reg(asm_aarch64_t *as, uint rd, uint rs) {
++    emit(as, asm_aarch64_op_lsl_reg(rd, rd, rs));
++}
++
++void asm_aarch64_lsr_reg_reg(asm_aarch64_t *as, uint rd, uint rs) {
++    emit(as, asm_aarch64_op_lsr_reg(rd, rd, rs));
++}
++
++void asm_aarch64_asr_reg_reg(asm_aarch64_t *as, uint rd, uint rs) {
++    emit(as, asm_aarch64_op_asr_reg(rd, rd, rs));
++}
++
++// Load/store with a signed constant byte offset: scaled LDR/STR (immediate)
++// for aligned in-range offsets, LDUR/STUR for -256..255, otherwise the offset
++// is materialised in REG_TEMP and the LDR/STR (register) form is used.
++// Clobbering REG_TEMP (x11) is safe; see ASM_AARCH64_REG_TEMP_INTERNAL.
++// The 64-bit form is only used by the native emitter for frame-slot access
++// (locals and value stack), so it needs just the scaled immediate encoding,
++// bounded by asm_aarch64_mov_local_check(); ptr8/16/32 accesses with
++// arbitrary constant offsets use the byte/half/word forms below.
++void asm_aarch64_ldr_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset) {
++    asm_aarch64_mov_local_check(as, (int)(byte_offset >> 3));
++    emit(as, asm_aarch64_op_ldr_reg_imm(rd, rn, ((uint)byte_offset >> 3) & 0xfff));
++}
++
++void asm_aarch64_ldr32_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && (byte_offset & 3) == 0 && byte_offset <= 4095 * 4) {
++        emit(as, asm_aarch64_op_ldr32_reg_imm(rd, rn, (uint)(byte_offset / 4)));
++    } else if (-256 <= byte_offset && byte_offset <= 255) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_LDUR32, rd, rn, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_ldr32_reg(rd, rn, REG_TEMP));
++    }
++}
++
++void asm_aarch64_ldrh_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && (byte_offset & 1) == 0 && byte_offset <= 4095 * 2) {
++        emit(as, asm_aarch64_op_ldrh_reg_imm(rd, rn, (uint)(byte_offset / 2)));
++    } else if (-256 <= byte_offset && byte_offset <= 255) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_LDURH, rd, rn, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_ldrh_reg(rd, rn, REG_TEMP));
++    }
++}
++
++void asm_aarch64_ldrb_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && byte_offset <= 4095) {
++        emit(as, asm_aarch64_op_ldrb_reg_imm(rd, rn, (uint)byte_offset));
++    } else if (-256 <= byte_offset && byte_offset < 0) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_LDURB, rd, rn, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_ldrb_reg(rd, rn, REG_TEMP));
++    }
++}
++
++void asm_aarch64_str_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset) {
++    // See asm_aarch64_ldr_reg_reg_offset() for why only the scaled immediate
++    // encoding is needed here.
++    asm_aarch64_mov_local_check(as, (int)(byte_offset >> 3));
++    emit(as, asm_aarch64_op_str_reg_imm(rd, rm, ((uint)byte_offset >> 3) & 0xfff));
++}
++
++void asm_aarch64_str32_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && (byte_offset & 3) == 0 && byte_offset <= 4095 * 4) {
++        emit(as, asm_aarch64_op_str32_reg_imm(rd, rm, (uint)(byte_offset / 4)));
++    } else if (-256 <= byte_offset && byte_offset <= 255) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_STUR32, rd, rm, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_str32_reg(rd, rm, REG_TEMP));
++    }
++}
++
++void asm_aarch64_strh_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && (byte_offset & 1) == 0 && byte_offset <= 4095 * 2) {
++        emit(as, asm_aarch64_op_strh_reg_imm(rd, rm, (uint)(byte_offset / 2)));
++    } else if (-256 <= byte_offset && byte_offset <= 255) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_STURH, rd, rm, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_strh_reg(rd, rm, REG_TEMP));
++    }
++}
++
++void asm_aarch64_strb_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset) {
++    if (byte_offset >= 0 && byte_offset <= 4095) {
++        emit(as, asm_aarch64_op_strb_reg_imm(rd, rm, (uint)byte_offset));
++    } else if (-256 <= byte_offset && byte_offset < 0) {
++        emit(as, asm_aarch64_op_ldst_ur(ASM_AARCH64_OP_STURB, rd, rm, (int)byte_offset));
++    } else {
++        asm_aarch64_mov_reg_i64_optimised(as, REG_TEMP, byte_offset);
++        emit(as, asm_aarch64_op_strb_reg(rd, rm, REG_TEMP));
++    }
++}
++
++void asm_aarch64_ldr32_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0xb8607800 | (rn << 16) | (rm << 5) | rd);
++}
++
++void asm_aarch64_ldrh_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0x78607800 | (rn << 16) | (rm << 5) | rd);
++}
++
++void asm_aarch64_ldrb_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0x38606800 | (rn << 16) | (rm << 5) | rd);
++}
++
++void asm_aarch64_str32_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0xb8207800 | (rn << 16) | (rm << 5) | rd);
++}
++
++void asm_aarch64_strh_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0x78207800 | (rn << 16) | (rm << 5) | rd);
++}
++
++void asm_aarch64_strb_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn) {
++    emit(as, 0x38206800 | (rn << 16) | (rm << 5) | rd);
++}
++
++// In the branch functions below, a label number >= max_num_labels, or one not
++// yet assigned in the current pass, means "unknown".  An unknown label must be
++// treated as a forward branch so the emitted size matches across passes.
++void asm_aarch64_bcc_label(asm_aarch64_t *as, int cond, uint label) {
++    if (label < as->base.max_num_labels) {
++        mp_uint_t dest = as->base.label_offsets[label];
++        if (dest != (mp_uint_t)-1) {
++            mp_int_t rel = (mp_int_t)dest - (mp_int_t)as->base.code_offset;
++            if (rel < 0 && MP_FIT_SIGNED(19, rel >> 2)) {
++                // Backwards branch within range: single B.cond.
++                emit(as, 0x54000000 | (((rel >> 2) & 0x7ffff) << 5) | cond);
++                return;
++            }
++        }
++    }
++    // Unknown, forward, or out-of-range backward branch: jump over a plain B
++    // with the inverted condition.
++    emit(as, 0x54000000 | ((8 >> 2) << 5) | (cond ^ 1));
++    asm_aarch64_b_label(as, label);
++}
++
++void asm_aarch64_b_label(asm_aarch64_t *as, uint label) {
++    mp_int_t rel = 0;
++    if (label < as->base.max_num_labels) {
++        mp_uint_t dest = as->base.label_offsets[label];
++        rel = ((mp_int_t)dest - (mp_int_t)as->base.code_offset) >> 2;
++        // B reaches ±128MB, far beyond any compilable native method.
++        assert(MP_FIT_SIGNED(26, rel));
++    }
++    emit(as, 0x14000000 | (rel & 0x3ffffff));
++}
++
++static void asm_aarch64_cbz_nz_label(asm_aarch64_t *as, uint reg, uint label, bool nz) {
++    if (label < as->base.max_num_labels) {
++        mp_uint_t dest = as->base.label_offsets[label];
++        if (dest != (mp_uint_t)-1) {
++            mp_int_t rel = (mp_int_t)dest - (mp_int_t)as->base.code_offset;
++            if (rel < 0 && MP_FIT_SIGNED(19, rel >> 2)) {
++                // Backwards branch within range: single CBZ/CBNZ.
++                emit(as, (nz ? 0xb5000000 : 0xb4000000) | (((rel >> 2) & 0x7ffff) << 5) | reg);
++                return;
++            }
++        }
++    }
++    // Unknown, forward, or long backward branch: jump over a plain B with the
++    // inverted sense.
++    emit(as, (nz ? 0xb4000000 : 0xb5000000) | ((8 >> 2) << 5) | reg);
++    asm_aarch64_b_label(as, label);
++}
++
++void asm_aarch64_cbz_label(asm_aarch64_t *as, uint reg, uint label) {
++    asm_aarch64_cbz_nz_label(as, reg, label, false);
++}
++
++void asm_aarch64_cbnz_label(asm_aarch64_t *as, uint reg, uint label) {
++    asm_aarch64_cbz_nz_label(as, reg, label, true);
++}
++
++void asm_aarch64_bl_ind(asm_aarch64_t *as, uint fun_id) {
++    assert(fun_id < (0x1000 / 8));
++    emit(as, 0xf9400390 | ((fun_id) << 10)); // ldr x16, [x28, #fun_id * 8]
++    emit(as, 0xd63f0200);                    // blr x16
++}
++
++void asm_aarch64_br_reg(asm_aarch64_t *as, uint reg_src) {
++    emit(as, 0xd61f0000 | (reg_src << 5));
++}
++
++#endif // MICROPY_EMIT_AARCH64
+diff --git a/py/asmaarch64.h b/py/asmaarch64.h
+new file mode 100644
+index 0000000..74c03de
+--- /dev/null
++++ b/py/asmaarch64.h
+@@ -0,0 +1,235 @@
++/*
++ * This file is part of the MicroPython project, http://micropython.org/
++ *
++ * The MIT License (MIT)
++ *
++ * Copyright (c) 2026 MicroPython Contributors
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++#ifndef MICROPY_INCLUDED_PY_ASMAARCH64_H
++#define MICROPY_INCLUDED_PY_ASMAARCH64_H
++
++#include "py/misc.h"
++#include "py/asmbase.h"
++
++#define ASM_AARCH64_REG_X0  (0)
++#define ASM_AARCH64_REG_X1  (1)
++#define ASM_AARCH64_REG_X2  (2)
++#define ASM_AARCH64_REG_X3  (3)
++#define ASM_AARCH64_REG_X4  (4)
++#define ASM_AARCH64_REG_X5  (5)
++#define ASM_AARCH64_REG_X6  (6)
++#define ASM_AARCH64_REG_X7  (7)
++#define ASM_AARCH64_REG_X8  (8)
++#define ASM_AARCH64_REG_X9  (9)
++#define ASM_AARCH64_REG_X10 (10)
++#define ASM_AARCH64_REG_X11 (11)
++#define ASM_AARCH64_REG_X12 (12)
++#define ASM_AARCH64_REG_X13 (13)
++#define ASM_AARCH64_REG_X14 (14)
++#define ASM_AARCH64_REG_X15 (15)
++#define ASM_AARCH64_REG_X16 (16)
++#define ASM_AARCH64_REG_X17 (17)
++#define ASM_AARCH64_REG_X18 (18)
++#define ASM_AARCH64_REG_X19 (19)
++#define ASM_AARCH64_REG_X20 (20)
++#define ASM_AARCH64_REG_X21 (21)
++#define ASM_AARCH64_REG_X22 (22)
++#define ASM_AARCH64_REG_X23 (23)
++#define ASM_AARCH64_REG_X24 (24)
++#define ASM_AARCH64_REG_X25 (25)
++#define ASM_AARCH64_REG_X26 (26)
++#define ASM_AARCH64_REG_X27 (27)
++#define ASM_AARCH64_REG_X28 (28)
++#define ASM_AARCH64_REG_X29 (29)
++#define ASM_AARCH64_REG_X30 (30)
++#define ASM_AARCH64_REG_SP  (31)
++#define ASM_AARCH64_REG_LR  ASM_AARCH64_REG_X30
++
++#define ASM_AARCH64_CC_EQ (0x0)
++#define ASM_AARCH64_CC_NE (0x1)
++#define ASM_AARCH64_CC_CS (0x2)
++#define ASM_AARCH64_CC_CC (0x3)
++#define ASM_AARCH64_CC_MI (0x4)
++#define ASM_AARCH64_CC_PL (0x5)
++#define ASM_AARCH64_CC_VS (0x6)
++#define ASM_AARCH64_CC_VC (0x7)
++#define ASM_AARCH64_CC_HI (0x8)
++#define ASM_AARCH64_CC_LS (0x9)
++#define ASM_AARCH64_CC_GE (0xa)
++#define ASM_AARCH64_CC_LT (0xb)
++#define ASM_AARCH64_CC_GT (0xc)
++#define ASM_AARCH64_CC_LE (0xd)
++#define ASM_AARCH64_CC_AL (0xe)
++#define ASM_AARCH64_CC_NV (0xf)
++
++#define ASM_AARCH64_CC_LO ASM_AARCH64_CC_CC
++#define ASM_AARCH64_CC_HS ASM_AARCH64_CC_CS
++
++// Internal scratch register for sequences one instruction cannot express
++// (large frames, out-of-range load/store offsets).  X11 has no role in the
++// native emitter (not REG_RET/ARG/TEMP/LOCAL/FUN_TABLE) so it is always free;
++// if that changes, revisit all ASM_AARCH64_REG_TEMP_INTERNAL users.
++#define ASM_AARCH64_REG_TEMP_INTERNAL ASM_AARCH64_REG_X11
++
++typedef struct _asm_aarch64_t {
++    mp_asm_base_t base;
++    uint stack_adjust;
++} asm_aarch64_t;
++
++static inline void asm_aarch64_end_pass(asm_aarch64_t *as) {
++    (void)as;
++}
++
++void asm_aarch64_entry(asm_aarch64_t *as, int num_locals);
++void asm_aarch64_exit(asm_aarch64_t *as);
++
++void asm_aarch64_mov_reg_reg(asm_aarch64_t *as, uint reg_dest, uint reg_src);
++void asm_aarch64_mov_reg_i64_optimised(asm_aarch64_t *as, uint rd, int64_t imm);
++void asm_aarch64_mov_local_reg(asm_aarch64_t *as, int local_num, uint rd);
++void asm_aarch64_mov_reg_local(asm_aarch64_t *as, uint rd, int local_num);
++void asm_aarch64_setcc_reg(asm_aarch64_t *as, uint rd, uint cond);
++
++void asm_aarch64_cmp_reg_reg(asm_aarch64_t *as, uint rn, uint rm);
++
++void asm_aarch64_mvn_reg_reg(asm_aarch64_t *as, uint rd, uint rm);
++void asm_aarch64_add_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++void asm_aarch64_sub_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++void asm_aarch64_rsb_reg_reg_imm(asm_aarch64_t *as, uint rd, uint rn, uint imm);
++void asm_aarch64_mul_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++void asm_aarch64_and_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++void asm_aarch64_eor_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++void asm_aarch64_orr_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rn, uint rm);
++
++void asm_aarch64_mov_reg_local_addr(asm_aarch64_t *as, uint rd, int local_num);
++void asm_aarch64_mov_reg_pcrel(asm_aarch64_t *as, uint reg_dest, uint label);
++void asm_aarch64_lsl_reg_reg(asm_aarch64_t *as, uint rd, uint rs);
++void asm_aarch64_lsr_reg_reg(asm_aarch64_t *as, uint rd, uint rs);
++void asm_aarch64_asr_reg_reg(asm_aarch64_t *as, uint rd, uint rs);
++
++void asm_aarch64_ldr_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset);
++void asm_aarch64_ldr32_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset);
++void asm_aarch64_ldrh_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset);
++void asm_aarch64_ldrb_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rn, mp_int_t byte_offset);
++void asm_aarch64_str_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset);
++void asm_aarch64_str32_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset);
++void asm_aarch64_strh_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset);
++void asm_aarch64_strb_reg_reg_offset(asm_aarch64_t *as, uint rd, uint rm, mp_int_t byte_offset);
++
++void asm_aarch64_ldr32_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++void asm_aarch64_ldrh_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++void asm_aarch64_ldrb_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++
++void asm_aarch64_str32_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++void asm_aarch64_strh_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++void asm_aarch64_strb_reg_reg_reg(asm_aarch64_t *as, uint rd, uint rm, uint rn);
++
++void asm_aarch64_bcc_label(asm_aarch64_t *as, int cond, uint label);
++void asm_aarch64_b_label(asm_aarch64_t *as, uint label);
++void asm_aarch64_cbz_label(asm_aarch64_t *as, uint reg, uint label);
++void asm_aarch64_cbnz_label(asm_aarch64_t *as, uint reg, uint label);
++void asm_aarch64_bl_ind(asm_aarch64_t *as, uint fun_id);
++void asm_aarch64_br_reg(asm_aarch64_t *as, uint reg_src);
++
++#define ASM_AARCH64_REG_FUN_TABLE ASM_AARCH64_REG_X28
++
++#if GENERIC_ASM_API
++
++#define ASM_WORD_SIZE (8)
++
++#define REG_RET ASM_AARCH64_REG_X0
++#define REG_ARG_1 ASM_AARCH64_REG_X0
++#define REG_ARG_2 ASM_AARCH64_REG_X1
++#define REG_ARG_3 ASM_AARCH64_REG_X2
++#define REG_ARG_4 ASM_AARCH64_REG_X3
++
++#define REG_TEMP0 ASM_AARCH64_REG_X8
++#define REG_TEMP1 ASM_AARCH64_REG_X9
++#define REG_TEMP2 ASM_AARCH64_REG_X10
++
++#define REG_LOCAL_1 ASM_AARCH64_REG_X19
++#define REG_LOCAL_2 ASM_AARCH64_REG_X20
++#define REG_LOCAL_3 ASM_AARCH64_REG_X21
++#define REG_LOCAL_NUM (3)
++
++#define REG_FUN_TABLE ASM_AARCH64_REG_FUN_TABLE
++
++#define ASM_T                           asm_aarch64_t
++#define ASM_END_PASS                    asm_aarch64_end_pass
++#define ASM_ENTRY(as, num_locals, name) asm_aarch64_entry((as), (num_locals))
++#define ASM_EXIT                        asm_aarch64_exit
++
++#define ASM_JUMP                        asm_aarch64_b_label
++#define ASM_JUMP_IF_REG_ZERO(as, reg, label, bool_test) asm_aarch64_cbz_label((as), (reg), (label))
++#define ASM_JUMP_IF_REG_NONZERO(as, reg, label, bool_test) asm_aarch64_cbnz_label((as), (reg), (label))
++#define ASM_JUMP_IF_REG_EQ(as, reg1, reg2, label) \
++    do { \
++        asm_aarch64_cmp_reg_reg(as, reg1, reg2); \
++        asm_aarch64_bcc_label(as, ASM_AARCH64_CC_EQ, label); \
++    } while (0)
++#define ASM_JUMP_REG(as, reg) asm_aarch64_br_reg((as), (reg))
++#define ASM_CALL_IND(as, idx) asm_aarch64_bl_ind((as), (idx))
++
++#define ASM_MOV_LOCAL_REG(as, local_num, reg_src) asm_aarch64_mov_local_reg((as), (local_num), (reg_src))
++#define ASM_MOV_REG_IMM(as, reg_dest, imm) asm_aarch64_mov_reg_i64_optimised((as), (reg_dest), (imm))
++#define ASM_MOV_REG_LOCAL(as, reg_dest, local_num) asm_aarch64_mov_reg_local((as), (reg_dest), (local_num))
++#define ASM_MOV_REG_REG(as, reg_dest, reg_src) asm_aarch64_mov_reg_reg((as), (reg_dest), (reg_src))
++#define ASM_MOV_REG_LOCAL_ADDR(as, reg_dest, local_num) asm_aarch64_mov_reg_local_addr((as), (reg_dest), (local_num))
++#define ASM_MOV_REG_PCREL(as, reg_dest, label) asm_aarch64_mov_reg_pcrel((as), (reg_dest), (label))
++
++#define ASM_NOT_REG(as, reg_dest) asm_aarch64_mvn_reg_reg((as), (reg_dest), (reg_dest))
++#define ASM_CLR_REG(as, reg_dest) asm_aarch64_eor_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_dest))
++#define ASM_NEG_REG(as, reg_dest) asm_aarch64_rsb_reg_reg_imm((as), (reg_dest), (reg_dest), 0)
++#define ASM_LSL_REG_REG(as, reg_dest, reg_shift) asm_aarch64_lsl_reg_reg((as), (reg_dest), (reg_shift))
++#define ASM_LSR_REG_REG(as, reg_dest, reg_shift) asm_aarch64_lsr_reg_reg((as), (reg_dest), (reg_shift))
++#define ASM_ASR_REG_REG(as, reg_dest, reg_shift) asm_aarch64_asr_reg_reg((as), (reg_dest), (reg_shift))
++#define ASM_OR_REG_REG(as, reg_dest, reg_src) asm_aarch64_orr_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++#define ASM_XOR_REG_REG(as, reg_dest, reg_src) asm_aarch64_eor_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++#define ASM_AND_REG_REG(as, reg_dest, reg_src) asm_aarch64_and_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++#define ASM_ADD_REG_REG(as, reg_dest, reg_src) asm_aarch64_add_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++#define ASM_SUB_REG_REG(as, reg_dest, reg_src) asm_aarch64_sub_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++#define ASM_MUL_REG_REG(as, reg_dest, reg_src) asm_aarch64_mul_reg_reg_reg((as), (reg_dest), (reg_dest), (reg_src))
++
++#define ASM_LOAD_REG_REG_OFFSET(as, reg_dest, reg_base, word_offset) asm_aarch64_ldr_reg_reg_offset((as), (reg_dest), (reg_base), 8 * (word_offset))
++#define ASM_LOAD8_REG_REG(as, reg_dest, reg_base) ASM_LOAD8_REG_REG_OFFSET((as), (reg_dest), (reg_base), 0)
++#define ASM_LOAD8_REG_REG_OFFSET(as, reg_dest, reg_base, byte_offset) asm_aarch64_ldrb_reg_reg_offset((as), (reg_dest), (reg_base), (byte_offset))
++#define ASM_LOAD16_REG_REG(as, reg_dest, reg_base) ASM_LOAD16_REG_REG_OFFSET((as), (reg_dest), (reg_base), 0)
++#define ASM_LOAD16_REG_REG_OFFSET(as, reg_dest, reg_base, halfword_offset) asm_aarch64_ldrh_reg_reg_offset((as), (reg_dest), (reg_base), 2 * (halfword_offset))
++#define ASM_LOAD32_REG_REG(as, reg_dest, reg_base) ASM_LOAD32_REG_REG_OFFSET((as), (reg_dest), (reg_base), 0)
++#define ASM_LOAD32_REG_REG_OFFSET(as, reg_dest, reg_base, word_offset) asm_aarch64_ldr32_reg_reg_offset((as), (reg_dest), (reg_base), 4 * (word_offset))
++
++#define ASM_STORE_REG_REG_OFFSET(as, reg_value, reg_base, word_offset) asm_aarch64_str_reg_reg_offset((as), (reg_value), (reg_base), 8 * (word_offset))
++#define ASM_STORE8_REG_REG(as, reg_value, reg_base) ASM_STORE8_REG_REG_OFFSET((as), (reg_value), (reg_base), 0)
++#define ASM_STORE8_REG_REG_OFFSET(as, reg_value, reg_base, byte_offset) asm_aarch64_strb_reg_reg_offset((as), (reg_value), (reg_base), (byte_offset))
++#define ASM_STORE16_REG_REG(as, reg_value, reg_base) ASM_STORE16_REG_REG_OFFSET((as), (reg_value), (reg_base), 0)
++#define ASM_STORE16_REG_REG_OFFSET(as, reg_value, reg_base, halfword_offset) asm_aarch64_strh_reg_reg_offset((as), (reg_value), (reg_base), 2 * (halfword_offset))
++#define ASM_STORE32_REG_REG(as, reg_value, reg_base) ASM_STORE32_REG_REG_OFFSET((as), (reg_value), (reg_base), 0)
++#define ASM_STORE32_REG_REG_OFFSET(as, reg_value, reg_base, word_offset) asm_aarch64_str32_reg_reg_offset((as), (reg_value), (reg_base), 4 * (word_offset))
++
++#define ASM_LOAD8_REG_REG_REG(as, reg_dest, reg_base, reg_index) asm_aarch64_ldrb_reg_reg_reg((as), (reg_dest), (reg_base), (reg_index))
++#define ASM_LOAD16_REG_REG_REG(as, reg_dest, reg_base, reg_index) asm_aarch64_ldrh_reg_reg_reg((as), (reg_dest), (reg_base), (reg_index))
++#define ASM_LOAD32_REG_REG_REG(as, reg_dest, reg_base, reg_index) asm_aarch64_ldr32_reg_reg_reg((as), (reg_dest), (reg_base), (reg_index))
++#define ASM_STORE8_REG_REG_REG(as, reg_val, reg_base, reg_index) asm_aarch64_strb_reg_reg_reg((as), (reg_val), (reg_base), (reg_index))
++#define ASM_STORE16_REG_REG_REG(as, reg_val, reg_base, reg_index) asm_aarch64_strh_reg_reg_reg((as), (reg_val), (reg_base), (reg_index))
++#define ASM_STORE32_REG_REG_REG(as, reg_val, reg_base, reg_index) asm_aarch64_str32_reg_reg_reg((as), (reg_val), (reg_base), (reg_index))
++
++#endif // GENERIC_ASM_API
++
++#endif // MICROPY_INCLUDED_PY_ASMAARCH64_H
+diff --git a/py/compile.c b/py/compile.c
+index 263f456..e83647a 100644
+--- a/py/compile.c
++++ b/py/compile.c
+@@ -123,6 +123,8 @@ static const emit_method_table_t *emit_native_table[] = {
+ #define NATIVE_EMITTER(f) emit_native_xtensawin_##f
+ #elif MICROPY_EMIT_RV32
+ #define NATIVE_EMITTER(f) emit_native_rv32_##f
++#elif MICROPY_EMIT_AARCH64
++#define NATIVE_EMITTER(f) emit_native_aarch64_##f
+ #elif MICROPY_EMIT_NATIVE_DEBUG
+ #define NATIVE_EMITTER(f) emit_native_debug_##f
+ #else
+diff --git a/py/emit.h b/py/emit.h
+index 033ac9c..a6384f2 100644
+--- a/py/emit.h
++++ b/py/emit.h
+@@ -205,6 +205,7 @@ extern const emit_method_table_t emit_native_arm_method_table;
+ extern const emit_method_table_t emit_native_xtensa_method_table;
+ extern const emit_method_table_t emit_native_xtensawin_method_table;
+ extern const emit_method_table_t emit_native_rv32_method_table;
++extern const emit_method_table_t emit_native_aarch64_method_table;
+ extern const emit_method_table_t emit_native_debug_method_table;
+ 
+ extern const mp_emit_method_table_id_ops_t mp_emit_bc_method_table_load_id_ops;
+@@ -219,6 +220,7 @@ emit_t *emit_native_arm_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot,
+ emit_t *emit_native_xtensa_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot, uint *label_slot, mp_uint_t max_num_labels);
+ emit_t *emit_native_xtensawin_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot, uint *label_slot, mp_uint_t max_num_labels);
+ emit_t *emit_native_rv32_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot, uint *label_slot, mp_uint_t max_num_labels);
++emit_t *emit_native_aarch64_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot, uint *label_slot, mp_uint_t max_num_labels);
+ emit_t *emit_native_debug_new(mp_emit_common_t *emit_common, mp_obj_t *error_slot, uint *label_slot, mp_uint_t max_num_labels);
+ 
+ void emit_bc_set_max_num_labels(emit_t *emit, mp_uint_t max_num_labels);
+@@ -231,6 +233,7 @@ void emit_native_arm_free(emit_t *emit);
+ void emit_native_xtensa_free(emit_t *emit);
+ void emit_native_xtensawin_free(emit_t *emit);
+ void emit_native_rv32_free(emit_t *emit);
++void emit_native_aarch64_free(emit_t *emit);
+ void emit_native_debug_free(emit_t *emit);
+ 
+ void mp_emit_bc_start_pass(emit_t *emit, pass_kind_t pass, scope_t *scope);
+diff --git a/py/emitglue.c b/py/emitglue.c
+index 4b493c7..21155be 100644
+--- a/py/emitglue.c
++++ b/py/emitglue.c
+@@ -125,6 +125,12 @@ void mp_emit_glue_assign_native(mp_raw_code_t *rc, mp_raw_code_kind_t kind, cons
+         "mov r0, #0\n"
+         "mcr p15, 0, r0, c7, c7, 0\n" // invalidate I-cache and D-cache
+         : : : "r0", "cc");
++    #elif MICROPY_EMIT_AARCH64
++    #if !defined(__aarch64__)
++    #error "MICROPY_EMIT_AARCH64 can only be enabled when targeting AArch64"
++    #endif
++    // Flush the D-cache and invalidate the I-cache over the newly written code.
++    __builtin___clear_cache((void *)fun_data, (char *)fun_data + fun_len);
+     #elif defined(__riscv) && defined(MP_HAL_CLEAN_DCACHE)
+     // Flush the D-cache.
+     MP_HAL_CLEAN_DCACHE(fun_data, fun_len);
+diff --git a/py/emitnaarch64.c b/py/emitnaarch64.c
+new file mode 100644
+index 0000000..f6029d3
+--- /dev/null
++++ b/py/emitnaarch64.c
+@@ -0,0 +1,45 @@
++/*
++ * This file is part of the MicroPython project, http://micropython.org/
++ *
++ * The MIT License (MIT)
++ *
++ * Copyright (c) 2026 MicroPython Contributors
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++
++// AArch64 specific stuff
++
++#include "py/mpconfig.h"
++
++#if MICROPY_EMIT_AARCH64
++
++// This is defined so that the assembler exports generic assembler API macros
++#define GENERIC_ASM_API (1)
++#include "py/asmaarch64.h"
++
++// Word index of REG_LOCAL_1 (x19) in nlr_buf_t: nlr_push (py/nlraarch64.c)
++// stores regs[] = {lr, sp, x19..x29}, so x19 is regs[2] = word 2 + 2 = 4.
++#define NLR_BUF_IDX_LOCAL_1 (4)
++
++#define N_AARCH64 (1)
++#define EXPORT_FUN(name) emit_native_aarch64_##name
++#include "py/emitnative.c"
++
++#endif
+diff --git a/py/emitnative.c b/py/emitnative.c
+index 14f6423..277317b 100644
+--- a/py/emitnative.c
++++ b/py/emitnative.c
+@@ -59,7 +59,7 @@
+ #endif
+ 
+ // wrapper around everything in this file
+-#if N_X64 || N_X86 || N_THUMB || N_ARM || N_XTENSA || N_XTENSAWIN || N_RV32 || N_DEBUG
++#if N_X64 || N_X86 || N_THUMB || N_ARM || N_XTENSA || N_XTENSAWIN || N_RV32 || N_AARCH64 || N_DEBUG
+ 
+ // C stack layout for native functions:
+ //  0:                          nlr_buf_t [optional]
+@@ -2627,6 +2627,25 @@ static void emit_native_binary_op(emit_t *emit, mp_binary_op_t op) {
+                 default:
+                     break;
+             }
++            #elif N_AARCH64
++            asm_aarch64_cmp_reg_reg(emit->as, REG_ARG_2, reg_rhs);
++            static const uint ccs[6 + 6] = {
++                // unsigned
++                ASM_AARCH64_CC_LO,
++                ASM_AARCH64_CC_HI,
++                ASM_AARCH64_CC_EQ,
++                ASM_AARCH64_CC_LS,
++                ASM_AARCH64_CC_HS,
++                ASM_AARCH64_CC_NE,
++                // signed
++                ASM_AARCH64_CC_LT,
++                ASM_AARCH64_CC_GT,
++                ASM_AARCH64_CC_EQ,
++                ASM_AARCH64_CC_LE,
++                ASM_AARCH64_CC_GE,
++                ASM_AARCH64_CC_NE,
++            };
++            asm_aarch64_setcc_reg(emit->as, REG_RET, ccs[op_idx]);
+             #elif N_DEBUG
+             asm_debug_setcc_reg_reg_reg(emit->as, op_idx, REG_RET, REG_ARG_2, reg_rhs);
+             #else
+diff --git a/py/mpconfig.h b/py/mpconfig.h
+index c7c1efe..166528c 100644
+--- a/py/mpconfig.h
++++ b/py/mpconfig.h
+@@ -530,13 +530,18 @@ typedef uint64_t mp_uint_t;
+ #define MICROPY_EMIT_INLINE_RV32 (0)
+ #endif
+ 
++// Whether to emit AArch64 native code
++#ifndef MICROPY_EMIT_AARCH64
++#define MICROPY_EMIT_AARCH64 (0)
++#endif
++
+ // Whether to enable the human-readable native instructions emitter
+ #ifndef MICROPY_EMIT_NATIVE_DEBUG
+ #define MICROPY_EMIT_NATIVE_DEBUG (0)
+ #endif
+ 
+ // Convenience definition for whether any native emitter is enabled
+-#define MICROPY_EMIT_NATIVE (MICROPY_EMIT_X64 || MICROPY_EMIT_X86 || MICROPY_EMIT_THUMB || MICROPY_EMIT_ARM || MICROPY_EMIT_XTENSA || MICROPY_EMIT_XTENSAWIN || MICROPY_EMIT_RV32 || MICROPY_EMIT_NATIVE_DEBUG)
++#define MICROPY_EMIT_NATIVE (MICROPY_EMIT_X64 || MICROPY_EMIT_X86 || MICROPY_EMIT_THUMB || MICROPY_EMIT_ARM || MICROPY_EMIT_AARCH64 || MICROPY_EMIT_XTENSA || MICROPY_EMIT_XTENSAWIN || MICROPY_EMIT_RV32 || MICROPY_EMIT_NATIVE_DEBUG)
+ 
+ // Some architectures cannot read byte-wise from executable memory.  In this case
+ // the prelude for a native function (which usually sits after the machine code)
+diff --git a/py/persistentcode.h b/py/persistentcode.h
+index 23cb093..564c316 100644
+--- a/py/persistentcode.h
++++ b/py/persistentcode.h
+@@ -83,6 +83,10 @@
+         #else
+             #error "Unsupported RISC-V architecture."
+         #endif
++    #elif defined(__aarch64__)
++// AArch64 has no .mpy architecture ID (see issue #19386): native code
++// can be emitted at runtime, but native .mpy files cannot be loaded.
++        #error "AArch64 has no .mpy architecture ID; MICROPY_PERSISTENT_CODE_LOAD_NATIVE must be 0 (see issue #19386)"
+     #else
+         #error "Unsupported native architecture."
+     #endif
+diff --git a/py/py.cmake b/py/py.cmake
+index e423bf8..d547ca8 100644
+--- a/py/py.cmake
++++ b/py/py.cmake
+@@ -13,6 +13,7 @@ endif()
+ # All py/ source files
+ set(MICROPY_SOURCE_PY
+     ${MICROPY_PY_DIR}/argcheck.c
++    ${MICROPY_PY_DIR}/asmaarch64.c
+     ${MICROPY_PY_DIR}/asmarm.c
+     ${MICROPY_PY_DIR}/asmbase.c
+     ${MICROPY_PY_DIR}/asmrv32.c
+@@ -33,6 +34,7 @@ set(MICROPY_SOURCE_PY
+     ${MICROPY_PY_DIR}/emitinlinerv32.c
+     ${MICROPY_PY_DIR}/emitinlinethumb.c
+     ${MICROPY_PY_DIR}/emitinlinextensa.c
++    ${MICROPY_PY_DIR}/emitnaarch64.c
+     ${MICROPY_PY_DIR}/emitnarm.c
+     ${MICROPY_PY_DIR}/emitndebug.c
+     ${MICROPY_PY_DIR}/emitnrv32.c
+diff --git a/py/py.mk b/py/py.mk
+index 558f37d..a9fc83f 100644
+--- a/py/py.mk
++++ b/py/py.mk
+@@ -142,6 +142,8 @@ PY_CORE_O_BASENAME = $(addprefix py/,\
+ 	emitinlinethumb.o \
+ 	asmarm.o \
+ 	emitnarm.o \
++	asmaarch64.o \
++	emitnaarch64.o \
+ 	asmxtensa.o \
+ 	emitnxtensa.o \
+ 	emitinlinextensa.o \
+diff --git a/shared/runtime/gchelper_generic.c b/shared/runtime/gchelper_generic.c
+index e7d4623..4a67250 100644
+--- a/shared/runtime/gchelper_generic.c
++++ b/shared/runtime/gchelper_generic.c
+@@ -132,18 +132,24 @@ static void gc_helper_get_regs(gc_helper_regs_t arr) {
+ 
+ #elif defined(__aarch64__)
+ 
++// Fallback implementation, prefer gchelper_aarch64.s
++
+ static void gc_helper_get_regs(gc_helper_regs_t arr) {
+-    const register long x19 asm ("x19");
+-    const register long x20 asm ("x20");
+-    const register long x21 asm ("x21");
+-    const register long x22 asm ("x22");
+-    const register long x23 asm ("x23");
+-    const register long x24 asm ("x24");
+-    const register long x25 asm ("x25");
+-    const register long x26 asm ("x26");
+-    const register long x27 asm ("x27");
+-    const register long x28 asm ("x28");
+-    const register long x29 asm ("x29");
++    #ifdef __clang__
++    #pragma clang diagnostic push
++    #pragma clang diagnostic ignored "-Wuninitialized"
++    #endif
++    register long x19 asm ("x19");
++    register long x20 asm ("x20");
++    register long x21 asm ("x21");
++    register long x22 asm ("x22");
++    register long x23 asm ("x23");
++    register long x24 asm ("x24");
++    register long x25 asm ("x25");
++    register long x26 asm ("x26");
++    register long x27 asm ("x27");
++    register long x28 asm ("x28");
++    register long x29 asm ("x29");
+     arr[0] = x19;
+     arr[1] = x20;
+     arr[2] = x21;
+@@ -155,6 +161,9 @@ static void gc_helper_get_regs(gc_helper_regs_t arr) {
+     arr[8] = x27;
+     arr[9] = x28;
+     arr[10] = x29;
++    #ifdef __clang__
++    #pragma clang diagnostic pop
++    #endif
+ }
+ 
+ #elif defined(__riscv) && (__riscv_xlen <= 64)
+diff --git a/tests/micropython/native_const64.py b/tests/micropython/native_const64.py
+new file mode 100644
+index 0000000..8561550
+--- /dev/null
++++ b/tests/micropython/native_const64.py
+@@ -0,0 +1,55 @@
++@micropython.native
++def f_large_pos():
++    return 0x1234_5678_9ABC_DEF0
++
++
++@micropython.native
++def f_large_neg():
++    return -0x7FFF_FFFF_FFFF_FFFF
++
++
++@micropython.native
++def f_shift16():
++    return 1 << 16
++
++
++@micropython.native
++def f_shift32():
++    return 1 << 32
++
++
++@micropython.native
++def f_shift48():
++    return 1 << 48
++
++
++@micropython.native
++def f_mixed():
++    # Stay within signed 64-bit so "long long" bigint targets also run this.
++    a = 0x0000_FFFF_0000_0000
++    b = 0x7FFF_0000_0000_0000
++    return a | b
++
++
++@micropython.native
++def f_many_locals():
++    a = 1
++    b = 2
++    c = 3
++    d = 4
++    e = 5
++    f = 6
++    g = 7
++    h = 8
++    i = 9
++    j = 10
++    return a + b + c + d + e + f + g + h + i + j
++
++
++print(hex(f_large_pos()))
++print(hex(f_large_neg()))
++print(hex(f_shift16()))
++print(hex(f_shift32()))
++print(hex(f_shift48()))
++print(hex(f_mixed()))
++print(f_many_locals())
+diff --git a/tests/micropython/native_const64.py.exp b/tests/micropython/native_const64.py.exp
+new file mode 100644
+index 0000000..e08501c
+--- /dev/null
++++ b/tests/micropython/native_const64.py.exp
+@@ -0,0 +1,7 @@
++0x123456789abcdef0
++-0x7fffffffffffffff
++0x10000
++0x100000000
++0x1000000000000
++0x7fffffff00000000
++55
+diff --git a/tests/micropython/native_deep_stack.py b/tests/micropython/native_deep_stack.py
+new file mode 100644
+index 0000000..72328fa
+--- /dev/null
++++ b/tests/micropython/native_deep_stack.py
+@@ -0,0 +1,25 @@
++# Exercise addressing a deep value-stack slot in a native function: with ~530
++# pending tuple items, the trailing inner(1) call builds a frame address
++# beyond the 12-bit scaled ADD immediate -- on AArch64 the shifted-ADD-pair
++# path of asm_aarch64_mov_reg_local_addr().  inner() needs >=1 argument:
++# zero-arg calls skip stack-pointer materialisation.  All targets (including
++# bytecode fallback) print the same tuple length.
++
++NUM_ITEMS = 530  # deep enough that the slot address exceeds 4095 bytes
++
++
++def make(n):
++    src = "@micropython.native\ndef inner(x):\n    return x\n\n"
++    src += "@micropython.native\ndef f():\n"
++    src += "    return len((" + ", ".join(str(i) for i in range(n)) + ", inner(1)))\n"
++    return src
++
++
++try:
++    exec(make(NUM_ITEMS))
++except (MemoryError, NotImplementedError):
++    # Some targets do not have enough heap to compile a function this large.
++    print("SKIP")
++    raise SystemExit
++
++print(f())
+diff --git a/tests/micropython/native_deep_stack.py.exp b/tests/micropython/native_deep_stack.py.exp
+new file mode 100644
+index 0000000..78b122b
+--- /dev/null
++++ b/tests/micropython/native_deep_stack.py.exp
+@@ -0,0 +1 @@
++531
+diff --git a/tests/micropython/viper_const64.py b/tests/micropython/viper_const64.py
+new file mode 100644
+index 0000000..4185ea7
+--- /dev/null
++++ b/tests/micropython/viper_const64.py
+@@ -0,0 +1,124 @@
++# Test large integer constants in viper mode.  Viper's "int" is the machine
++# word, so wider constants raise ViperTypeError; compiling via exec() lets
++# 32-bit targets skip instead of failing.
++
++try:
++    exec(
++        """
++@micropython.viper
++def v_add(a: int, b: int) -> int:
++    return a + b
++
++
++@micropython.viper
++def v_sub(a: int, b: int) -> int:
++    return a - b
++
++
++@micropython.viper
++def v_mul(a: int, b: int) -> int:
++    return a * b
++
++
++@micropython.viper
++def v_large_const() -> int:
++    return 0x1234_5678_9ABC_DEF0
++
++
++@micropython.viper
++def v_neg_large() -> int:
++    return -0x7FFF_FFFF_FFFF
++
++
++@micropython.viper
++def v_shift_left(a: int, b: int) -> int:
++    return a << b
++
++
++@micropython.viper
++def v_shift_right(a: int, b: int) -> int:
++    return a >> b
++
++
++@micropython.viper
++def v_and(a: int, b: int) -> int:
++    return a & b
++
++
++@micropython.viper
++def v_or(a: int, b: int) -> int:
++    return a | b
++
++
++@micropython.viper
++def v_xor(a: int, b: int) -> int:
++    return a ^ b
++
++
++@micropython.viper
++def v_compare(a: int, b: int) -> bool:
++    return a > b
++
++
++@micropython.viper
++def v_many_params(a: int, b: int, c: int, d: int) -> int:
++    return a + b + c + d
++
++
++@micropython.viper
++def v_neg1() -> int:
++    # 0xffffffffffffffff: every halfword is 0xffff -> single MOVN #0.
++    return -1
++
++
++@micropython.viper
++def v_neg64k() -> int:
++    # 0xffffffffffff0000: exactly one halfword is not 0xffff -> single MOVN.
++    return -65536
++
++
++@micropython.viper
++def v_movn_mix() -> int:
++    # 0xffffffffa987edcc: general case -> MOVN base + one MOVK.
++    return -0xA987EDCC
++
++
++@micropython.viper
++def v_movz_sparse() -> int:
++    # 0x1234000056780000: MOVZ base skips the zero low halfword.
++    return 0x1234000056780000
++
++
++@micropython.viper
++def v_u_lt(a: uint, b: uint) -> bool:
++    return a < b
++
++
++@micropython.viper
++def v_u_ge(a: uint, b: uint) -> bool:
++    return a >= b
++"""
++    )
++except ViperTypeError:
++    print("SKIP")
++    raise SystemExit
++
++print(v_add(100, 200))
++print(v_sub(500, 300))
++print(v_mul(7, 8))
++print(hex(v_large_const()))
++print(hex(v_neg_large()))
++print(hex(v_shift_left(1, 40)))
++print(hex(v_shift_right(0xFF00, 8)))
++print(hex(v_and(0xFF, 0x0F)))
++print(hex(v_or(0xF0, 0x0F)))
++print(hex(v_xor(0xAA, 0x55)))
++print(v_compare(10, 5))
++print(v_compare(5, 10))
++print(v_many_params(1, 2, 3, 4))
++print(hex(v_neg1()))
++print(hex(v_neg64k()))
++print(hex(v_movn_mix()))
++print(hex(v_movz_sparse()))
++# uint comparisons use small positive values: same output under bytecode fallback.
++print(v_u_lt(3, 9), v_u_lt(9, 3), v_u_ge(9, 3))
+diff --git a/tests/micropython/viper_const64.py.exp b/tests/micropython/viper_const64.py.exp
+new file mode 100644
+index 0000000..0d1063f
+--- /dev/null
++++ b/tests/micropython/viper_const64.py.exp
+@@ -0,0 +1,18 @@
++300
++200
++56
++0x123456789abcdef0
++-0x7fffffffffff
++0x10000000000
++0xff
++0xf
++0xff
++0xff
++True
++False
++10
++-0x1
++-0x10000
++-0xa987edcc
++0x1234000056780000
++True False True
+diff --git a/tests/micropython/viper_many_locals.py b/tests/micropython/viper_many_locals.py
+new file mode 100644
+index 0000000..16f68b3
+--- /dev/null
++++ b/tests/micropython/viper_many_locals.py
+@@ -0,0 +1,17 @@
++# Test that a native method with many locals compiles, exercising the large
++# stack-adjustment path (AArch64 needs >511 locals).  Compiled but not called,
++# so no large C stack frame is needed.
++
++code = "@micropython.viper\ndef f() -> int:\n"
++for i in range(520):
++    code += "    v%d = %d\n" % (i, i)
++code += "    return v0 + v1"
++
++try:
++    exec(code)
++except (MemoryError, NotImplementedError):
++    # Emitters may cap the locals count, or lack heap to compile this.
++    print("SKIP")
++    raise SystemExit
++
++print("compiled ok")
+diff --git a/tests/micropython/viper_many_locals.py.exp b/tests/micropython/viper_many_locals.py.exp
+new file mode 100644
+index 0000000..9d40185
+--- /dev/null
++++ b/tests/micropython/viper_many_locals.py.exp
+@@ -0,0 +1 @@
++compiled ok
+diff --git a/tests/micropython/viper_many_locals_call.py b/tests/micropython/viper_many_locals_call.py
+new file mode 100644
+index 0000000..4d3f5a4
+--- /dev/null
++++ b/tests/micropython/viper_many_locals_call.py
+@@ -0,0 +1,47 @@
++# Regression test: a native/viper function whose frame exceeds the 12-bit SUB
++# immediate must still get its frame allocated.  asm_aarch64_entry() used to
++# fall back to "sub sp, sp, x11", but R31 in SUB (shifted register) is XZR,
++# not SP, so sp never moved and the locals overwrote the saved registers.
++#
++# The threshold is 511 locals: (511 * 8 + 15) & ~15 == 4096.  Unlike
++# viper_many_locals.py (compile only), the functions here are actually called.
++
++
++def make(n_locals):
++    src = "@micropython.viper\ndef f() -> int:\n"
++    for i in range(n_locals):
++        src += "    v%d = %d\n" % (i, i + 1)
++    # Read both ends of the frame; with no frame allocated they alias the
++    # saved registers.
++    src += "    return v0 + v%d\n" % (n_locals - 1)
++    return src
++
++
++# Probe with the largest function first: emitters may cap the locals count or
++# lack the heap for it.  On failure, skip the whole test with one "SKIP" line
++# so the output is identical on every target.  The probe only compiles, so it
++# does not need the large C stack frame.
++try:
++    exec(make(1000), {})
++except (MemoryError, NotImplementedError):
++    print("SKIP")
++    raise SystemExit
++
++
++def run(n_locals):
++    g = {}
++    exec(make(n_locals), g)
++    got = g["f"]()
++    print(n_locals, got == n_locals + 1)
++
++
++# 510 locals -> 4080 byte frame: still a single "sub sp, sp, #imm"
++run(510)
++# 511 locals -> 4096 byte frame: the first size that cannot use imm12
++run(511)
++# 512 locals -> 4096 byte frame (same size, different local count)
++run(512)
++# 520 locals -> 4160 byte frame, matching viper_many_locals.py
++run(520)
++# 1000 locals -> 8000 byte frame: high part plus a non-zero low part
++run(1000)
+diff --git a/tests/micropython/viper_many_locals_call.py.exp b/tests/micropython/viper_many_locals_call.py.exp
+new file mode 100644
+index 0000000..c6bca7c
+--- /dev/null
++++ b/tests/micropython/viper_many_locals_call.py.exp
+@@ -0,0 +1,5 @@
++510 True
++511 True
++512 True
++520 True
++1000 True
+diff --git a/tests/micropython/viper_ptr_large_offset.py b/tests/micropython/viper_ptr_large_offset.py
+new file mode 100644
+index 0000000..e0d7c69
+--- /dev/null
++++ b/tests/micropython/viper_ptr_large_offset.py
+@@ -0,0 +1,164 @@
++# test large and negative constant offsets for ptr8/ptr16/ptr32 in viper mode,
++# covering the unscaled (LDUR/STUR) and materialised-offset emitter paths
++
++
++@micropython.viper
++def load8_large(src: ptr8) -> int:
++    return src[4096]
++
++
++@micropython.viper
++def load8_index(src: ptr8, i: int) -> int:
++    return src[i]
++
++
++@micropython.viper
++def store8_large(dest: ptr8, val: int):
++    dest[4096] = val
++
++
++@micropython.viper
++def store8_index(dest: ptr8, i: int, val: int):
++    dest[i] = val
++
++
++@micropython.viper
++def load16_large(src: ptr16) -> int:
++    return src[4096]
++
++
++@micropython.viper
++def load16_index(src: ptr16, i: int) -> int:
++    return src[i]
++
++
++@micropython.viper
++def store16_large(dest: ptr16, val: int):
++    dest[4096] = val
++
++
++@micropython.viper
++def store16_index(dest: ptr16, i: int, val: int):
++    dest[i] = val
++
++
++@micropython.viper
++def load32_large(src: ptr32) -> int:
++    return src[4096]
++
++
++@micropython.viper
++def load32_index(src: ptr32, i: int) -> int:
++    return src[i]
++
++
++@micropython.viper
++def store32_large(dest: ptr32, val: int):
++    dest[4096] = val
++
++
++@micropython.viper
++def store32_index(dest: ptr32, i: int, val: int):
++    dest[i] = val
++
++
++@micropython.viper
++def load8_neg(src: ptr8) -> int:
++    # small negative constant offset (uses the unscaled-offset form)
++    return src[-1]
++
++
++@micropython.viper
++def load8_neg_large(src: ptr8) -> int:
++    # negative constant offset beyond the unscaled range
++    return src[-300]
++
++
++@micropython.viper
++def store8_neg(dest: ptr8, val: int):
++    dest[-1] = val
++
++
++@micropython.viper
++def load32_neg(src: ptr32) -> int:
++    return src[-1]
++
++
++@micropython.viper
++def load16_neg(src: ptr16) -> int:
++    # small negative constant offset for a halfword (unscaled-offset form)
++    return src[-1]
++
++
++@micropython.viper
++def store16_neg(dest: ptr16, val: int):
++    dest[-1] = val
++
++
++@micropython.viper
++def store32_neg(dest: ptr32, val: int):
++    dest[-1] = val
++
++
++buf8 = bytearray(4096 + 16)
++for i in range(len(buf8)):
++    buf8[i] = i & 0xFF
++
++print(hex(load8_large(buf8)))
++print(hex(load8_index(buf8, 4096)))
++store8_large(buf8, 0xAB)
++print(hex(buf8[4096]))
++store8_index(buf8, 4097, 0xCD)
++print(hex(buf8[4097]))
++
++buf16 = bytearray(4096 * 2 + 16)
++for i in range(len(buf16)):
++    buf16[i] = i & 0xFF
++
++print(hex(load16_large(buf16)))
++print(hex(load16_index(buf16, 4096)))
++store16_large(buf16, 0xBEEF)
++print(hex(buf16[4096 * 2]), hex(buf16[4096 * 2 + 1]))
++store16_index(buf16, 4097, 0xDEAD)
++print(hex(buf16[4097 * 2]), hex(buf16[4097 * 2 + 1]))
++
++buf32 = bytearray(4096 * 4 + 16)
++for i in range(len(buf32)):
++    buf32[i] = i & 0xFF
++
++print(hex(load32_large(buf32)))
++print(hex(load32_index(buf32, 4096)))
++store32_large(buf32, 0xDEADBEEF)
++print(
++    hex(buf32[4096 * 4]),
++    hex(buf32[4096 * 4 + 1]),
++    hex(buf32[4096 * 4 + 2]),
++    hex(buf32[4096 * 4 + 3]),
++)
++store32_index(buf32, 4097, 0xCAFEBABE)
++print(
++    hex(buf32[4097 * 4]),
++    hex(buf32[4097 * 4 + 1]),
++    hex(buf32[4097 * 4 + 2]),
++    hex(buf32[4097 * 4 + 3]),
++)
++
++# negative constant offsets: pass a memoryview slice so that src[-1] etc.
++# stay within the underlying buffer
++mv8 = memoryview(buf8)
++print(hex(load8_neg(mv8[100:])))
++print(hex(load8_neg_large(mv8[400:])))
++store8_neg(mv8[200:], 0x5A)
++print(hex(buf8[199]))
++
++mv32 = memoryview(buf32)
++print(hex(load32_neg(mv32[8:])))
++
++mv16 = memoryview(buf16)
++# bytes 198/199 still hold their initial values (198 & 0xFF, 199 & 0xFF)
++print(hex(load16_neg(mv16[200:])))
++store16_neg(mv16[400:], 0x1234)
++print(hex(buf16[398]), hex(buf16[399]))
++# word at bytes 12..15 of buf32 still holds its initial values here
++store32_neg(mv32[16:], 0x0BADF00D)
++print(hex(buf32[12]), hex(buf32[13]), hex(buf32[14]), hex(buf32[15]))
+diff --git a/tests/micropython/viper_ptr_large_offset.py.exp b/tests/micropython/viper_ptr_large_offset.py.exp
+new file mode 100644
+index 0000000..14b1be7
+--- /dev/null
++++ b/tests/micropython/viper_ptr_large_offset.py.exp
+@@ -0,0 +1,19 @@
++0x0
++0x0
++0xab
++0xcd
++0x100
++0x100
++0xef 0xbe
++0xad 0xde
++0x3020100
++0x3020100
++0xef 0xbe 0xad 0xde
++0xbe 0xba 0xfe 0xca
++0x63
++0x64
++0x5a
++0x7060504
++0xc7c6
++0x34 0x12
++0xd 0xf0 0xad 0xb
+diff --git a/tests/micropython/viper_too_many_locals.py b/tests/micropython/viper_too_many_locals.py
+new file mode 100644
+index 0000000..3160753
+--- /dev/null
++++ b/tests/micropython/viper_too_many_locals.py
+@@ -0,0 +1,23 @@
++# Test that native emitters report a clean error when a function has more
++# locals than the emitter can address: on AArch64 the scaled 12-bit LDR/STR
++# immediate caps slots at 4096, so 4097 locals must raise NotImplementedError
++# (Thumb caps at 511; small targets may raise MemoryError -- all SKIP).
++# Targets that accept it print "compiled ok"; the function is never called,
++# so no ~32 KiB C stack frame is needed.
++
++NUM_LOCALS = 4097  # first local count whose slot index exceeds the AArch64 limit
++
++# Locals are assigned from the runtime argument, not immediates: the emitter
++# lazily folds immediates and would never touch the high slots otherwise.
++try:
++    code = "@micropython.viper\ndef f(a: int) -> int:\n"
++    code += "".join("    v%d = a\n" % i for i in range(NUM_LOCALS))
++    code += "    return v0 + v%d\n" % (NUM_LOCALS - 1)
++    exec(code)
++except (MemoryError, NotImplementedError):
++    # Even building the source can exhaust the heap on small targets: join()
++    # materialises 4097 line strings (~300 KiB peak) before compiling starts.
++    print("SKIP")
++    raise SystemExit
++
++print("compiled ok")
+diff --git a/tests/micropython/viper_too_many_locals.py.exp b/tests/micropython/viper_too_many_locals.py.exp
+new file mode 100644
+index 0000000..9d40185
+--- /dev/null
++++ b/tests/micropython/viper_too_many_locals.py.exp
+@@ -0,0 +1 @@
++compiled ok

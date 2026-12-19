@@ -28,6 +28,10 @@
 //   fb.sblit(src, dx, dy, dw, dh, mode=1, clip_y)  # scaled (nearest) blit,
 //                                                   # mirrored if dw/dh < 0
 //
+// An FB is also a buffer over its back buffer's pixels (fb.stride bytes per
+// row), so @micropython.viper code can draw with ptr32(fb). Such writes are not
+// tracked: on the screen FB, call fb.dirty(x, y, w, h) or show(True) after them.
+//
 // For the racer (racer.c): fb.road(...) paints a pseudo-3D road and
 // fb.precip(...) rain or snow; see there.
 
@@ -929,6 +933,23 @@ static mp_obj_t fbdev_sblit(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_sblit_obj, 6, 8, fbdev_sblit);
 
+// dirty(x, y, w, h): have the next show() copy this rectangle (clipped), for
+// pixels written through the buffer interface.
+static mp_obj_t fbdev_dirty(size_t n_args, const mp_obj_t *args) {
+    fbdev_obj_t *s = get_fb(args[0]);
+    int x0 = mp_obj_get_int(args[1]), y0 = mp_obj_get_int(args[2]);
+    int x1 = x0 + mp_obj_get_int(args[3]), y1 = y0 + mp_obj_get_int(args[4]);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > s->width) x1 = s->width;
+    if (y1 > s->height) y1 = s->height;
+    if (x1 > x0 && y1 > y0) {
+        mark(s, x0, y0, x1, y1);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_dirty_obj, 5, 5, fbdev_dirty);
+
 // show(full=False): copy the changed rectangle (or everything) to the screen.
 static mp_obj_t fbdev_show(size_t n_args, const mp_obj_t *args) {
     fbdev_obj_t *s = get_fb(args[0]);
@@ -1010,8 +1031,22 @@ static void fbdev_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
         case MP_QSTR_width: dest[0] = mp_obj_new_int(s->width); return;
         case MP_QSTR_height: dest[0] = mp_obj_new_int(s->height); return;
         case MP_QSTR_bpp: dest[0] = mp_obj_new_int(s->bpp); return;
+        case MP_QSTR_stride: dest[0] = mp_obj_new_int(s->stride); return;
         default: dest[1] = MP_OBJ_SENTINEL; return; // methods
     }
+}
+
+// The buffer interface: the back buffer's bytes (read and write).
+static mp_int_t fbdev_get_buffer(mp_obj_t self_in, mp_buffer_info_t *bufinfo, mp_uint_t flags) {
+    (void)flags;
+    fbdev_obj_t *s = MP_OBJ_TO_PTR(self_in);
+    if (s->back == NULL) {
+        return 1; // closed
+    }
+    bufinfo->buf = s->back;
+    bufinfo->len = (size_t)s->stride * s->height;
+    bufinfo->typecode = 'B';
+    return 0;
 }
 
 static const mp_rom_map_elem_t fbdev_locals_table[] = {
@@ -1033,6 +1068,7 @@ static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_blend), MP_ROM_PTR(&fbdev_blend_obj) },
     { MP_ROM_QSTR(MP_QSTR_road), MP_ROM_PTR(&fbdev_road_obj) },
     { MP_ROM_QSTR(MP_QSTR_precip), MP_ROM_PTR(&fbdev_precip_obj) },
+    { MP_ROM_QSTR(MP_QSTR_dirty), MP_ROM_PTR(&fbdev_dirty_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },
     { MP_ROM_QSTR(MP_QSTR_save_ppm), MP_ROM_PTR(&fbdev_save_ppm_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&fbdev_close_obj) },
@@ -1045,6 +1081,7 @@ static MP_DEFINE_CONST_OBJ_TYPE(
     MP_TYPE_FLAG_NONE,
     make_new, fbdev_make_new,
     attr, fbdev_attr,
+    buffer, fbdev_get_buffer,
     locals_dict, &fbdev_locals
     );
 
