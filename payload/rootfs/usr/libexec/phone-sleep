@@ -15,6 +15,8 @@
 #
 # What goes off, and what it is worth on battery (README, "Power"):
 #   modem and its USB host   about 70 mW   (modem-up sleep)
+#   second CPU core          about 40 mW   (offline, which powers it down;
+#                            a suspend to idle alone only stops its clock)
 #   display panel            about 70 mW   (sleep-in; needs a reset to wake)
 #                            OFF unless /data/var/panel-sleep holds 1: after
 #                            a suspend the panel comes back with the picture
@@ -37,6 +39,15 @@ TOUCH_DEV=spi2.0
 BAT=/sys/class/power_supply/battery
 # The panel is left alone unless /data/var/panel-sleep holds 1.
 PANEL=$(cat /data/var/panel-sleep 2>/dev/null || echo 0)
+
+# Every core but the first, offline (0) or back online (1). A kernel that
+# cannot take a core offline refuses, and the core stays as it is.
+cores() {
+    for c in /sys/devices/system/cpu/cpu[1-9]*/online; do
+        [ -e "$c" ] && echo "$1" > "$c" 2>/dev/null
+    done
+    return 0
+}
 
 rd() { busybox devmem $((DSI + $1)) 32; }
 wr() { busybox devmem $((DSI + $1)) 32 "$2"; }
@@ -85,6 +96,7 @@ if [ "$panel" = 1 ]; then
     panel_sleep
 fi
 
+cores 0
 [ -z "${PRE:-}" ] || sh -c "$PRE"
 t0=$(date +%s)
 q0=$(cat $BAT/charge_now 2>/dev/null)
@@ -94,6 +106,7 @@ ua=$(cat $BAT/current_now 2>/dev/null)
 uv=$(cat $BAT/voltage_now 2>/dev/null)
 echo "slept $(( $(date +%s) - t0 )) s; $(( ${ua:-0} / 1000 )) mA at $(( ${uv:-0} / 1000 )) mV at the wake-up; charge ${q0:-?} -> $(cat $BAT/charge_now 2>/dev/null) uAh" > /run/phone-sleep.last
 [ -z "${POST:-}" ] || sh -c "$POST"
+cores 1
 
 if [ "$panel" = 1 ]; then
     panel_wake

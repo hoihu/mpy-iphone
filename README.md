@@ -414,8 +414,13 @@ battery.
 | Home page, backlight 40 %, GPS searching | 251 mA at 3.83 V | 0.96 W |
 | Display off, awake | 220 mA at 3.81 V | 0.84 W |
 | Suspended, modem on | 172 mA at 3.7 V | 0.64 W |
-| Suspended, modem and its USB host off (the default) | 154 mA at 3.7 V | 0.57 W |
+| Suspended, modem and its USB host off | 154 mA at 3.7 V | 0.57 W |
 | Suspended, panel asleep too (off by default) | 121 mA at 4.25 V | 0.51 W |
+| Suspended, modem off, kernel of 2026-12-20 | 121 mA at 4.08 V | 0.49 W |
+| The same with the second core offline (the default) | 111 mA at 4.08 V | 0.45 W |
+
+The last two rows are on Orchard's kernel of 2026-12-20, one sleep each (11
+and 5 minutes); the rows above them were measured on the kernel before it.
 
 Awake:
 
@@ -431,6 +436,11 @@ Asleep:
 
 - The floor is high because the A8 under Linux only clock-gates idle CPUs;
   there is no suspend-to-RAM.
+- Second core: 40 mW. Since the kernel of 2026-12-20 a core that is taken
+  offline is powered down, and comes back in a few milliseconds;
+  `phone-sleep` does that around the suspend, which by itself leaves the
+  core clock-gated. Awake and idle, on the cable, the core offline was worth
+  about 70 mW (17 to 20 mA, with 10 mA of noise); nothing uses that yet.
 - Modem: 70 mW, but only together with its USB host controller. Off alone
   it cost more (about 200 mA) and woke 3 s slower.
 - Display panel in sleep-in (DCS `0x28`, `0x10`): 70 mW, but off by default
@@ -452,6 +462,8 @@ Asleep:
   entries of Apple's device tree checked).
 - Open: without a cable the kernel still keeps the USB PHY powered through
   the sleep.
+- Since the kernel of 2026-12-20 USB wakes the phone: plugging the cable in,
+  or traffic from the computer it is plugged into.
 - Not tested: sleep with the camera driver loaded.
 
 Measuring:

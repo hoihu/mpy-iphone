@@ -8,9 +8,10 @@
 #
 # It arms a logger on the phone and then waits. You:
 #   1. unplug the cable; one short buzz, about 20 s later, says the phone
-#      is asleep now
+#      is asleep now (0.2 s: easy to miss, so go by the clock)
 #   2. leave it for five minutes or more (longer is more exact)
-#   3. press Home (only Home and Power wake it); a long buzz says it is done
+#   3. press Home (Home, Power and, since the kernel of 2026-12-20, the
+#      cable going back in wake it: Home first); a long buzz says it is done
 #   4. plug the cable back in: the result is printed here
 #
 # The sleep is the app's own (payload/rootfs/usr/libexec/phone-sleep), with
