@@ -1,0 +1,49 @@
+From 2858c879d9f847599876a3fbe397dc3ea8b31017 Mon Sep 17 00:00:00 2001
+From: mpy <mpy@localhost>
+Date: Sat, 19 Dec 2026 22:50:06 +0100
+Subject: [PATCH 10/13] regulator: apple-pmic-touch: add the D2186 camera
+ autofocus LDO
+
+The lens actuator's supply of the iPhone 6's rear camera (pmuL(0x413),
+register 0x80 bit 6), by Tom Ballard, from OrchardLinux/linux 03f75e7d6b.
+---
+ drivers/regulator/apple-pmic-touch-regulator.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/regulator/apple-pmic-touch-regulator.c b/drivers/regulator/apple-pmic-touch-regulator.c
+index 9676a7cbe..3d2600097 100644
+--- a/drivers/regulator/apple-pmic-touch-regulator.c
++++ b/drivers/regulator/apple-pmic-touch-regulator.c
+@@ -136,6 +136,18 @@ static const struct regulator_desc apple_d2186_touch_core = {
+ 	.disable_val = 0,
+ };
+ 
++/* D2186 camera autofocus VCM LDO (pmuL(0x413), idx 19, reg 0x80 bit 6). */
++static const struct regulator_desc apple_d2186_cam_focus = {
++	.name = "d2186-cam-focus",
++	.ops = &apple_pmic_touch_regulator_ops,
++	.type = REGULATOR_VOLTAGE,
++	.owner = THIS_MODULE,
++	.enable_reg = 0x80,
++	.enable_mask = 0x40,
++	.enable_val = 0x40,
++	.disable_val = 0,
++};
++
+ static const struct regulator_desc apple_adelyn_touch_core = {
+ 	.name = "adelyn-touch-core",
+ 	.ops = &apple_pmic_touch_regulator_ops,
+@@ -345,6 +357,10 @@ static const struct of_device_id apple_pmic_touch_regulator_of_match[] = {
+ 		.compatible = "apple,d2186-touch-core-regulator",
+ 		.data = &apple_d2186_touch_core,
+ 	},
++	{
++		.compatible = "apple,d2186-cam-focus-regulator",
++		.data = &apple_d2186_cam_focus,
++	},
+ 	{
+ 		.compatible = "apple,adelyn-touch-core-regulator",
+ 		.data = &apple_adelyn_touch_core,
+-- 
+2.50.1 (Apple Git-155)
+

@@ -9,6 +9,9 @@ M1N1_BIN=${M1N1_BIN:-$repo/vendor/m1n1/m1n1.bin}
 # 6 modem). tools/kernel.sh prepares it in build/linux; without it the build
 # uses Orchard's published kernel.
 KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
+# The camera ISP's firmware, fetched by tools/camera-fw.sh (shared by all
+# checkouts of this repository).
+CAMERA_FW=${CAMERA_FW:-$HOME/Library/Caches/mpy-iphone/isp-s5l8960x.bin}
 kernel_args() {
     if [ -e "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
 }

@@ -39,6 +39,16 @@ if [ -f "$sio" ]; then
     mkdir -p "$root/lib/firmware/apple"
     install -m 644 "$sio" "$root/lib/firmware/apple/t7000-smartio.bin"
 fi
+# The camera ISP's firmware (1.3 MB packed), fetched once from Apple's restore
+# image. Without it the cameras do not start.
+fw=$("$repo/tools/camera-fw.sh") || fw=
+if [ -n "$fw" ]; then
+    mkdir -p "$root/lib/firmware/apple"
+    install -m 644 "$fw" "$root/lib/firmware/apple/isp-s5l8960x.bin"
+else
+    echo "stage: no camera firmware (tools/camera-fw.sh failed); the image goes without" >&2
+    rm -f "$root/lib/firmware/apple/isp-s5l8960x.bin"
+fi
 if [ -f "$repo/secrets/wpa_supplicant.conf" ]; then
     install -m 600 "$repo/secrets/wpa_supplicant.conf" "$root/etc/wpa_supplicant.conf"
 else

@@ -1,0 +1,45 @@
+From dc6a7eb73cce8c62fb8cf7c4eeec94bf95ca27f3 Mon Sep 17 00:00:00 2001
+From: mpy <mpy@localhost>
+Date: Sun, 20 Dec 2026 10:48:38 +0100
+Subject: [PATCH] media: apple: t8010-isp: the iPhone 6 has the 6 Plus's
+ sensors and modes
+
+The iPhone 6's ISP firmware reports sensor 0x237 for the rear camera and
+0x190 for the front one, the 6 Plus's IMX237 and IMX190. The driver gave
+the iPhone 6 (platform 0x2a) the A7's mode table for want of knowing its
+sensor: every size streamed, but as a cut-out of the middle of a preset of
+another size, so 1280x720 and 1296x972 showed about half the field of view.
+
+Use the 6 Plus's table for platform 0x2a. On an iPhone 6 every size of
+both cameras then streams with the full field of view, and the rear
+camera gains 3264x2448.
+---
+ drivers/media/platform/apple/isp/t8010_isp.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/apple/isp/t8010_isp.c b/drivers/media/platform/apple/isp/t8010_isp.c
+index 6ee0b1da4..075cda69e 100644
+--- a/drivers/media/platform/apple/isp/t8010_isp.c
++++ b/drivers/media/platform/apple/isp/t8010_isp.c
+@@ -5331,12 +5331,15 @@ static const struct isp_cam isp_t7000_n56_cams[] = {
+ 
+ /*
+  * The tables are chosen by the ADT isp sensor-type. The iPhone 6 (N61)
+- * reports 0x2a, not the 6 Plus's 0x1a (t7000-n61.dts, t7000-n56.dts), and
+- * which sensor that is, with which presets, is not known: it keeps the A7's
+- * table, which streams on it, until its sensor's presets are read.
++ * reports 0x2a, not the 6 Plus's 0x1a (t7000-n61.dts, t7000-n56.dts), but
++ * has the same sensors: its firmware names the rear one 0x237 and the front
++ * one 0x190, as on the 6 Plus. With the A7's table its pictures were cut
++ * out of the middle of presets of another size; with the 6 Plus's they show
++ * the whole field of view, and 3264x2448 streams.
+  */
+ static const struct isp_board isp_t7000_boards[] = {
+ 	{ 0x1a, isp_t7000_n56_cams, ARRAY_SIZE(isp_t7000_n56_cams) },
++	{ 0x2a, isp_t7000_n56_cams, ARRAY_SIZE(isp_t7000_n56_cams) },
+ };
+ 
+ static const struct isp_soc isp_t7000 = {
+-- 
+2.50.1 (Apple Git-155)
+
