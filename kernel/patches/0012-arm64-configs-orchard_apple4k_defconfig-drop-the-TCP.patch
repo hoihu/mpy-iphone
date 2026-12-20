@@ -1,0 +1,33 @@
+From 3fcdfbfea6c658694fe02aeece40715534c1d969 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Sun, 20 Dec 2026 19:01:44 +0100
+Subject: [PATCH 12/13] arm64: configs: orchard_apple4k_defconfig: drop the
+ TCPMSS target
+
+net/netfilter has xt_TCPMSS.c (the target) and xt_tcpmss.c (the match),
+and their headers likewise. A checkout on a file system that ignores case,
+as macOS has by default, holds one file for each pair, so the target
+cannot be built from it: "No rule to make target
+'net/netfilter/xt_TCPMSS.o'". This kernel is built from such a checkout,
+and nothing on the phone clamps the MSS.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ arch/arm64/configs/orchard_apple4k_defconfig | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
+index 5ab6ab921..e0bbc9ec2 100644
+--- a/arch/arm64/configs/orchard_apple4k_defconfig
++++ b/arch/arm64/configs/orchard_apple4k_defconfig
+@@ -198,7 +198,6 @@ CONFIG_NETFILTER_XT_TARGET_CHECKSUM=y
+ CONFIG_NETFILTER_XT_TARGET_LOG=y
+ CONFIG_NETFILTER_XT_NAT=y
+ CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+-CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
+ CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+ CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
+ CONFIG_NETFILTER_XT_MATCH_IPVS=m
+-- 
+2.50.1 (Apple Git-155)
+

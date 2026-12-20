@@ -1,341 +1,107 @@
-From 455d9ed0c75e5176697f49a0dc9d654de3113f6a Mon Sep 17 00:00:00 2001
+From 20a4c1285899eb50ac96a0b80acaf1b53ece2b79 Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
-Date: Mon, 7 Dec 2026 22:04:09 +0100
-Subject: [PATCH] ASoC: cs42l67: add the iPhone 6 codec's built-in microphones
+Date: Sun, 20 Dec 2026 18:49:31 +0100
+Subject: [PATCH 08/13] ASoC: cs42l67-mics: the iPhone 6 codec's three built-in
+ microphones
 
-Add a capture-only driver for the Cirrus Logic CS42L67 (iPhone 6/6 Plus),
+A capture-only driver for the Cirrus Logic CS42L67 of the iPhone 6 (N61),
 reconstructed from iOS 12.5.1 AppleCS42L67Audio: SPI control port in the
 CS42L81's framing, three analog microphones on two ADCs, sent on the
-codec's XSP.
+codec's XSP, which shares the CS35L19 speaker amplifier's TDM bus on MCA2.
+The microphones are in slots 4 (bottom), 5 (front) and 6 (back).
 
-The XSP shares the CS35L19 speaker amplifier's TDM bus on MCA2, so give
-the T7000 MCA2 a receive side (apple,t7000-mca-tdm: all eight slots, one
-bit of data delay as on TX) and keep the playback bound for the speaker
-out of the capture path. MCA0 (apple,t7000-mca-codec) provides the
-codec's 12 MHz MCLK.
+Orchard has since gained sound/soc/codecs/cs42l67.c for the same chip. It
+uses the codec's other serial port, as I2S on MCA0: one built-in
+microphone, the headphones, the earpiece and the jack, and none of the
+other two microphones. This driver stays beside it under a compatible of
+its own, cirrus,cs42l67-xsp-mics, for the board that wants the three
+microphones.
 
-On the iPhone 6 the sound card gains a second, capture-only link; the
-microphones are in slots 4 (bottom), 5 (front) and 6 (back).
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- arch/arm64/boot/dts/apple/t7000-n61.dts      |  82 +-
- arch/arm64/boot/dts/apple/t7000.dtsi         |  22 +
  arch/arm64/configs/orchard_apple4k_defconfig |   1 +
- sound/soc/apple/s8000-mca.c                  |  78 ++
- sound/soc/codecs/Kconfig                     |  10 +
+ sound/soc/codecs/Kconfig                     |  11 +
  sound/soc/codecs/Makefile                    |   2 +
- sound/soc/codecs/cs42l67.c                   | 747 +++++++++++++++++++
- 7 files changed, 931 insertions(+), 11 deletions(-)
- create mode 100644 sound/soc/codecs/cs42l67.c
+ sound/soc/codecs/cs42l67-mics.c              | 753 +++++++++++++++++++
+ 4 files changed, 767 insertions(+)
+ create mode 100644 sound/soc/codecs/cs42l67-mics.c
 
-diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
-index 5f4ef6a2d..e47ac59e4 100644
---- a/arch/arm64/boot/dts/apple/t7000-n61.dts
-+++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
-@@ -144,8 +144,39 @@ &sio {
- 	status = "okay";
- };
- 
-+/* MCA0 only provides the CS42L67's 12 MHz MCLK (ADT mca0 mclk word) */
-+&mca0 {
-+	apple,i2s-switch = <&i2s_switch 0 0>;
-+	status = "okay";
-+};
-+
-+/*
-+ * ADT spi1/audio-codec: audio-control,cs42l67, chip select AP GPIO 15,
-+ * interrupt AP GPIO 127 (unused). Three analog microphones: ain1 "imic"
-+ * (bottom), ain5 "smic" (back), ain6 "fmic" (front). Its XSP shares the
-+ * speaker amplifier's TDM bus on MCA2 (ADT function-xsp_active: pin2).
-+ */
-+&spi1 {
-+	cs-gpios = <&pinctrl 15 GPIO_ACTIVE_LOW>;
-+	status = "okay";
-+
-+	cs42l67: audio-codec@0 {
-+		compatible = "cirrus,cs42l67";
-+		reg = <0>;
-+		/* ADT bit period 83 ns (~12 MHz); 1 MHz is plenty */
-+		spi-max-frequency = <1000000>;
-+		clocks = <&mca0>;
-+		clock-names = "mclk";
-+		#sound-dai-cells = <0>;
-+	};
-+};
-+
- /* ADT mca2 function-i2s_route: aud2 -> pin2 */
- &mca2 {
-+	compatible = "apple,t7000-mca-tdm";
-+	/* ADT mca2 dma-channels: SmartIO 0x2c TX, 0x2d RX */
-+	dmas = <&sio 0x2c>, <&sio 0x2d>;
-+	dma-names = "tx", "rx";
- 	apple,i2s-switch = <&i2s_switch 2 2>;
- 	status = "okay";
- };
-@@ -154,19 +185,48 @@ / {
- 	sound-speaker {
- 		compatible = "simple-audio-card";
- 		simple-audio-card,name = "iPhone 6 Speaker";
--		simple-audio-card,format = "dsp_a";
--		simple-audio-card,bitclock-master = <&speaker_cpu>;
--		simple-audio-card,frame-master = <&speaker_cpu>;
--
--		speaker_cpu: simple-audio-card,cpu {
--			sound-dai = <&mca2>;
-+		simple-audio-card,widgets = "Microphone", "Bottom Mic",
-+					    "Microphone", "Back Mic",
-+					    "Microphone", "Front Mic";
-+		simple-audio-card,routing = "AIN1", "Bottom Mic",
-+					    "AIN5", "Back Mic",
-+					    "AIN6", "Front Mic";
-+		#address-cells = <1>;
-+		#size-cells = <0>;
-+
-+		/* the speaker amplifier: playback */
-+		simple-audio-card,dai-link@0 {
-+			reg = <0>;
-+			format = "dsp_a";
-+			bitclock-master = <&speaker_cpu>;
-+			frame-master = <&speaker_cpu>;
-+
-+			speaker_cpu: cpu {
-+				sound-dai = <&mca2>;
-+			};
-+
-+			codec {
-+				sound-dai = <&speaker_amp>;
-+				dai-tdm-slot-num = <8>;
-+				dai-tdm-slot-width = <16>;
-+				dai-tdm-slot-rx-mask = <1 0 0 0 0 0 0 0>;
-+			};
- 		};
- 
--		simple-audio-card,codec {
--			sound-dai = <&speaker_amp>;
--			dai-tdm-slot-num = <8>;
--			dai-tdm-slot-width = <16>;
--			dai-tdm-slot-rx-mask = <1 0 0 0 0 0 0 0>;
-+		/* the codec's XSP on the same bus: the microphones */
-+		simple-audio-card,dai-link@1 {
-+			reg = <1>;
-+			format = "dsp_a";
-+			bitclock-master = <&mic_cpu>;
-+			frame-master = <&mic_cpu>;
-+
-+			mic_cpu: cpu {
-+				sound-dai = <&mca2>;
-+			};
-+
-+			codec {
-+				sound-dai = <&cs42l67>;
-+			};
- 		};
- 	};
- };
-diff --git a/arch/arm64/boot/dts/apple/t7000.dtsi b/arch/arm64/boot/dts/apple/t7000.dtsi
-index 8c19eed15..3c255b8ac 100644
---- a/arch/arm64/boot/dts/apple/t7000.dtsi
-+++ b/arch/arm64/boot/dts/apple/t7000.dtsi
-@@ -468,6 +468,28 @@ i2s_switch: syscon@20a003000 {
- 			status = "disabled";
- 		};
- 
-+		/*
-+		 * ADT /arm-io/mca0: mca-version 1, SmartIO 0x28 TX and 0x29 RX,
-+		 * its MCLK word at 0x20a002000.
-+		 */
-+		mca0: mca@20a0a0000 {
-+			compatible = "apple,t7000-mca-codec";
-+			reg = <0x2 0x0a0a0000 0x0 0x4000>,
-+			      <0x2 0x0a002000 0x0 0x4>;
-+			reg-names = "mca", "mclk";
-+			interrupt-parent = <&aic>;
-+			interrupts = <AIC_IRQ 169 IRQ_TYPE_LEVEL_HIGH>;
-+			power-domains = <&ps_mca0>;
-+			clocks = <&nco 0>;
-+			clock-names = "bitclk";
-+			dmas = <&sio 0x28>, <&sio 0x29>;
-+			dma-names = "tx", "rx";
-+			#clock-cells = <0>;
-+			clock-output-names = "mca0-mclk";
-+			#sound-dai-cells = <0>;
-+			status = "disabled";
-+		};
-+
- 		mca2: mca@20a0a8000 {
- 			compatible = "apple,t7001-mca";
- 			reg = <0x2 0x0a0a8000 0x0 0x4000>,
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 27df404bd..922df7d57 100644
+index 6b8b592f7..5ab6ab921 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
-@@ -326,6 +326,7 @@ CONFIG_SND_USB_AUDIO=m
- CONFIG_SND_SOC=m
+@@ -384,6 +384,7 @@ CONFIG_SND_SOC=m
  CONFIG_SND_SOC_APPLE_S8000_MCA=m
  CONFIG_SND_SOC_CS35L19=m
-+CONFIG_SND_SOC_CS42L67=m
+ CONFIG_SND_SOC_CS42L67=m
++CONFIG_SND_SOC_CS42L67_MICS=m
  CONFIG_SND_SOC_CS42L81=m
  CONFIG_SND_SOC_MAX98357A=m
  CONFIG_SND_SOC_MAX98721=m
-diff --git a/sound/soc/apple/s8000-mca.c b/sound/soc/apple/s8000-mca.c
-index 188039587..d74f06a60 100644
---- a/sound/soc/apple/s8000-mca.c
-+++ b/sound/soc/apple/s8000-mca.c
-@@ -1015,6 +1015,10 @@ static int mca_attenuate(struct snd_pcm_substream *substream, int channel,
- 	s16 *sample = (s16 *)(substream->runtime->dma_area + hwoff);
- 	unsigned long i;
- 
-+	/* the bound is for the speakers; recorded samples pass unchanged */
-+	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
-+		return 0;
-+
- 	for (i = 0; i < bytes / sizeof(*sample); i++)
- 		sample[i] /= (int)mca->hw->attenuation;
- 	return 0;
-@@ -1511,6 +1515,78 @@ static const struct s8000_mca_hw t7001_mca_hw = {
- 	.sio_trigger = 0xac,
- };
- 
-+/*
-+ * T7000 (A8) MCA0 on the iPhone 6 (N61). The ADT's /arm-io/mca0/audio-codec
-+ * iisConfig (iOS 12.5.1 16H22)
-+ *
-+ *   11 00 00 00 02 00 01 00  00 1b b7 00 ...
-+ *
-+ * is the J72 link with the roles swapped: the MCA provides BCLK and LRCK
-+ * (byte 0 bit 0) and the 12 MHz MCLK (bit 4), I2S, two 16-bit slots. Its
-+ * MCLK is the CS42L67's master clock, which is what the board uses it for
-+ * here: the codec's microphones arrive on its XSP, on MCA2. The clocks come
-+ * out on pad 0 as programmed; no codec data was seen on that pad.
-+ */
-+static const struct s8000_mca_hw t7000_codec_mca_hw = {
-+	.version = 1,
-+	.regs = &mca_v1_regs,
-+	.clock_provider = true,
-+	.dai_format = SND_SOC_DAIFMT_I2S,
-+	.v1_ctl = MCA_V1_XX_CTL_IOS,
-+	.channels = 2,
-+	.slots = 2,
-+	.tx_slots = 0x3,
-+	.tx_cfg = 0x10b,
-+	.rx_cfg = 0x109,
-+	.rx_slots = 0x3,
-+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
-+	.frame_flags = MCA_FRAME_DUTY | MCA_FRAME_FMT | MCA_FRAME_POL,
-+	.mclk_ctl = 0x58,
-+	.mclk_rate = 12000000,
-+	.stream_irqs = MCA_IRQ_FRAME_ERROR,
-+	.sio_xfer16 = 0x21,
-+	.sio_xfer32 = 0x22,
-+	.sio_timeout = 0,
-+	.sio_fifo = 0xcc,
-+	.sio_trigger = 0xac,
-+};
-+
-+/*
-+ * T7000 (A8) MCA2 on the iPhone 6 (N61): the T7001 speaker link (ADT
-+ * /arm-io/mca2/audio-speaker, 10 12 ...: provider, 8 x 16 bit) with the
-+ * receive half the ADT's audio-codec-reference describes (11 12 ..., input
-+ * mask 0xff): the CS42L67's XSP drives the same frame with the built-in
-+ * microphones. All eight slots are captured. RX takes the data delay of
-+ * one bit clock that TX has (RX_CFG bit 8): without it every slot arrives
-+ * shifted by a bit (measured against the codec's output on an N61).
-+ */
-+static const struct s8000_mca_hw t7000_tdm_mca_hw = {
-+	.version = 1,
-+	.regs = &mca_v1_regs,
-+	.clock_provider = true,
-+	.capture_channels = 8,
-+	.dai_format = SND_SOC_DAIFMT_DSP_A,
-+	.v1_ctl = MCA_V1_XX_CTL_IOS,
-+	.channels = 2,
-+	.slots = 8,
-+	.tx_slots = 0x3,
-+	.tx_cfg = 0x109,
-+	.rx_cfg = 0x10b,
-+	.rx_slots = 0xff,
-+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
-+	.frame_flags = MCA_FRAME_POL,
-+	.sync_bits = 16,
-+	.mclk_ctl = 0x58,
-+	.mclk_rate = 12000000,
-+	.stream_irqs = MCA_IRQ_FRAME_ERROR,
-+	.attenuation = 4,
-+	.sio_xfer16 = 0x21,
-+	.sio_xfer32 = 0x22,
-+	.sio_timeout = 0,
-+	.sio_fifo = 0xcc,
-+	.sio_trigger = 0xac,
-+};
-+
- /*
-  * S5L8960X (A7) MCA0 to the CS42L81 on the iPad Air (J72): the ADT's
-  * /arm-io/mca0/audio-codec iisConfig (iOS 12.5.7 16H81)
-@@ -1624,6 +1700,8 @@ static const struct of_device_id s8000_mca_of_match[] = {
- 	{ .compatible = "apple,s8000-mca", .data = &s8000_mca_hw },
- 	{ .compatible = "apple,s8000-mca-codec", .data = &s8000_codec_mca_hw },
- 	{ .compatible = "apple,s8000-mca-tdm", .data = &s8000_tdm_mca_hw },
-+	{ .compatible = "apple,t7000-mca-codec", .data = &t7000_codec_mca_hw },
-+	{ .compatible = "apple,t7000-mca-tdm", .data = &t7000_tdm_mca_hw },
- 	{ .compatible = "apple,t7001-mca", .data = &t7001_mca_hw },
- 	{ .compatible = "apple,t8011-mca", .data = &t8011_mca_hw },
- 	{ .compatible = "apple,t8010-mca", .data = &t8010_mca_hw },
 diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
-index d65257634..ff7ef6e46 100644
+index 241a2d2bd..4bcc02065 100644
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
-@@ -85,6 +85,7 @@ config SND_SOC_ALL_CODECS
- 	imply SND_SOC_CS42L51_I2C
+@@ -88,6 +88,7 @@ config SND_SOC_ALL_CODECS
  	imply SND_SOC_CS42L52
  	imply SND_SOC_CS42L56
-+	imply SND_SOC_CS42L67
+ 	imply SND_SOC_CS42L67
++	imply SND_SOC_CS42L67_MICS
  	imply SND_SOC_CS42L71
  	imply SND_SOC_CS42L73
  	imply SND_SOC_CS42L81
-@@ -1040,6 +1041,15 @@ config SND_SOC_CS42L56
- 	tristate "Cirrus Logic CS42L56 CODEC"
- 	depends on I2C && INPUT
+@@ -1087,6 +1088,16 @@ config SND_SOC_CS42L67
+ 	  supported: the built-in microphone on AIN1 through ADC1A, out on
+ 	  the XSP serial port as I2S, with the codec a clock consumer.
  
-+config SND_SOC_CS42L67
-+	tristate "Cirrus Logic CS42L67 CODEC"
++config SND_SOC_CS42L67_MICS
++	tristate "Cirrus Logic CS42L67 CODEC, microphones on the XSP (SPI)"
 +	depends on SPI_MASTER
 +	select REGMAP
 +	help
-+	  Enable support for the Cirrus Logic CS42L67, an Apple-specific
-+	  audio codec controlled over SPI, used in the iPhone 6 and 6 Plus.
-+	  This driver records from the built-in microphones.
++	  Enable support for the three built-in microphones of the iPhone 6
++	  on the Cirrus Logic CS42L67's XSP serial port, which shares the
++	  speaker amplifier's TDM bus. An alternative to SND_SOC_CS42L67
++	  for boards that name it (cirrus,cs42l67-xsp-mics).
 +
- config SND_SOC_CS42L71
- 	tristate "Cirrus Logic CS42L71 CODEC"
- 	depends on SPI_MASTER
+ config SND_SOC_CS42L56
+ 	tristate "Cirrus Logic CS42L56 CODEC"
+ 	depends on I2C && INPUT
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
-index da5db12e0..7a95c7764 100644
+index 7fef57ce3..64d850bf7 100644
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
-@@ -96,6 +96,7 @@ snd-soc-cs42l52-y := cs42l52.o
+@@ -100,6 +100,7 @@ snd-soc-cs42l51-i2c-y := cs42l51-i2c.o
+ snd-soc-cs42l52-y := cs42l52.o
  snd-soc-cs42l56-y := cs42l56.o
+ snd-soc-cs42l67-y := cs42l67.o
++snd-soc-cs42l67-mics-y := cs42l67-mics.o
  snd-soc-cs42l71-y := cs42l71.o
  snd-soc-cs42l73-y := cs42l73.o
-+snd-soc-cs42l67-y := cs42l67.o
  snd-soc-cs42l81-y := cs42l81.o
- snd-soc-cs42l83-i2c-y := cs42l83-i2c.o
- snd-soc-cs42l84-y := cs42l84.o
-@@ -544,6 +545,7 @@ obj-$(CONFIG_SND_SOC_CS42L52)	+= snd-soc-cs42l52.o
+@@ -554,6 +555,7 @@ obj-$(CONFIG_SND_SOC_CS42L51_I2C)	+= snd-soc-cs42l51-i2c.o
+ obj-$(CONFIG_SND_SOC_CS42L52)	+= snd-soc-cs42l52.o
  obj-$(CONFIG_SND_SOC_CS42L56)	+= snd-soc-cs42l56.o
+ obj-$(CONFIG_SND_SOC_CS42L67)	+= snd-soc-cs42l67.o
++obj-$(CONFIG_SND_SOC_CS42L67_MICS)	+= snd-soc-cs42l67-mics.o
  obj-$(CONFIG_SND_SOC_CS42L71)	+= snd-soc-cs42l71.o
  obj-$(CONFIG_SND_SOC_CS42L73)	+= snd-soc-cs42l73.o
-+obj-$(CONFIG_SND_SOC_CS42L67)	+= snd-soc-cs42l67.o
  obj-$(CONFIG_SND_SOC_CS42L81)	+= snd-soc-cs42l81.o
- obj-$(CONFIG_SND_SOC_CS42L83)	+= snd-soc-cs42l83-i2c.o
- obj-$(CONFIG_SND_SOC_CS42L84)	+= snd-soc-cs42l84.o
-diff --git a/sound/soc/codecs/cs42l67.c b/sound/soc/codecs/cs42l67.c
+diff --git a/sound/soc/codecs/cs42l67-mics.c b/sound/soc/codecs/cs42l67-mics.c
 new file mode 100644
-index 000000000..ef9e7e398
+index 000000000..d6b38051c
 --- /dev/null
-+++ b/sound/soc/codecs/cs42l67.c
-@@ -0,0 +1,747 @@
++++ b/sound/soc/codecs/cs42l67-mics.c
+@@ -0,0 +1,753 @@
 +// SPDX-License-Identifier: GPL-2.0-only OR MIT
 +/*
-+ * Cirrus Logic CS42L67 codec driver: built-in microphone capture
++ * Cirrus Logic CS42L67 codec driver: the three built-in microphones on the
++ * XSP, as the iPhone 6 (N61) uses them
++ *
++ * This is not sound/soc/codecs/cs42l67.c, which drives the same chip's other
++ * serial port (register 0x13, the VSP below) as I2S on MCA0: one microphone,
++ * the headphones, the earpiece and the jack. The two cannot bind the same
++ * device; a board chooses by its compatible.
 + *
 + * The CS42L67 is an Apple-specific Cirrus Logic codec on the iPhone 6 and
 + * 6 Plus (N61/N56). There is no public datasheet; the register sequences
@@ -1057,20 +823,20 @@ index 000000000..ef9e7e398
 +}
 +
 +static const struct of_device_id cs42l67_of_match[] = {
-+	{ .compatible = "cirrus,cs42l67" },
++	{ .compatible = "cirrus,cs42l67-xsp-mics" },
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(of, cs42l67_of_match);
 +
 +static const struct spi_device_id cs42l67_spi_ids[] = {
-+	{ "cs42l67" },
++	{ "cs42l67-xsp-mics" },
 +	{ }
 +};
 +MODULE_DEVICE_TABLE(spi, cs42l67_spi_ids);
 +
 +static struct spi_driver cs42l67_spi_driver = {
 +	.driver = {
-+		.name = "cs42l67",
++		.name = "cs42l67-mics",
 +		.of_match_table = cs42l67_of_match,
 +	},
 +	.probe = cs42l67_spi_probe,
@@ -1078,7 +844,7 @@ index 000000000..ef9e7e398
 +};
 +module_spi_driver(cs42l67_spi_driver);
 +
-+MODULE_DESCRIPTION("Cirrus Logic CS42L67 codec driver");
++MODULE_DESCRIPTION("Cirrus Logic CS42L67 codec driver, microphones on the XSP");
 +MODULE_LICENSE("Dual MIT/GPL");
 -- 
 2.50.1 (Apple Git-155)

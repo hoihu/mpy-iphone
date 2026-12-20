@@ -1,8 +1,9 @@
 #!/bin/sh
-# Prepare build/linux: Orchard's kernel source at the published commit plus kernel/patches.
+# Prepare build/linux: Orchard's kernel source at the commit kernel/README.md
+# names plus kernel/patches.
 set -eu
 . "$(dirname "$0")/env.sh"
-base=0a808a73c55b708ec43e90a4abc488875340fe82
+base=b2dfb67a1e8de318942ad45c8e872a2cda32bd6e
 if [ ! -d "$KERNEL_DIR/.git" ]; then
     git init -q "$KERNEL_DIR"
     git -C "$KERNEL_DIR" remote add orchard https://github.com/OrchardLinux/linux.git

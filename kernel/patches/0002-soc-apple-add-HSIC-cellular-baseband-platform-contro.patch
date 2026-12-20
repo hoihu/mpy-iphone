@@ -1,7 +1,7 @@
-From 4be70f29494f92640f77fbdd2a9766a9187cb314 Mon Sep 17 00:00:00 2001
+From d7ec460628b6921d353f7323d95078781ec32aa5 Mon Sep 17 00:00:00 2001
 From: Tom Ballard <tom.ballard08@googlemail.com>
 Date: Wed, 2 Dec 2026 07:14:48 +0000
-Subject: [PATCH 2/5] soc: apple: add HSIC cellular baseband platform control
+Subject: [PATCH 02/13] soc: apple: add HSIC cellular baseband platform control
  driver
 
 Add a platform driver sequencing the Qualcomm MDM9625M (Mav10) baseband
@@ -21,10 +21,10 @@ Assisted-by: LLM
  create mode 100644 drivers/soc/apple/apple-baseband.c
 
 diff --git a/drivers/soc/apple/Kconfig b/drivers/soc/apple/Kconfig
-index 6e48cc71b..3b762052e 100644
+index f9524373f..f27186c4c 100644
 --- a/drivers/soc/apple/Kconfig
 +++ b/drivers/soc/apple/Kconfig
-@@ -134,6 +134,16 @@ config APPLE_TUNABLE
+@@ -166,6 +166,16 @@ config APPLE_TUNABLE
  	tristate
  	depends on ARCH_APPLE || COMPILE_TEST
  
@@ -42,12 +42,12 @@ index 6e48cc71b..3b762052e 100644
  
  endif
 diff --git a/drivers/soc/apple/Makefile b/drivers/soc/apple/Makefile
-index 73d7d0596..036f4a6ff 100644
+index b66f2d5fb..434968c82 100644
 --- a/drivers/soc/apple/Makefile
 +++ b/drivers/soc/apple/Makefile
-@@ -26,3 +26,4 @@ obj-$(CONFIG_APPLE_T8010_WLAN) += apple-t8010-wlan.o
- obj-$(CONFIG_APPLE_MIPI_DSI_PANEL_PM) += mipi-dsi-panel-pm.o
+@@ -33,3 +33,4 @@ obj-$(CONFIG_APPLE_MIPI_DSI_PANEL_PM) += mipi-dsi-panel-pm.o
  obj-$(CONFIG_APPLE_PMP_T8020) += pmp_t8020.o
+ obj-$(CONFIG_APPLE_MCC_S5L8960X) += mcc-s5l8960x.o
  obj-$(CONFIG_APPLE_MCC_T8020) += mcc-t8020.o
 +obj-$(CONFIG_APPLE_BASEBAND) += apple-baseband.o
 diff --git a/drivers/soc/apple/apple-baseband.c b/drivers/soc/apple/apple-baseband.c

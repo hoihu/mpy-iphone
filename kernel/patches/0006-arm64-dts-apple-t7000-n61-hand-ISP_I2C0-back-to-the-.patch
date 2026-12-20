@@ -1,7 +1,7 @@
-From 654437c266ddaad32c00b69a4f463db766df2dfc Mon Sep 17 00:00:00 2001
+From 2d37b7da79c00b2bf637d852b5614988ee3a93fa Mon Sep 17 00:00:00 2001
 From: mpy <mpy@localhost>
 Date: Sat, 19 Dec 2026 22:59:11 +0100
-Subject: [PATCH 13/13] arm64: dts: apple: t7000-n61: hand ISP_I2C0 back to the
+Subject: [PATCH 06/13] arm64: dts: apple: t7000-n61: hand ISP_I2C0 back to the
  ISP when the cameras power up
 
 Userspace switches the rear LED driver (LM3564 on ISP_I2C0) by bit-banging
@@ -15,11 +15,11 @@ as GPIOs while the cameras run.
  1 file changed, 16 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
-index 193ac8d08..9ac80e925 100644
+index 3eec90f4b..4a17b56b5 100644
 --- a/arch/arm64/boot/dts/apple/t7000-n61.dts
 +++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
-@@ -245,7 +245,23 @@ &usbdev {
- 	usb-psy-name = "usb";
+@@ -91,7 +91,23 @@ &speaker_amp {
+ 		0x14 0x89 0x8a 0x10 0x73 0x03 0x05 0xd0 0x04 0x40>;
  };
  
 +/*

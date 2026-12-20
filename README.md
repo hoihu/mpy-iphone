@@ -45,9 +45,9 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 | Backlight | DWI backlight (Orchard) | backlight sysfs | `hw.Backlight` |
 | Touchscreen | `apple_z2` (Orchard) | evdev, multitouch | `hw.Touch` (gestures of the first finger, and every finger's position) |
 | Buttons | `gpio-keys` (Linux) | evdev | `buttons`, `hw.Buttons` |
-| Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0006`) | ALSA PCM | `alsa` C module |
-| Microphones (CS42L67) | ASoC codec (**ours**, `0007`) | ALSA PCM | `alsa`, `mic`, `recorder` |
-| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard, backported `0008`–`0012`; fixes ours, `0013`–`0014`) | V4L2 | `v4l2` C module, `camera` |
+| Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0009`–`0010`) | ALSA PCM | `alsa` C module |
+| Microphones (CS42L67) | ASoC codec (**ours**, `0008`) | ALSA PCM | `alsa`, `mic`, `recorder` |
+| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes ours, `0006`–`0007`) | V4L2 | `v4l2` C module, `camera` |
 | Battery, charger | bq27540, SN2400 (Orchard) | power_supply sysfs | `sysinfo` |
 | PMU (D2186): ADC, RTC, GPIOs | Orchard | IIO, RTC, gpiochip | `pmu` |
 | Wi-Fi | `brcmfmac` (Linux) + `wpa_supplicant` | netdev | `sysinfo`, `wifi-up` |
@@ -81,18 +81,25 @@ What the wrappers add of their own, in C, with no Linux library underneath:
   (`gpiochip`, `ttyUSB`, `cdc-wdm`); what is ours is everything the chip
   behind them needs to be told.
 - Orchard has since added kernel drivers for the light sensor and the
-  haptic motor; this project does not use them.
+  haptic motor; this project does not use them, and `0011` keeps them off
+  the two chips.
 
 ### Kernel patches (`kernel/patches`, on Orchard's `apple-4k` tree)
 
+The base is Orchard's `main` of 2026-12-20 (`b2dfb67a1`), which has the
+camera driver, among much else.
+
 - `0001`–`0005` modem: HSIC PHY, baseband power, QMI (Tom Ballard).
-- `0006` speaker audio path in the device tree (ours).
-- `0007` CS42L67 microphone driver, written here from iOS's driver.
-- `0008`–`0012` cameras: driver, IOMMU changes, autofocus supply and device
-  tree from a newer Orchard kernel, 2,879 commits ahead of our base.
-- `0013` ours: hands the ISP's I2C pads back after the flashlight used them.
-- `0014` ours: the iPhone 6 has the 6 Plus's sensors and gets its modes
+- `0006` ours: hands the ISP's I2C pads back after the flashlight used them.
+- `0007` ours: the iPhone 6 has the 6 Plus's sensors and gets its modes
   (full field of view, 8 megapixels).
+- `0008` CS42L67 microphone driver, written here from iOS's driver.
+- `0009`–`0010` ours: the speaker and the three microphones on one bus, as
+  one sound card, in place of the audio Orchard has since written for the
+  iPhone 6 (one microphone, headphones, earpiece, jack).
+- `0011` ours: Orchard's light sensor and haptic drivers stay off.
+- `0012` ours: one netfilter option off, which a checkout on a Mac cannot build.
+- `0013` ours: modules the phone never loads left out, for the 20 MB limit.
 
 Details: `kernel/README.md`, `modem/README.md`.
 
@@ -373,7 +380,7 @@ tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
   output is in `/run/app.log`.
 - A RAM image must stay under 20 MB (`tools/boot.sh` refuses more); it is
-  at 19.6 MB.
+  at 19.3 MB.
 
 Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 

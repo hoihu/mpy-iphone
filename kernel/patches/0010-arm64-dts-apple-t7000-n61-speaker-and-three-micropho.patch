@@ -1,0 +1,110 @@
+From 590df2abdf8f04a98b2339d06714480aef8fdf7a Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Sun, 20 Dec 2026 18:49:42 +0100
+Subject: [PATCH 10/13] arm64: dts: apple: t7000-n61: speaker and three
+ microphones on one TDM bus
+
+Keep the iPhone 6's audio as it was brought up on the phone, in place of
+the two cards t7000-6.dtsi now gives the iPhone 6 and 6 Plus: one card,
+"iPhone 6 Speaker", on MCA2, which clocks the bus; the CS35L19 speaker
+amplifier plays slot 0, and the CS42L67's XSP sends the three built-in
+microphones in slots 4 to 6 (cs42l67-mics). MCA0 only provides the
+codec's MCLK. The card keeps t7000-6.dtsi's label, and with it the sound0
+alias: it is card 0.
+
+The headphones, the earpiece and the jack, which the other driver of the
+codec has, are not available this way.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts | 77 +++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
+index 4a17b56b5..c9b6b7385 100644
+--- a/arch/arm64/boot/dts/apple/t7000-n61.dts
++++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
+@@ -111,3 +111,80 @@ &isp {
+ 	pinctrl-1 = <&isp_refclk_f1 &isp_i2c0_pins>;
+ 	pinctrl-2 = <&isp_refclk_f2 &isp_i2c0_pins>;
+ };
++
++/*
++ * The iPhone 6's audio as it was brought up on this phone, in place of the
++ * two cards of t7000-6.dtsi: one TDM bus on MCA2, clocked by the MCA and
++ * shared by the speaker amplifier (playback, slot 0) and the codec's XSP
++ * (capture: all eight slots, the built-in microphones in slots 4 (bottom),
++ * 5 (front) and 6 (back)). MCA0 only provides the codec's 12 MHz MCLK.
++ * The codec binds cs42l67-mics, not cs42l67, so its headphone, earpiece and
++ * jack properties go unused.
++ */
++/ {
++	/delete-node/ sound-mics;
++	/delete-node/ sound-speaker;
++
++	sound_speakers: sound-speaker {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "iPhone 6 Speaker";
++		simple-audio-card,widgets = "Microphone", "Bottom Mic",
++					    "Microphone", "Back Mic",
++					    "Microphone", "Front Mic";
++		simple-audio-card,routing = "AIN1", "Bottom Mic",
++					    "AIN5", "Back Mic",
++					    "AIN6", "Front Mic";
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* the speaker amplifier: playback */
++		simple-audio-card,dai-link@0 {
++			reg = <0>;
++			format = "dsp_a";
++			bitclock-master = <&speaker_cpu>;
++			frame-master = <&speaker_cpu>;
++
++			speaker_cpu: cpu {
++				sound-dai = <&mca2>;
++			};
++
++			codec {
++				sound-dai = <&speaker_amp>;
++				dai-tdm-slot-num = <8>;
++				dai-tdm-slot-width = <16>;
++				dai-tdm-slot-rx-mask = <1 0 0 0 0 0 0 0>;
++			};
++		};
++
++		/* the codec's XSP on the same bus: the microphones */
++		simple-audio-card,dai-link@1 {
++			reg = <1>;
++			format = "dsp_a";
++			bitclock-master = <&mic_cpu>;
++			frame-master = <&mic_cpu>;
++
++			mic_cpu: cpu {
++				sound-dai = <&mca2>;
++			};
++
++			codec {
++				sound-dai = <&cs42l67>;
++			};
++		};
++	};
++};
++
++/* ADT mca2 dma-channels: SmartIO 0x2c TX, 0x2d RX; bit clock from NCO 2 */
++&mca2 {
++	compatible = "apple,t7000-mca-tdm-provider";
++	clocks = <&nco 2>;
++	clock-names = "bitclk";
++	dmas = <&sio 0x2c>, <&sio 0x2d>;
++	dma-names = "tx", "rx";
++};
++
++/* ADT spi1/audio-codec bit period 83 ns (~12 MHz); 1 MHz is plenty */
++&cs42l67 {
++	compatible = "cirrus,cs42l67-xsp-mics";
++	spi-max-frequency = <1000000>;
++};
+-- 
+2.50.1 (Apple Git-155)
+

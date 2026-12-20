@@ -1,0 +1,89 @@
+From 1ec3739d4b4d7b79202ccc0593c52b9b5e1ce61b Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Sun, 20 Dec 2026 18:49:31 +0100
+Subject: [PATCH 09/13] ASoC: apple: s8000-mca: T7000 MCA2 as the provider of a
+ shared TDM bus
+
+On the iPhone 6 (N61) the CS42L67's XSP shares the CS35L19 speaker
+amplifier's TDM bus on MCA2. Add that link with the MCA clocking the bus
+and a receive side (apple,t7000-mca-tdm-provider: all eight slots, one bit
+of data delay as on TX), and keep the playback bound for the speaker out
+of the capture path.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ sound/soc/apple/s8000-mca.c | 44 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/sound/soc/apple/s8000-mca.c b/sound/soc/apple/s8000-mca.c
+index 5387eb555..7c54cbcaf 100644
+--- a/sound/soc/apple/s8000-mca.c
++++ b/sound/soc/apple/s8000-mca.c
+@@ -1045,6 +1045,10 @@ static int mca_attenuate(struct snd_pcm_substream *substream, int channel,
+ 	s16 *sample = (s16 *)(substream->runtime->dma_area + hwoff);
+ 	unsigned long i;
+ 
++	/* the bound is for the speakers; recorded samples pass unchanged */
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
+ 	for (i = 0; i < bytes / sizeof(*sample); i++)
+ 		sample[i] /= (int)mca->hw->attenuation;
+ 	return 0;
+@@ -1686,6 +1690,45 @@ static const struct s8000_mca_hw t7000_tdm_mca_hw = {
+ 	.sio_trigger = 0xac,
+ };
+ 
++/*
++ * T7000 (A8) MCA2 on the iPhone 6 (N61) as the provider of the bus the
++ * speaker amplifier and the codec share: the T7001 speaker link (ADT
++ * /arm-io/mca2/audio-speaker, 10 12 ...: 8 x 16 bit) with the receive half
++ * the ADT's audio-codec-reference describes (11 12 ..., input mask 0xff):
++ * the CS42L67's XSP drives the same frame with the built-in microphones.
++ * The MCA clocks the bus (the s5l8960x-mca-tdm link leaves that to the
++ * amplifier and has no receive half). All eight slots are captured. RX
++ * takes the data delay of one bit clock that TX has (RX_CFG bit 8): without
++ * it every slot arrives shifted by a bit (measured against the codec's
++ * output on an N61).
++ */
++static const struct s8000_mca_hw t7000_tdm_provider_mca_hw = {
++	.version = 1,
++	.regs = &mca_v1_regs,
++	.clock_provider = true,
++	.capture_channels = 8,
++	.dai_format = SND_SOC_DAIFMT_DSP_A,
++	.v1_ctl = MCA_V1_XX_CTL_IOS,
++	.channels = 2,
++	.slots = 8,
++	.tx_slots = 0x3,
++	.tx_cfg = 0x109,
++	.rx_cfg = 0x10b,
++	.rx_slots = 0xff,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.frame_flags = MCA_FRAME_POL,
++	.sync_bits = 16,
++	.mclk_ctl = 0x58,
++	.mclk_rate = 12000000,
++	.stream_irqs = MCA_IRQ_FRAME_ERROR,
++	.attenuation = 4,
++	.sio_xfer16 = 0x21,
++	.sio_xfer32 = 0x22,
++	.sio_timeout = 0,
++	.sio_fifo = 0xcc,
++	.sio_trigger = 0xac,
++};
++
+ /*
+  * S5L8960X (A7) MCA0 to the CS42L81 on the iPad Air (J72): the ADT's
+  * /arm-io/mca0/audio-codec iisConfig (iOS 12.5.7 16H81)
+@@ -1889,6 +1932,7 @@ static const struct of_device_id s8000_mca_of_match[] = {
+ 	{ .compatible = "apple,s8001-mca-i2s", .data = &s8001_i2s_mca_hw },
+ 	{ .compatible = "apple,s8001-mca-tdm", .data = &s8001_tdm_mca_hw },
+ 	{ .compatible = "apple,t7000-mca-tdm", .data = &t7000_tdm_mca_hw },
++	{ .compatible = "apple,t7000-mca-tdm-provider", .data = &t7000_tdm_provider_mca_hw },
+ 	{ .compatible = "apple,t7001-mca", .data = &t7001_mca_hw },
+ 	{ .compatible = "apple,t8011-mca", .data = &t8011_mca_hw },
+ 	{ .compatible = "apple,t8010-mca", .data = &t8010_mca_hw },
+-- 
+2.50.1 (Apple Git-155)
+

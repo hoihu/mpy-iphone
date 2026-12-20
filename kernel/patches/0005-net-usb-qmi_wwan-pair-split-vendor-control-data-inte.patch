@@ -1,7 +1,7 @@
-From 4ee0327ad3a4bd9c71911d46b5d27a8c63f160d0 Mon Sep 17 00:00:00 2001
+From 8a6ea0a7c2caa708c9ad8dbb7f326c5b98ac961a Mon Sep 17 00:00:00 2001
 From: Tom Ballard <tom.ballard08@googlemail.com>
 Date: Wed, 2 Dec 2026 11:29:18 +0000
-Subject: [PATCH 5/5] net: usb: qmi_wwan: pair split vendor control/data
+Subject: [PATCH 05/13] net: usb: qmi_wwan: pair split vendor control/data
  interfaces without CDC Union
 
 Apple's Mav10 (Qualcomm MDM9625M, 05c6:9011) exposes QMI control

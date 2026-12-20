@@ -1,26 +1,68 @@
 # Kernel
 
-Orchard's apple-4k kernel (OrchardLinux/linux `0a808a73c`, the source of
-the published nightly 2026-11-30) plus `patches/`: the iPhone 6 (N61)
-cellular modem work by Tom Ballard (tcballard/linux, branch `n61-cellular`,
-2026-12-02): HSIC PHY driver, MDM9625M (Mav10) power/reset driver, device
-tree for EHCI2 + baseband, QMI WWAN support; and `0006`, the iPhone 6
-CS35L19 speaker audio path; and `0007`, a capture driver for the iPhone 6's
-Cirrus CS42L67 codec (built-in microphones), reconstructed from iOS 12.5.1's
-AppleCS42L67Audio; and `0008` to `0014`, the cameras, most of it taken from
-Orchard's kernel as of 2026-12-20 (OrchardLinux/linux `b2dfb67a1`), which is 2,879
-commits ahead of our base: the `t8010_isp` driver (Paul Scalise and
-others) with its binding (`0009`), the DART changes it needs, runtime PM
-and an SMMU on the DART's interrupt (`0008`), the rear camera's autofocus
-supply (`0010`, Tom Ballard), the A8's ISP and the iPhone 6's sensors in
-the device tree (`0011`) and the driver in the defconfig (`0012`). `0013`
-and `0014` are ours: the flashlight (`app/torch.py`) bit-bangs the LED
-driver on the ISP's I2C pads as GPIOs, so the ISP takes them back whenever
-the cameras power up; and the iPhone 6 gets the 6 Plus's camera modes,
-whose sensors it shares (with the table Orchard gives it, pictures were
-cut out of the middle of the sensor, and 8 megapixels were out of reach).
-The ISP runs Apple's firmware, `apple/isp-s5l8960x.bin`, which
-`tools/camera-fw.sh` fetches. GPL-2.0, as the kernel.
+Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
+2026-12-20) plus `patches/`:
+
+- `0001` to `0005`, the iPhone 6 (N61) cellular modem work by Tom Ballard
+  (tcballard/linux, branch `n61-cellular`, 2026-12-02): HSIC PHY driver,
+  MDM9625M (Mav10) power/reset driver, device tree for EHCI2 + baseband,
+  QMI WWAN support.
+- `0006` and `0007`, the cameras, ours on top of Orchard's `t8010_isp`
+  driver (Paul Scalise and others): the flashlight (`app/torch.py`)
+  bit-bangs the LED driver on the ISP's I2C pads as GPIOs, so the ISP takes
+  them back whenever the cameras power up; and the iPhone 6 gets the 6
+  Plus's camera modes, whose sensors it shares (with the table Orchard gives
+  it, pictures were cut out of the middle of the sensor, and 8 megapixels
+  were out of reach). The ISP runs Apple's firmware,
+  `apple/isp-s5l8960x.bin`, which `tools/camera-fw.sh` fetches.
+- `0008` to `0010`, the audio: a capture driver for the three built-in
+  microphones on the iPhone 6's Cirrus CS42L67 codec, reconstructed from
+  iOS 12.5.1's AppleCS42L67Audio (`0008`, `cs42l67-mics`); MCA2 as the
+  clock provider of the TDM bus the codec shares with the CS35L19 speaker
+  amplifier, with a receive side (`0009`); and the iPhone 6's sound card on
+  that bus (`0010`).
+- `0011`: Orchard's drivers for the vibrator and the ambient light sensor
+  stay off on the iPhone 6. `app/haptic.py` and `app/als.py` drive the two
+  chips from userspace and need the vibrator's enable line and the light
+  sensor's I2C pads as GPIOs.
+- `0012`: Orchard's defconfig without the netfilter TCPMSS target. Its
+  source, `xt_TCPMSS.c`, shares its name but for the case with
+  `xt_tcpmss.c`, and the Mac's disk keeps one file for the two, so it cannot
+  be built from a checkout here. Nothing on the phone uses it.
+- `0013`: Orchard's defconfig without modules the iPhone 6 never loads (the
+  NFS client, mac80211, USB audio, NVMe, FUSE, exFAT, IOSM, and the
+  networking Orchard added for containers and VPNs). The RAM image has to
+  stay under 20 MB, and with all of Orchard's modules it was 21.9 MB; it is
+  19.3 MB now.
+
+GPL-2.0, as the kernel.
+
+## Where we differ from Orchard on purpose
+
+Orchard's `main` has its own audio for the iPhone 6 and 6 Plus
+(`t7000-6.dtsi`): two sound cards, the speaker on MCA2 with the amplifier
+clocking the bus, and `sound/soc/codecs/cs42l67.c` on MCA0 over the codec's
+other serial port, with one built-in microphone, the headphones, the
+earpiece and the jack (tested on the 5s and the 6 Plus). `0010` replaces
+that on the iPhone 6 by the card the app was written for: "iPhone 6
+Speaker", card 0, playback device 0 and an eight-slot capture device with
+the microphones in slots 4 (bottom), 5 (front) and 6 (back). Both codec
+drivers are built; the device tree picks ours by its compatible,
+`cirrus,cs42l67-xsp-mics`. Dropping `0008` to `0010` gives Orchard's audio,
+and then `app/mic.py`, the sound page and the recorder need rewriting for
+one microphone, and the speaker is no longer sure to be card 0, device 0.
+
+## History
+
+Until 2026-12-20 the base was `0a808a73c`, the source of the published
+nightly 2026-11-30, with 14 patches. Orchard's `main` was 2,879 commits
+ahead by then and had taken in what five of them backported from it (the
+`t8010_isp` driver and its binding, the DART's runtime PM and SMMU
+interrupt, the rear camera's autofocus supply, the A8's ISP and the iPhone
+6's sensors in the device tree, the driver in the defconfig), so the rebase
+dropped those. The speaker's device tree patch and the microphone driver
+became `0008` to `0010`, as Orchard had by then written its own for the
+same chips.
 
 `tools/kernel.sh` prepares the tree in `build/linux`; `tools/build.sh` and
 `tools/boot.sh` then build and boot it instead of the published kernel.

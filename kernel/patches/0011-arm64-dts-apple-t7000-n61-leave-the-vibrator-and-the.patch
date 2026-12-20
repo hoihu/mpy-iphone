@@ -1,0 +1,45 @@
+From 843c85a7e54ea259d0d48815b8b6d2f780a9512f Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Sun, 20 Dec 2026 18:49:43 +0100
+Subject: [PATCH 11/13] arm64: dts: apple: t7000-n61: leave the vibrator and
+ the light sensor to userspace
+
+t7000-6.dtsi now describes the DRV2604 vibrator and the CT819 ambient
+light sensor, and the kernel's drivers bind them. On this phone both are
+driven from userspace: the vibrator's enable line (GPIO 76) would be
+taken, and with I2C2 enabled its pads (GPIOs 64 and 65) could no longer be
+requested as GPIOs, the pin controller being strict. Disable the two on
+the iPhone 6.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
+index c9b6b7385..97b848de5 100644
+--- a/arch/arm64/boot/dts/apple/t7000-n61.dts
++++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
+@@ -188,3 +188,19 @@ &cs42l67 {
+ 	compatible = "cirrus,cs42l67-xsp-mics";
+ 	spi-max-frequency = <1000000>;
+ };
++
++/*
++ * Userspace drives the vibrator and the ambient light sensor itself: the
++ * DRV2604 over i2c-dev with its enable line (GPIO 76), the light sensor by
++ * bit-banging I2C2's pads (GPIOs 64 and 65). Keep the kernel's drivers,
++ * and with I2C2 the controller's claim on its pads, off them.
++ */
++&i2c1 {
++	haptics@5a {
++		status = "disabled";
++	};
++};
++
++&i2c2 {
++	status = "disabled";
++};
+-- 
+2.50.1 (Apple Git-155)
+
