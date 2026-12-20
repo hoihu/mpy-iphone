@@ -1038,6 +1038,8 @@ def main():
                             vip.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
                         elif not shade_open and page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
+                        elif not shade_open and page == 4 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            arcade.volume(0.1 if code == hw.KEY_VOLUMEUP else -0.1)
                         elif not shade_open and page == 6 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             cam.shoot()
             if buttons and hw.KEY_POWER in buttons.pressed:

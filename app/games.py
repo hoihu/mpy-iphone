@@ -13,6 +13,7 @@ import time
 
 import fbdev
 import gamekit
+import soundtrack
 from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
 
 import game_nebula
@@ -69,6 +70,8 @@ class ArcadeScreen:
         self.final = False          # ... and whether that frame is the last one
         self.over_at = 0            # ticks_ms when the game ended
         self.touched = time.ticks_ms()   # the menu's last sign of life
+        self.music_on = False       # the soundtrack is asked for
+        self.music_at = 0           # ticks_ms when it last was
 
     # -------------------------------------------------------------- control
     @property
@@ -131,12 +134,32 @@ class ArcadeScreen:
         if self.mode == "play":
             self.mode = "pause"
         self.kit.buzz.stop()
+        self.music()
 
     def to_menu(self):
         self.mode = "menu"
         self.game = None
         self.kit.buzz.stop()
         self.kit.shake = gamekit.Shake()
+        self.music()
+
+    def music(self):
+        """The soundtrack plays while a game that has one is being played,
+        and stops with it: paused, over, left."""
+        on = self.mode == "play" and getattr(GAMES[self.idx], "MUSIC", False)
+        if on:
+            now = time.ticks_ms()
+            if not self.music_on or time.ticks_diff(now, self.music_at) >= 1000:
+                self.music_at = now
+                soundtrack.play()     # and once a second: still here
+        elif self.music_on:
+            soundtrack.stop()
+        self.music_on = on
+
+    def volume(self, delta):
+        """The volume buttons: the soundtrack's volume, 0 is off."""
+        soundtrack.set_volume(round(soundtrack.volume() + delta, 1))
+        self.music_at = time.ticks_add(time.ticks_ms(), -1000)
 
     def on_tap(self, x, y):
         self.poke()
@@ -171,6 +194,7 @@ class ArcadeScreen:
         now = time.ticks_ms()
         kit = self.kit
         kit.buzz.tick()
+        self.music()
         if self.still:
             self.last = now
             return False

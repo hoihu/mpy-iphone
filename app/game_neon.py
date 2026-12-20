@@ -3,7 +3,10 @@
 # Hold a finger on the screen to drive, let go to brake: where your finger is
 # across the screen is where the car heads for across the road (middle =
 # middle of the road, edges = road edges), and it keeps heading there while
-# you brake. The clock runs down; every arch and checkpoint adds what the
+# you brake. On a straight, that is. In a bend the car runs wide of the
+# finger, by the bend and the square of the speed: the finger has to lead it
+# to the inside, a finger left in the middle ends in the scenery, and the
+# tightest bends want the brake first. The clock runs down; every arch and checkpoint adds what the
 # next stretch takes at a fair pace, and the pace asked for rises every lap.
 #
 # The car has grip, and only so much of it: a bend taken too fast pushes the
@@ -44,6 +47,7 @@ import neon_car
 
 NAME = "NEON DRIVE"
 TAG = "Synthwave racer"
+MUSIC = True         # the arcade plays the soundtrack (soundtrack.py) with it
 ACCENT = 0xFF8A3D
 
 SEG = 200            # segment length (world units)
@@ -61,6 +65,8 @@ FOG = 16
 
 GRAV = 9000.0        # arcade gravity (world units/s²; a car is ~450 wide)
 CF_K = 0.6           # how hard a bend pushes the car outward, times speed²
+UNDER = 0.45         # how far a bend carries the car wide of the finger at top
+                     # speed, in road half widths per unit of bend
 KERB = 1.14          # the rumble strip runs from the road edge to here
 SHIFT = (0.2, 0.4, 0.6, 0.8)         # upshift points, share of top speed
 PULL = (0.34, 0.25, 0.19, 0.14, 0.10)  # pull in each gear, top speeds a second
@@ -477,7 +483,7 @@ class Game:
         a = g[gi % len(g)]
         b = g[(gi + 1) % len(g)]
         segs = (b - a) % self.N
-        pace = min(0.95, 0.62 + 0.06 * self.lap)
+        pace = min(0.92, 0.68 + 0.05 * self.lap)
         return segs * SEG / (MAXV * pace) + 1.0
 
     def forecast(self, zone):
@@ -820,7 +826,12 @@ class Game:
         self.cf = cf
         short = 0.0
         if not air:
-            want = clamp((self.target - self.x) * 5.0, -2.6, 2.6) * (0.35 + 0.65 * sp) * min(1.0, sp * 5)
+            # the car does not take a bend by itself: it runs wide of where
+            # the finger points, less so with the tail out into the bend
+            wide = UNDER * curve * sp * sp
+            if self.da * curve > 0:
+                wide *= 1 - min(0.5, abs(self.da))
+            want = clamp((self.target - wide - self.x) * 5.0, -2.6, 2.6) * (0.35 + 0.65 * sp) * min(1.0, sp * 5)
             need = want + cf
             cap = G * (4.0 - 2.0 * sp) * (1 + 0.6 * min(0.7, abs(self.da)))
             got = clamp(need, -cap, cap)
@@ -1907,7 +1918,7 @@ class Game:
             k = self.count % 1.0
             neon_text(fb, label, 640, scale(0xFF2A9A if c > 0 else 0x2BFF88, 0.4 + 0.6 * k), 16)
             text_center(fb, "HOLD TO DRIVE, LET GO TO BRAKE", 820, 0xFFFFFF, 2)
-            text_center(fb, "SWIPE INTO A BEND TO DRIFT", 856, 0xFFFFFF, 2)
+            text_center(fb, "STEER INTO THE BENDS, SWIPE TO DRIFT", 856, 0xFFFFFF, 2)
         if self.ending > 0:
             neon_text(fb, self.end_text, 640, 0xFF3050, 10)
 

@@ -58,7 +58,10 @@ What the wrappers add of their own, in C, with no Linux library underneath:
 
 - `fbdev`: all drawing (shapes, anti-aliased fonts, blits, scaling) into a
   back buffer; the kernel only provides the pixels' memory.
-- `alsa`: the PCM and mixer ioctls directly, without `libasound`.
+- `alsa`: the PCM and mixer ioctls directly, without `libasound`. The
+  arcade's music (`soundtrack.py`) is synthesized on the phone, by
+  `@micropython.viper` oscillators, filters and an echo, and played through
+  it by a process of its own.
 - `v4l2`: the capture ioctls directly, plus NV12-to-screen conversion and a
   baseline JPEG writer (checked on the build machine by `tools/test-nv12.sh`).
 
@@ -157,6 +160,7 @@ torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
 haptic.click(); haptic.buzz(ms=150, strength=0.7)
 als.lux()                            # ambient light
 mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
+import soundtrack; soundtrack.play()      # the arcade's music; again every 2 s, or it fades out
 gps.position()                       # (lat, lon, alt) once there is a fix
 for name, pressed, code in buttons.Buttons().read(): ...
 pmu.adc()                            # PMU voltages and temperatures
@@ -181,7 +185,10 @@ Seven pages, swiped sideways; swipe down for the status shade.
 - **3 Sound**: synth pads, chord, melody, waveform scope; microphone
   levels, background recording to `/data/var/recordings`, playback.
 - **4 Arcade**: Nebula Strike (shooter), Prism Break (breakout), Neon Drive
-  (racer), with best scores on `/data`.
+  (racer), with best scores on `/data`. Neon Drive has to be steered: in a
+  bend the car runs wide of your finger, more the faster it goes, and the
+  tightest bends want the brake. It plays a synthwave soundtrack; Volume
+  sets its loudness, down to off.
 - **5 Fractals**: six fractals (Mandelbrot, Burning Ship, Tricorn, Celtic,
   Cubic, Newton) and their Julia sets, computed in `@micropython.viper`
   machine code. On the picture one finger moves, two zoom and turn, a held
