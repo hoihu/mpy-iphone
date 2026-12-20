@@ -25,6 +25,7 @@ from gamekit import (W, H, Particles, Sparks, Floaters, clamp, hsv, mix, rnd, sc
 NAME = "NEBULA STRIKE"
 TAG = "Sci-fi shooter"
 ACCENT = 0x22E1FF
+MUSIC = "nebula"     # the arcade plays this track (music.py), see Game.music
 
 CYAN = 0x22E1FF
 PINK = 0xFF2BD6
@@ -199,6 +200,8 @@ class Game:
         self.missiles = 0.0
         self.drones = 0.0
         self.fire_cd = 0.0
+        self.pew_t = 0.0        # when the guns were last heard
+        self.tick_t = 0.0       # ... and a shot landing
         self.missile_cd = 0.0
         self.drone_cd = 0.0
         self.score = 0
@@ -260,6 +263,13 @@ class Game:
         self.dust = [[uniform(0, W), uniform(0, H), uniform(900, 1400), uniform(30, 70)] for _ in range(5)]
         self.next_wave()
 
+    def music(self):
+        """The track to play: the bosses have their own, from the warning
+        until they blow up."""
+        if self.boss is not None or (self.wave % 5 == 0 and self.queue):
+            return "boss"
+        return MUSIC
+
     # ---------------------------------------------------------------- waves
     def next_wave(self):
         self.wave += 1
@@ -269,6 +279,7 @@ class Game:
         q = self.queue
         if n % 5 == 0:
             q.append([1.6, "boss", ()])
+            self.kit.fx("alarm", 0.4)
             return
         d = 1 + 0.12 * n
         pat = n % 5
@@ -477,6 +488,9 @@ class Game:
         if self.fire_cd <= 0:
             self.fire_cd += 0.075 if self.rapid > 0 else 0.13
             self.fire_cd = max(self.fire_cd, 0.02)
+            if self.t - self.pew_t >= 0.11:
+                self.pew_t = self.t
+                self.kit.fx("pew", 0.1, (3 if self.rapid > 0 else 0) + uniform(-0.7, 0.7))
             y = self.py - 56
             self.shots.append([self.px, y, 0.0, -1500.0, 1])
             if self.spread >= 1:
@@ -489,6 +503,7 @@ class Game:
             self.missile_cd -= dt
             if self.missile_cd <= 0:
                 self.missile_cd = 0.45
+                self.kit.fx("missile", 0.3)
                 for side in (-1, 1):
                     self.homing.append([self.px + side * 46, self.py + 10, side * 260.0, -260.0, 3.0])
         if self.drones > 0:
@@ -668,6 +683,7 @@ class Game:
                 e.state = 3
                 e.fire = 0.0
                 self.kit.shake.kick(6)
+                self.kit.fx("pew", 0.5, -14)
         else:                       # firing
             e.fire += dt
             if e.fire > 0.75:
@@ -836,10 +852,14 @@ class Game:
                         self.parts.add(sx, sy, 0, 0, 0.3, col, 90, 3)
                         self.kit.shake.kick(9)
                         self.kit.buzz.pulse(40, 0.8)
+                        self.kit.fx("pop", 0.5, -4)
                         self.score += 500
                         self.text.add(sx, sy, "500", col, 2, 0.8)
                     else:
                         self.parts.add(x, y, uniform(-160, 160), uniform(40, 200), 0.2, WHITE, 2, 0)
+                        if self.t - self.tick_t >= 0.07:
+                            self.tick_t = self.t
+                            self.kit.fx("tink", 0.2)
                     return True
         return False
 
@@ -866,6 +886,9 @@ class Game:
                     continue
                 hit.hp -= dmg
                 hit.hit = 0.06
+                if self.t - self.tick_t >= 0.07:
+                    self.tick_t = self.t
+                    self.kit.fx("hit", 0.22, 6 if missile else 0)
                 if missile:
                     self.parts.ring(s[0], s[1], ORANGE, 70, 0.3, 4)
                     self.parts.add(s[0], s[1], 0, 0, 0.25, ORANGE, 50, 3)
@@ -935,6 +958,7 @@ class Game:
                     self.newborn.append(self.make_rock(e.x + side * e.r * 0.4, e.y, e.size - 1,
                                                        e.vx + side * uniform(80, 160), e.vy * uniform(0.9, 1.2)))
             self.kit.buzz.pulse(12, 0.4)
+            self.kit.fx("pop", 0.3 + 0.1 * e.size, 4 - 4 * e.size)
         else:
             self.sparks.burst(e.x, e.y, mix(col, WHITE, 0.3), 160 if big else 70, 900 if big else 650, 0.9)
             p.burst(e.x, e.y, col, 20 if big else 10, 700 if big else 520, 0.8, 4, 0)
@@ -944,6 +968,14 @@ class Game:
             p.ring(e.x, e.y, col, 160 if big else 90, 0.45, 8 if big else 5)
             self.kit.shake.kick(14 if big else 5)
             self.kit.buzz.pulse(45 if big else 18, 0.9 if big else 0.6)
+            if k == "boss":
+                self.kit.fx("kaboom", 1.0)
+            elif k == "mine":
+                self.kit.fx("boom", 0.7)
+            elif big:
+                self.kit.fx("blast", 0.7)
+            else:
+                self.kit.fx("pop", 0.45, uniform(-2, 2))
         self.text.add(e.x, e.y - 30, str(pts), mix(col, WHITE, 0.4), 3 if big else 2, 0.8)
         if k == "mine":
             # the blast hurts everything near it, chains into other mines,
@@ -981,6 +1013,7 @@ class Game:
                 self.drops.append([e.x + uniform(-120, 120), e.y + uniform(-40, 40), k2, 0.0])
             self.text.add(W / 2, H / 2, "SECTOR CLEAR", GOLD, 5, 2.4)
             self.warp = 3.2
+            self.kit.fx("warp", 0.5)
         elif k != "rock" and rnd() < (0.35 if k in ("turret", "sentry") else 0.07):
             kk = "SRHMDB"[int(rnd() * 6)]
             self.drops.append([e.x, e.y, kk, 0.0])
@@ -1002,11 +1035,13 @@ class Game:
         self.enemies = [e for e in self.enemies if not e.dead]
         self.kit.shake.kick(18)
         self.kit.buzz.pulse(80, 1.0)
+        self.kit.fx("nova", 0.9)
         self.invul = max(self.invul, 0.6)
 
     def pickup(self, k):
         col, label = POWER[k]
         self.kit.buzz.pulse(25, 0.5)
+        self.kit.fx("power", 0.45)
         self.parts.ring(self.px, self.py, col, 120, 0.4, 5)
         self.text.add(self.px, self.py - 80, label, col, 3, 1.0)
         self.score += 250
@@ -1030,6 +1065,7 @@ class Game:
             self.invul = 1.0
             p.ring(self.px, self.py, GREEN, 140, 0.5, 8)
             self.kit.buzz.pulse(40, 0.7)
+            self.kit.fx("tink", 0.6, -9)
             self.kit.shake.kick(8)
             return
         self.lives -= 1
@@ -1044,12 +1080,14 @@ class Game:
         p.add(self.px, self.py, 0, 0, 0.5, CYAN, 140, 3)
         self.kit.shake.kick(22)
         self.kit.buzz.pulse(120, 1.0)
+        self.kit.fx("hurt", 0.8)
         self.flash = 0.7
         self.flash_col = 0xFF2040
         # clear the air around the wreck
         self.bullets = [b for b in self.bullets if (b[0] - self.px) ** 2 + (b[1] - self.py) ** 2 > 300 * 300]
         if self.lives <= 0:
             self.dying = 1.6
+            self.kit.fx("lost", 0.6)
             self.invul = 99
         else:
             self.invul = 2.2

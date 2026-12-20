@@ -52,6 +52,8 @@ class Kit:
         self.touch = gamekit.Touch()
         self.buzz = gamekit.Buzz()
         self.shake = gamekit.Shake()
+        self.fx = soundtrack.fx         # fx(name, loud, pitch): an effect now
+        self.loop = soundtrack.loop     # loop(slot, name, loud, pitch): one that goes on
 
 
 class Main(appkit.App):
@@ -75,7 +77,7 @@ class Main(appkit.App):
         self.final = False          # ... and whether that frame is the last one
         self.over_at = 0            # ticks_ms when the game ended
         self.touched = time.ticks_ms()   # the menu's last sign of life
-        self.music_on = False       # the soundtrack is asked for
+        self.music_on = None        # the track asked for
         self.music_at = 0           # ticks_ms when it last was
 
     # ------------------------------------------------------------ the shell
@@ -110,7 +112,8 @@ class Main(appkit.App):
         return 1000 if every is None else every    # a still screen waits for a touch
 
     def on_touch(self, touch):
-        self.kit.touch.update(touch.down, touch.x, touch.y)
+        # all fingers on the glass: the game follows the one that plays
+        self.kit.touch.follow(touch.points)
         self.poke()
         return False
 
@@ -123,9 +126,15 @@ class Main(appkit.App):
         return False
 
     def on_volume(self, v):
-        """The system volume: the soundtrack's, 0 is off."""
+        """The system volume is that of music and effects: ten steps of
+        3 dB, 0 is off. A change sounds (the shell shows it)."""
+        if round(v * 10) == round(soundtrack.volume() * 10):
+            return
         soundtrack.set_volume(v)
-        self.music_at = time.ticks_add(time.ticks_ms(), -1000)
+        if self.music_on:
+            soundtrack.play(self.music_on)
+            self.music_at = time.ticks_ms()
+            soundtrack.fx("bip", 0.5)
 
     # -------------------------------------------------------------- control
 
@@ -187,17 +196,23 @@ class Main(appkit.App):
         self.music()
 
     def music(self):
-        """The soundtrack plays while a game that has one is being played,
-        and stops with it: paused, over, left."""
-        on = self.mode == "play" and getattr(GAMES[self.idx], "MUSIC", False)
-        if on:
-            now = time.ticks_ms()
-            if not self.music_on or time.ticks_diff(now, self.music_at) >= 1000:
+        """The soundtrack plays while a game is being played, and stops with
+        it: paused, over, left. The track is the game module's MUSIC, or
+        what the game's music() says at the moment."""
+        track = None
+        now = time.ticks_ms()
+        if self.mode == "play":
+            g = self.game
+            track = g.music() if hasattr(g, "music") else getattr(GAMES[self.idx], "MUSIC", None)
+        elif self.mode == "over" and time.ticks_diff(now, self.over_at) < 1200:
+            track = self.music_on         # the last sounds ring out
+        if track:
+            if track != self.music_on or time.ticks_diff(now, self.music_at) >= 1000:
                 self.music_at = now
-                soundtrack.play()     # and once a second: still here
+                soundtrack.play(track)    # and once a second: still here
         elif self.music_on:
             soundtrack.stop()
-        self.music_on = on
+        self.music_on = track
 
     def on_tap(self, x, y):
         self.poke()

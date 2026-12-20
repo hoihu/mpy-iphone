@@ -16,6 +16,8 @@ from gamekit import (W, H, Particles, Sparks, Floaters, SINT, clamp, hsv, mix, r
 NAME = "PRISM BREAK"
 TAG = "Neon breakout"
 ACCENT = 0xFF2B8A
+MUSIC = "prism"      # the arcade plays this track (music.py) with it
+SCALE = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)     # semitones: D major pentatonic, the music's key
 
 COLS = 10
 BW, BH = 64, 30
@@ -277,6 +279,7 @@ class Game:
 
     # ---------------------------------------------------------------- update
     def step(self, dt, touch):
+        self.rung = 0           # bricks that rang this frame
         self.t += dt
         self.parts.tick(dt)
         self.sparks.tick(dt)
@@ -309,6 +312,7 @@ class Game:
                 sp = self.speed()
                 b[2], b[3] = sp * 0.34, -sp * 0.94
                 self.kit.buzz.pulse(15, 0.5)
+                self.kit.fx("wall", 0.4, 5)
 
         if self.clear_t > 0:
             self.clear_t -= dt
@@ -331,6 +335,7 @@ class Game:
             self.laser_cd -= dt
             if self.laser_cd <= 0:
                 self.laser_cd = 0.22
+                self.kit.fx("pip", 0.12)
                 for dx in (-self.pad_w / 2 + 14, self.pad_w / 2 - 14):
                     self.lasers.append([self.pad_x + dx, PAD_Y - 10])
         keep = []
@@ -384,10 +389,12 @@ class Game:
             b[0] = WALL_L + r
             b[2] = abs(b[2])
             self.wall_flash[0] = 1.0
+            self.kit.fx("wall", 0.25)
         elif b[0] > WALL_R - r:
             b[0] = WALL_R - r
             b[2] = -abs(b[2])
             self.wall_flash[1] = 1.0
+            self.kit.fx("wall", 0.25)
         hit = self.overlap(b[0], b[1])
         if hit is not None:
             rr, cc = hit
@@ -401,6 +408,7 @@ class Game:
             b[1] = WALL_T + r
             b[3] = abs(b[3])
             self.wall_flash[2] = 1.0
+            self.kit.fx("wall", 0.25, 2)
         hit = self.overlap(b[0], b[1])
         if hit is not None:
             rr, cc = hit
@@ -423,6 +431,7 @@ class Game:
             self.parts.burst(b[0], PAD_Y, 0x22E1FF, 8, 260, 0.35, 3, 0, 1.6, -1.5708)
             self.floor_pulse = 1.0
             self.kit.buzz.pulse(10, 0.4)
+            self.kit.fx("pad", 0.6)
 
     def cell(self, x, y):
         c = int((x - LEFT) // (BW + GAP))
@@ -463,11 +472,13 @@ class Game:
         if b[0] == "S":
             self.parts.burst(x, y, 0xFFFFFF, 6, 300, 0.25, 2, 0)
             self.kit.buzz.pulse(8, 0.3)
+            self.kit.fx("tink", 0.35)
             return
         b[2] -= 3 if fire else 1
         if b[2] > 0:
             self.parts.burst(cx, cy, b[1], 6, 220, 0.4, 7, 2)
             self.score += 10
+            self.kit.fx("tink", 0.3, -6)
             return
         self.destroy(r, c)
 
@@ -491,6 +502,10 @@ class Game:
         if self.combo >= 3:
             self.text.add(cx, cy, str(pts), mix(col, 0xFFFFFF, 0.5), 2, 0.7)
         self.kit.buzz.pulse(12, 0.45)
+        if self.rung < 3:
+            # a bell, a step up the music's scale with every brick since the paddle
+            self.kit.fx("chime", 0.5, SCALE[min(self.combo, len(SCALE)) - 1])
+        self.rung += 1
         if b[0] == "B":
             self.blasts.append([self.t + 0.09, r, c])
         if b[0] == "P":
@@ -509,6 +524,7 @@ class Game:
         self.sparks.burst(cx, cy, 0xFFB040, 150, 850, 0.8)
         self.kit.shake.kick(16)
         self.kit.buzz.pulse(60, 1.0)
+        self.kit.fx("boom", 0.7)
         for rr in range(r - 1, r + 2):
             for cc in range(c - 1, c + 2):
                 if 0 <= rr < len(self.grid) and 0 <= cc < COLS:
@@ -524,6 +540,7 @@ class Game:
         self.text.add(self.pad_x, PAD_Y - 90, label, col, 3, 1.0)
         self.parts.ring(self.pad_x, PAD_Y, col, 160, 0.4, 6)
         self.kit.buzz.pulse(25, 0.6)
+        self.kit.fx("power", 0.5)
         self.score += 100
         if k == "M":
             extra = []
@@ -549,6 +566,7 @@ class Game:
         self.powers = {}
         self.kit.shake.kick(18)
         self.kit.buzz.pulse(120, 1.0)
+        self.kit.fx("lost", 0.6)
         self.sparks.burst(self.pad_x, PAD_Y, 0xFF2B5A, 140, 750, 1.0, 2.6, -1.5708)
         if self.lives <= 0:
             self.over = True
@@ -561,6 +579,7 @@ class Game:
         self.score += bonus
         self.text.add(W / 2, H / 2 + 80, "+%d" % bonus, 0xFFD23F, 4, 2.0)
         self.kit.buzz.pulse(80, 0.8)
+        self.kit.fx("clear", 0.6)
         for i in range(8):
             self.sparks.burst(uniform(80, W - 80), uniform(250, 700), hsv(i / 8.0), 70, 650, 1.3)
 
