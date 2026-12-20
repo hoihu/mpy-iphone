@@ -1,12 +1,16 @@
-# The Camera page (Page 6): a live viewfinder for the rear and front cameras
+# The Camera app: a live viewfinder for the rear and front cameras
 # (camera.py). The shutter button, or a volume button, saves a JPEG under
 # /data/var/photos: from the rear camera at its full 8 megapixels, which
 # takes about three seconds, from the front camera the frame on the screen.
 # FRONT/REAR changes camera; two fingers on the viewfinder zoom, up to 4x (a
-# cut-out, see camera.py). The camera runs only while the page is in front:
-# main.py calls leave() when it is not.
+# cut-out, see camera.py). The camera runs only while the pane is in front:
+# the shell calls leave() when it is not. Every photo is announced on the
+# bus: topic "photo", the file's path.
+APP = {"title": "Camera", "color": 0xFFD60A}
+
 import time
 
+import appkit
 import camera
 import fbdev
 
@@ -35,13 +39,14 @@ FRAME_MS = 62        # the viewfinder's pace, 16 frames a second
 STALL_MS = 4000      # no frame for this long: the camera has stopped
 
 
-class CameraScreen:
-    def __init__(self, fb):
-        self.fb = fb
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.which = "rear"
         self.cam = None
         self.zoom = 1.0
         self._pinch = None   # (the fingers' distance, the zoom) when two came down
+        self._owned = False  # the touch on the glass is a pinch
         self.state = "off"   # off, starting, on, shooting, error
         self.error = ""
         self.count = len(camera.photos())
@@ -60,6 +65,29 @@ class CameraScreen:
     def active(self):
         """The camera is running, or about to."""
         return self.state in ("starting", "on", "shooting")
+
+    # --- the shell ----------------------------------------------------------
+
+    def open(self):
+        self.draw_chrome()
+
+    def close(self):
+        self.leave()
+        self.thumb.close()
+
+    def preview(self):
+        pass    # sliding into view shows the pane as it is: tick() starts the camera
+
+    def on_touch(self, touch):
+        self._owned = self.set_touch(touch.points)
+        return self._owned
+
+    def on_button(self, name, kind):
+        if name in ("vol_up", "vol_down"):
+            if kind == "press":
+                self.shoot()
+            return True
+        return False
 
     # --- chrome -------------------------------------------------------------
 
@@ -146,7 +174,7 @@ class CameraScreen:
         print("camera:", why)
 
     def leave(self):
-        """Stop the camera (the page is no longer in front)."""
+        """Stop the camera (the pane is no longer in front)."""
         if self.cam:
             self.cam.stop()
             self.cam = None
@@ -193,11 +221,12 @@ class CameraScreen:
         self._draw_bottom()
         self._set_note(path.rsplit("/", 1)[1])
         print("photo", path)
+        self.publish("photo", path, retain=False)
 
     def set_touch(self, points):
         """The fingers now on the glass, {slot: [x, y]}. Two of them on the
         viewfinder zoom; returns True while they do and until both are up,
-        and the gestures main.py reads from that touch are not swipes."""
+        and the gestures the shell reads from that touch are not swipes."""
         pts = [points[k] for k in sorted(points)]
         if len(pts) >= 2 and self.state == "on":
             (x0, y0), (x1, y1) = pts[0], pts[1]
@@ -224,8 +253,8 @@ class CameraScreen:
         return True
 
     def on_tap(self, x, y):
-        if x is None or y is None:
-            return
+        if x is None or y is None or self._owned:
+            return      # nothing, or the end of a pinch
         cx, cy, r = SHUTTER
         if (x - cx) ** 2 + (y - cy) ** 2 <= (r + 24) ** 2:
             self.shoot()
@@ -243,7 +272,7 @@ class CameraScreen:
         return 15 if self.active else 1000
 
     def tick(self):
-        """Advance; True when the page's buffer changed."""
+        """Advance; True when the pane changed."""
         now = time.ticks_ms()
         if self.state == "off":
             # announce it first: starting blocks for about a second

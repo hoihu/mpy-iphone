@@ -1,16 +1,21 @@
-# The arcade page (Page 4): a menu of three games with live previews, and the
-# frame loop, pause and game-over screens around whichever game runs.
+# The Arcade app: a menu of three games with live previews, and the frame
+# loop, pause and game-over screens around whichever game runs.
 #
 #   NEBULA STRIKE  sci-fi shooter    (game_nebula.py)
 #   PRISM BREAK    neon breakout     (game_prism.py)
 #   NEON DRIVE     synthwave racer   (game_neon.py)
 #
-# While a game runs, main.py hands every touch to this page (no page swipes)
-# and shows frames through present(), which applies the screen shake. The
-# pause button (top right) leads back to the menu.
+# While a game runs, the app is fullscreen: every touch is the game's (no
+# swipes to other panes), and frames reach the screen through present(),
+# which applies the screen shake. The pause button (top right) or Home
+# pauses; from there QUIT leads back to the menu and Home out of the app.
+# The music plays at the system volume.
+APP = {"title": "Arcade", "color": 0xFF2B8A}
+
 import math
 import time
 
+import appkit
 import fbdev
 import gamekit
 import soundtrack
@@ -49,9 +54,9 @@ class Kit:
         self.shake = gamekit.Shake()
 
 
-class ArcadeScreen:
-    def __init__(self, fb):
-        self.fb = fb
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.kit = Kit()
         self.best = gamekit.Best()
         self.mode = "menu"          # menu, play, pause, over
@@ -61,7 +66,7 @@ class ArcadeScreen:
         self.last = time.ticks_ms()
         self.new_best = False
         self.loading = None         # game index being started
-        self.screen = None          # set by main.py: shows the loading frame
+        self.screen = ctx.screen    # the real screen: shows the loading frame
         self.stars = [[uniform(0, W), uniform(0, H), uniform(10, 60)] for _ in range(70)]
         self.buttons = []
         self.cards = [(CARD_X, CARD_Y0 + i * (CARD_H + CARD_GAP), CARD_W, CARD_H) for i in range(len(GAMES))]
@@ -73,15 +78,56 @@ class ArcadeScreen:
         self.music_on = False       # the soundtrack is asked for
         self.music_at = 0           # ticks_ms when it last was
 
-    # -------------------------------------------------------------- control
+    # ------------------------------------------------------------ the shell
     @property
-    def capturing(self):
-        """True while touches belong to the game, not to page swipes."""
+    def fullscreen(self):
+        """True while touches belong to the game, not to swipes between panes."""
         return self.mode != "menu"
 
     @property
-    def active(self):
+    def steady(self):
+        """A running game draws at its own pace: a touch asks for no frame."""
         return self.mode == "play"
+
+    @property
+    def keep(self):
+        return self.game is not None    # a game in progress is not unloaded
+
+    def open(self):
+        self.subscribe("volume", self.on_volume)
+
+    def enter(self):
+        self.poke()
+
+    def close(self):
+        self.leave()
+        if self.backdrop is not None:
+            self.backdrop.close()
+            self.backdrop = None
+
+    def wait_ms(self):
+        every = self.interval()
+        return 1000 if every is None else every    # a still screen waits for a touch
+
+    def on_touch(self, touch):
+        self.kit.touch.update(touch.down, touch.x, touch.y)
+        self.poke()
+        return False
+
+    def on_button(self, name, kind):
+        if name == "home" and self.mode == "play":
+            if kind == "press":
+                self.mode = "pause"     # the first Home pauses, the next leaves
+                self.kit.buzz.stop()
+            return True
+        return False
+
+    def on_volume(self, v):
+        """The system volume: the soundtrack's, 0 is off."""
+        soundtrack.set_volume(v)
+        self.music_at = time.ticks_add(time.ticks_ms(), -1000)
+
+    # -------------------------------------------------------------- control
 
     @property
     def still(self):
@@ -106,11 +152,8 @@ class ArcadeScreen:
         return PULSE_MS if self.drawn == self.mode else 1
 
     def poke(self):
-        """Somebody is here (a touch, the page came into view): the menu moves."""
+        """Somebody is here (a touch, the pane came into view): the menu moves."""
         self.touched = time.ticks_ms()
-
-    def set_touch(self, down, x, y):
-        self.kit.touch.update(down, x, y)
 
     def start(self, i):
         self.idx = i
@@ -130,7 +173,7 @@ class ArcadeScreen:
         self.last = time.ticks_ms()
 
     def leave(self):
-        """The page is left or the display goes off: pause a running game."""
+        """The pane is left or the display goes off: pause a running game."""
         if self.mode == "play":
             self.mode = "pause"
         self.kit.buzz.stop()
@@ -155,11 +198,6 @@ class ArcadeScreen:
         elif self.music_on:
             soundtrack.stop()
         self.music_on = on
-
-    def volume(self, delta):
-        """The volume buttons: the soundtrack's volume, 0 is off."""
-        soundtrack.set_volume(round(soundtrack.volume() + delta, 1))
-        self.music_at = time.ticks_add(time.ticks_ms(), -1000)
 
     def on_tap(self, x, y):
         self.poke()
@@ -234,7 +272,7 @@ class ArcadeScreen:
         return True
 
     def present(self, screen):
-        """Show the page buffer on the screen, shaken while a game shakes."""
+        """Show the pane on the screen, shaken while a game shakes."""
         s = self.kit.shake
         if self.mode == "play" and (s.x or s.y):
             screen.fill(0)
