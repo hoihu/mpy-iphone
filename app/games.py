@@ -47,6 +47,8 @@ class Kit:
         self.touch = gamekit.Touch()
         self.buzz = gamekit.Buzz()
         self.shake = gamekit.Shake()
+        self.fx = soundtrack.fx         # fx(name, loud, pitch): an effect now
+        self.loop = soundtrack.loop     # loop(slot, name, loud, pitch): one that goes on
 
 
 class ArcadeScreen:
@@ -70,8 +72,9 @@ class ArcadeScreen:
         self.final = False          # ... and whether that frame is the last one
         self.over_at = 0            # ticks_ms when the game ended
         self.touched = time.ticks_ms()   # the menu's last sign of life
-        self.music_on = False       # the soundtrack is asked for
+        self.music_on = None        # the track asked for
         self.music_at = 0           # ticks_ms when it last was
+        self.vol_at = None          # ticks_ms when the volume was last set: it shows
 
     # -------------------------------------------------------------- control
     @property
@@ -88,7 +91,7 @@ class ArcadeScreen:
         """True when the next tick() would draw nothing new."""
         if self.mode == "menu":
             return time.ticks_diff(time.ticks_ms(), self.touched) >= MENU_IDLE_S * 1000
-        return self.final and self.drawn == self.mode
+        return self.final and self.drawn == self.mode and self.vol_at is None
 
     @property
     def pulsing(self):
@@ -149,22 +152,45 @@ class ArcadeScreen:
         self.music()
 
     def music(self):
-        """The soundtrack plays while a game that has one is being played,
-        and stops with it: paused, over, left."""
-        on = self.mode == "play" and getattr(GAMES[self.idx], "MUSIC", False)
-        if on:
-            now = time.ticks_ms()
-            if not self.music_on or time.ticks_diff(now, self.music_at) >= 1000:
+        """The soundtrack plays while a game is being played, and stops with
+        it: paused, over, left. The track is the game module's MUSIC, or
+        what the game's music() says at the moment."""
+        track = None
+        now = time.ticks_ms()
+        if self.mode == "play":
+            g = self.game
+            track = g.music() if hasattr(g, "music") else getattr(GAMES[self.idx], "MUSIC", None)
+        elif self.mode == "over" and time.ticks_diff(now, self.over_at) < 1200:
+            track = self.music_on         # the last sounds ring out
+        if track:
+            if track != self.music_on or time.ticks_diff(now, self.music_at) >= 1000:
                 self.music_at = now
-                soundtrack.play()     # and once a second: still here
+                soundtrack.play(track)    # and once a second: still here
         elif self.music_on:
             soundtrack.stop()
-        self.music_on = on
+        self.music_on = track
 
     def volume(self, delta):
-        """The volume buttons: the soundtrack's volume, 0 is off."""
+        """The volume buttons: the volume of music and effects in ten steps,
+        0 is off. It shows on the screen for a moment, and sounds."""
         soundtrack.set_volume(round(soundtrack.volume() + delta, 1))
-        self.music_at = time.ticks_add(time.ticks_ms(), -1000)
+        self.vol_at = time.ticks_ms()
+        self.poke()
+        if self.music_on:
+            soundtrack.play(self.music_on)
+            self.music_at = self.vol_at
+            soundtrack.fx("bip", 0.5)
+
+    def draw_volume(self):
+        if self.vol_at is None:
+            return
+        fb = self.fb
+        step = round(soundtrack.volume() * 10)
+        x, y = W // 2 - 220, 150
+        fb.blend(x, y, 440, 60, 0x000000, 180)
+        fb.text("VOL" if step else "OFF", x + 18, y + 18, FG, 3)
+        for i in range(10):
+            fb.rect(x + 110 + i * 32, y + 16, 24, 28, FG if i < step else 0x3A3650)
 
     def on_tap(self, x, y):
         self.poke()
@@ -203,6 +229,8 @@ class ArcadeScreen:
         if self.still:
             self.last = now
             return False
+        if self.vol_at is not None and time.ticks_diff(now, self.vol_at) >= 1500:
+            self.vol_at = None
         # menu frames are further apart than a game's; let its motion keep up
         dt = clamp(time.ticks_diff(now, self.last) / 1000.0, 0.0, 0.05 if self.mode == "play" else 0.1)
         self.last = now
@@ -211,6 +239,7 @@ class ArcadeScreen:
         self.final = False
         if self.mode == "menu":
             self.draw_menu(dt)
+            self.draw_volume()
             return True
         g = self.game
         if self.mode == "play":
@@ -236,6 +265,7 @@ class ArcadeScreen:
             else:
                 self.draw_over()
             self.final = not self.pulsing
+        self.draw_volume()
         return True
 
     def present(self, screen):

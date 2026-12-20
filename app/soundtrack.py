@@ -1,300 +1,61 @@
-# The arcade's soundtrack: a slow synthwave loop in D minor for NEON DRIVE,
-# made on the phone and played by a process of its own, so that the game's
-# frames never wait for the sound and the sound never stutters with them.
+# The arcade's sound: the loops and the effects of music.py, mixed and played
+# by a process of its own, so that a game's frames never wait for the sound
+# and the sound never stutters with them.
 #
 #   import soundtrack
-#   soundtrack.play()             # start it, or keep it going: call this at
-#                                 # least every two seconds while it should play
+#   soundtrack.play("neon")       # start the music, or keep it going: call this
+#                                 # at least every two seconds while it should play
+#   soundtrack.play("boss")       # another track: the one playing fades into it
+#   soundtrack.fx("chime", 0.6, 7)        # an effect now: how loud (0..1), and
+#                                         # how many semitones above its own pitch
+#   soundtrack.loop(1, "engine", 0.3, 5)  # a sound that goes on, in slot 1..3:
+#                                         # say it again (at least every 0.4 s)
+#                                         # to keep it, to move its pitch and
+#                                         # loudness; loudness 0 ends it
 #   soundtrack.stop()             # fade out; the player process ends
-#   soundtrack.volume()           # 0.0 .. 1.0, kept on /data
-#   soundtrack.set_volume(0.4)
+#   soundtrack.volume()           # 0.0 .. 1.0 in steps of 0.1 (3 dB each; 0 is
+#   soundtrack.set_volume(0.7)    # off), kept on /data
 #
-# The loop is 8 bars at 92 beats a minute (21 s): a pad of detuned saws, a
-# rolling bass, a plucked arpeggio and a slow lead through an echo, soft
-# drums. It is rendered once, in about two seconds, by @micropython.viper
-# kernels (integer oscillators, one-pole filters, envelopes, a feedback
-# delay), and kept as 48 kHz mono samples under /data/var/cache.
+# Effects sound only while the music plays: they are the player's too.
 #
-# The player (this file run as a script) writes the loop to the speaker
-# through alsa, 50 ms at a time, and follows the file CTL: the volume to
-# play at, rewritten by play() as a sign of life. A file that is two seconds
-# old means the game is gone (paused, left, crashed): the player fades out
-# and ends, which also frees the speaker for the Sound page.
+# The player (this file run as a script) renders the track, those that go
+# with it and the game's effects (music.TRACKS, music.KITS); the tracks are
+# kept as 48 kHz mono samples under /data/var/cache. It writes to the
+# speaker through alsa, 10 ms at a time, and follows two files:
+#   CTL  the volume and the track to play, rewritten by play() as a sign of
+#        life. Two seconds old, it means the game is gone (paused, left,
+#        crashed): the player fades out and ends, which also frees the
+#        speaker for the Sound page.
+#   FXF  the effects asked for, four bytes each, appended by fx() and loop()
+#        and read as they come: an effect is heard some 50 ms after its call.
+#
+# Two tracks of the same length are in step (the shooter's and its bosses'):
+# the player fades from one into the other at the same place in the loop.
+# Otherwise the one fades out before the other starts.
 import os
 import sys
 import time
 
-import micropython
-
 RATE = 48000
-CTL = "/run/soundtrack.ctl"       # the volume asked for; its age is the game's pulse
+CTL = "/run/soundtrack.ctl"       # "volume track"; its age is the game's pulse
+FXF = "/run/soundtrack.fx"        # effects: (sound, loudness, pitch, slot) each
 ALIVE = "/run/soundtrack.alive"   # touched by the player while it runs
 LOG = "/run/soundtrack.log"
-VOL = "/data/var/soundtrack.vol"
-VERSION = 1                       # of the music: a new number renders it anew
-
-S16 = 7826                        # a sixteenth note in samples: 92 beats a minute
-BAR = 16 * S16
-N = 8 * BAR                       # the loop
-CHUNK = 2400                      # 50 ms
-
-
-# --- the synthesizer ---------------------------------------------------------
-# Everything adds into buses of N 32-bit samples that wrap around, so a
-# note's tail past the end of the loop sounds at its beginning. ptr32 reads
-# 32 bits without sign: (v ^ 0x80000000) - 0x80000000 gives the sign back.
-
-@micropython.viper
-def voice(out, n: int, start: int, length: int, inc: int, det: int, wave: int, amp: int,
-          attack: int, release: int, dk: int, cut: int, cutenv: int, vib: int):
-    """One note: two oscillators `det` apart (wave 0 saws, 1 triangles)
-    through a one-pole low-pass at `cut` (plus `cutenv` with the envelope),
-    with a linear attack and release and, if dk, a decay between them (a
-    pluck). vib: vibrato depth. inc: frequency * 2^32 / RATE; amp in 4096ths."""
-    o = ptr32(out)
-    ph1 = 0
-    ph2 = 0x55555555
-    lfo = 0
-    y = 0
-    e = 0                     # the envelope, Q20
-    total = length + release
-    a_step = (1 << 20) // attack
-    r_step = 0
-    idx = start % n
-    i = 0
-    while i < total:
-        f = inc
-        if vib:
-            lfo = (lfo + 520000) & 0xFFFFFFFF      # 5.8 Hz
-            t = lfo >> 16
-            if t >= 32768:
-                t = 65535 - t
-            f = inc + (((inc >> 10) * vib * (t - 16384)) >> 14)
-        ph1 = (ph1 + f) & 0xFFFFFFFF
-        ph2 = (ph2 + f + det) & 0xFFFFFFFF
-        a = ph1 >> 16
-        b = ph2 >> 16
-        if wave == 1:
-            if a >= 32768:
-                a = 65535 - a
-            if b >= 32768:
-                b = 65535 - b
-            s = (a + b) * 2 - 65536
-        else:
-            s = a + b - 65536
-        if i < attack:
-            e += a_step
-        elif i >= length:
-            if i == length:
-                r_step = e // release + 1
-            e -= r_step
-            if e < 0:
-                e = 0
-        elif dk and (i & 15) == 0:
-            e -= e >> dk
-        g = e >> 8            # Q12
-        c = cut + ((cutenv * g) >> 12)
-        y += ((s - y) * c) >> 12
-        v = o[idx]
-        v = (v ^ 0x80000000) - 0x80000000
-        o[idx] = v + ((((y * g) >> 12) * amp) >> 12)
-        idx += 1
-        if idx >= n:
-            idx = 0
-        i += 1
-
-
-@micropython.viper
-def kick(out, n: int, start: int, amp: int):
-    """A kick drum: a sine falling from 300 to 80 Hz, dying away."""
-    o = ptr32(out)
-    inc = 26800000
-    ph = 0
-    e = 1 << 20
-    idx = start % n
-    i = 0
-    while i < 12000:
-        inc -= (inc - 7160000) >> 10
-        ph = (ph + inc) & 0xFFFFFFFF
-        x = (ph >> 16) - 32768
-        ax = x
-        if ax < 0:
-            ax = 0 - ax
-        s = (x * (32768 - ax)) >> 13      # a parabola for a sine
-        if (i & 15) == 0:
-            e -= e >> 7
-        v = o[idx]
-        v = (v ^ 0x80000000) - 0x80000000
-        o[idx] = v + ((((s * (e >> 8)) >> 12) * amp) >> 12)
-        idx += 1
-        if idx >= n:
-            idx = 0
-        i += 1
-
-
-@micropython.viper
-def noise(out, n: int, start: int, length: int, amp: int, dk: int, hp: int, seed: int) -> int:
-    """A burst of noise dying away: a snare (hp 0, the top tamed) or a hi-hat
-    (hp 1, only the top). Returns the generator's state for the next call."""
-    o = ptr32(out)
-    e = 1 << 20
-    lp = 0
-    idx = start % n
-    i = 0
-    while i < length:
-        seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
-        s = (seed >> 16) - 32768
-        if hp:
-            lp += (s - lp) >> 2
-            s = s - lp
-        else:
-            lp += (s - lp) >> 1
-            s = lp
-        if (i & 15) == 0:
-            e -= e >> dk
-        v = o[idx]
-        v = (v ^ 0x80000000) - 0x80000000
-        o[idx] = v + ((((s * (e >> 8)) >> 12) * amp) >> 12)
-        idx += 1
-        if idx >= n:
-            idx = 0
-        i += 1
-    return seed
-
-
-@micropython.viper
-def echo(dry, wet, n: int, delay: int, fb: int):
-    """wet = the echoes of dry: each `delay` samples after the last and `fb`
-    (4096ths) as loud. One pass takes the echoes that come round the end of
-    the loop from the pass before, so three passes settle it."""
-    d = ptr32(dry)
-    w = ptr32(wet)
-    j = n - delay
-    i = 0
-    while i < n:
-        a = d[j]
-        a = (a ^ 0x80000000) - 0x80000000
-        b = w[j]
-        b = (b ^ 0x80000000) - 0x80000000
-        w[i] = ((a + b) * fb) >> 12
-        j += 1
-        if j >= n:
-            j = 0
-        i += 1
-
-
-@micropython.viper
-def add(dst, src, n: int, gain: int) -> int:
-    """dst += src * gain / 4096; returns dst's peak."""
-    d = ptr32(dst)
-    s = ptr32(src)
-    peak = 0
-    i = 0
-    while i < n:
-        a = d[i]
-        a = (a ^ 0x80000000) - 0x80000000
-        b = s[i]
-        b = (b ^ 0x80000000) - 0x80000000
-        a += (b * gain) >> 12
-        d[i] = a
-        if a < 0:
-            a = 0 - a
-        if a > peak:
-            peak = a
-        i += 1
-    return peak
-
-
-@micropython.viper
-def to_s16(src, dst, n: int, gain: int):
-    """dst (16 bit) = src * gain / 65536, the loudest peaks rounded off."""
-    s = ptr32(src)
-    d = ptr16(dst)
-    i = 0
-    while i < n:
-        v = s[i]
-        v = (((v ^ 0x80000000) - 0x80000000) * gain) >> 16
-        if v > 24000:
-            v = 24000 + ((v - 24000) >> 2)
-            if v > 32767:
-                v = 32767
-        elif v < -24000:
-            v = -24000 + ((v + 24000) >> 2)
-            if v < -32767:
-                v = -32767
-        d[i] = v
-        i += 1
-
-
-# --- the music ---------------------------------------------------------------
-
-def _inc(midi):
-    return int(440.0 * 2 ** ((midi - 69) / 12) * 4294967296 / RATE)
-
-
-# Two bars each: Dm9, Bbmaj7, Fmaj7, Cadd9. The pad's notes, and the bass's.
-CHORDS = (((62, 65, 69, 76), 50), ((58, 62, 65, 69), 46), ((65, 69, 72, 76), 41), ((60, 64, 67, 74), 48))
-BASS = (0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 12, 0, 12)      # sixteenths: octave jumps
-ARP = (0, 1, 2, 3, 2, 1, 2, 3)                                     # eighths: chord notes, an octave up
-# The lead: (note, sixteenth it starts on, sixteenths long)
-LEAD = ((81, 0, 6), (79, 6, 2), (77, 8, 8), (76, 24, 8),
-        (74, 32, 6), (77, 38, 2), (81, 40, 12), (79, 56, 4), (77, 60, 4),
-        (84, 64, 6), (81, 70, 2), (79, 72, 8), (76, 88, 8),
-        (74, 96, 6), (76, 102, 2), (79, 104, 10), (76, 116, 4), (74, 120, 6))
-
-
-def render(progress=None):
-    """The loop as a bytearray of N 16-bit samples."""
-    def tell():
-        if progress:
-            progress()
-
-    master = bytearray(4 * N)           # 32-bit samples
-    fx = bytearray(4 * N)               # what goes through the echo
-    for ci, (notes, root) in enumerate(CHORDS):
-        t0 = ci * 2 * BAR
-        for m in notes:
-            # the pad: slow in, held for two bars, out under the next chord
-            inc = _inc(m)
-            voice(master, N, t0, 2 * BAR - 12000, inc, inc >> 8, 0, 620, 20000, 30000, 0, 420, 260, 0)
-        tell()
-        for k in range(32):
-            # the bass: a pluck on every sixteenth, its filter closing as it dies
-            inc = _inc(root + BASS[k % 16])
-            voice(master, N, t0 + k * S16, 5200, inc, inc >> 9, 0, 1500, 150, 1800, 8, 180, 1300, 0)
-        for k in range(16):
-            # the arpeggio, on the eighths
-            inc = _inc(notes[ARP[k % 8]] + 12)
-            voice(fx, N, t0 + k * 2 * S16, 5000, inc, inc >> 8, 0, 520, 100, 9000, 9, 500, 2600, 0)
-        tell()
-    for m, at, ln in LEAD:
-        inc = _inc(m)
-        voice(fx, N, at * S16, ln * S16 - 2000, inc, inc >> 9, 1, 1250, 2500, 10000, 0, 2200, 0, 5)
-    tell()
-    seed = 0x1234ABCD
-    for bar in range(8):
-        t0 = bar * BAR
-        for k in (0, 8):
-            kick(master, N, t0 + k * S16, 3000)
-        if bar % 2:
-            kick(master, N, t0 + 14 * S16, 2000)
-        for k in (4, 12):
-            # the snare: noise with a body under it
-            seed = noise(master, N, t0 + k * S16, 9000, 1300, 9, 0, seed)
-            voice(master, N, t0 + k * S16, 700, _inc(55), 0, 1, 900, 30, 2200, 0, 3000, 0, 0)
-        for k in range(0, 16, 2):
-            seed = noise(master, N, t0 + k * S16, 1600, 800 if k % 4 else 450, 6, 1, seed)
-    tell()
-    wet = bytearray(4 * N)
-    for _ in range(3):
-        echo(fx, wet, N, 3 * S16, 1750)     # a dotted eighth later, 0.43 as loud
-    tell()
-    add(master, fx, N, 4096)
-    peak = add(master, wet, N, 2700)
-    fx = wet = None
-    out = bytearray(2 * N)
-    to_s16(master, out, N, 26000 * 65536 // max(1, peak))
-    return out
+LEVEL = "/data/var/soundtrack.level"
+OLD_VOL = "/data/var/soundtrack.vol"      # before the steps were 3 dB: a factor
+CHUNK = 480                       # 10 ms
+POLL = 10                         # chunks between looks at CTL
+XFADE = 40                        # chunks from one track into the next
+RAMP = 100                        # the volume's way per chunk (4096ths): 0.4 s for all of it
+VOICES = 12                       # effects at a time
+SLOTS = 3                         # ... and sounds that go on
+# The effects, by number (music.SOUNDS makes them)
+FX = ("bip", "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "clear",
+      "pew", "hit", "pop", "blast", "kaboom", "hurt", "nova", "missile", "alarm", "warp",
+      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren")
+_IDS = {}
+for _i, _n in enumerate(FX):
+    _IDS[_n] = _i
 
 
 # --- for the game ------------------------------------------------------------
@@ -315,29 +76,51 @@ def _age(path):
         return None
 
 
-_vol = None
+_step = None                      # the volume: 0 (off) .. 10
 _spawned = -1e9
+_on = False                       # the music is asked for: effects go out
+_fxf = None
+_rec = bytearray(4)
+_sent = [None] * (SLOTS + 1)      # per slot: what loop() said last, and when
+_sent_at = [0] * (SLOTS + 1)
+
+
+def _level():
+    global _step
+    if _step is None:
+        try:
+            _step = int(_read(LEVEL))
+        except (TypeError, ValueError):
+            try:
+                # the factor it used to be, as the step that is as loud
+                import math
+                v = float(_read(OLD_VOL))
+                _step = int(10.5 + 6.64 * math.log10(v)) if v > 0 else 0
+            except (TypeError, ValueError):
+                _step = 8
+        _step = min(10, max(0, _step))
+    return _step
 
 
 def volume():
-    global _vol
-    if _vol is None:
-        try:
-            _vol = min(1.0, max(0.0, float(_read(VOL))))
-        except (TypeError, ValueError):
-            _vol = 0.5
-    return _vol
+    return _level() / 10
 
 
 def set_volume(v):
-    global _vol
-    _vol = min(1.0, max(0.0, v))
+    global _step
+    _step = min(10, max(0, round(v * 10)))
     try:
-        with open(VOL, "w") as f:
-            f.write("%.2f\n" % _vol)
+        with open(LEVEL, "w") as f:
+            f.write("%d\n" % _step)
     except OSError:
         pass
-    return _vol
+    return _step / 10
+
+
+def gain():
+    """The volume as a factor in 4096ths: 3 dB a step below full."""
+    s = _level()
+    return int(4096 * 2 ** ((s - 10) / 2)) if s > 0 else 0
 
 
 def playing():
@@ -346,13 +129,16 @@ def playing():
     return a is not None and a < 3
 
 
-def play():
-    """Start the music, or keep it going (call at least every two seconds)."""
-    global _spawned
+def play(track="neon"):
+    """Start the music, keep it going (call at least every two seconds), or
+    change the track."""
+    global _spawned, _on
+    g = gain()
     with open(CTL, "w") as f:
-        f.write("%.2f\n" % volume())
+        f.write("%d %s\n" % (g, track))
+    _on = g > 0
     now = time.time()
-    if volume() <= 0 or playing() or now - _spawned < 2:
+    if g <= 0 or playing() or now - _spawned < 2:
         return
     _spawned = now
     script = __file__
@@ -364,15 +150,61 @@ def play():
                 break
             except OSError:
                 pass
-    os.system("setsid micropython -X heapsize=24M %s run >>%s 2>&1 </dev/null &" % (script, LOG))
+    # ahead of the rest, as far as the system lets it: it has 10 ms at a time
+    os.system("setsid sh -c 'renice -n -10 -p $$ >/dev/null 2>&1; exec micropython -X heapsize=40M %s run' "
+              ">>%s 2>&1 </dev/null &" % (script, LOG))
 
 
 def stop():
     """Fade the music out."""
+    global _on
+    _on = False
     try:
         os.remove(CTL)
     except OSError:
         pass
+
+
+def _send(i, loud, pitch, slot):
+    global _fxf
+    r = _rec
+    g = int(loud * 255)
+    p = 128 + round(pitch * 4)
+    r[0] = i
+    r[1] = 255 if g > 255 else 0 if g < 0 else g
+    r[2] = 255 if p > 255 else 0 if p < 0 else p
+    r[3] = slot
+    try:
+        if _fxf is None:
+            _fxf = open(FXF, "ab")
+        _fxf.write(r)
+    except OSError:
+        _fxf = None
+
+
+def fx(name, loud=1.0, pitch=0.0):
+    """Play an effect now: loud 0..1, pitch in semitones from its own (up
+    to 32 either way, in quarters)."""
+    if _on:
+        _send(_IDS[name], loud, pitch, 0)
+
+
+def loop(slot, name, loud, pitch=0.0):
+    """A sound that goes on, in slot 1..SLOTS: call this every frame with
+    what it should be like now (it is passed on when that changes, and a
+    few times a second anyway). Without news for 0.6 s, or at loud 0, the
+    sound fades."""
+    if not _on:
+        return
+    key = _IDS[name] << 16
+    g = int(loud * 255)
+    if g > 0:
+        key |= (min(255, g) << 8) | min(255, max(0, 128 + round(pitch * 4)))
+    now = time.ticks_ms()
+    if key != _sent[slot] or time.ticks_diff(now, _sent_at[slot]) >= 200:
+        _sent[slot] = key
+        _sent_at[slot] = now
+        _send(_IDS[name], loud, pitch, slot)
 
 
 # --- the player --------------------------------------------------------------
@@ -382,74 +214,228 @@ def _touch(path):
         f.write("%d\n" % time.time())
 
 
-def _cache():
+def _cache_dir():
     d = "/data/var/cache" if (_read("/run/storage.state") or "").strip() == "ready" else "/run"
     try:
         os.mkdir(d)
     except OSError:
         pass
-    return "%s/soundtrack-neon-%d.s16" % (d, VERSION)
+    return d
 
 
-def _loop():
-    path = _cache()
+def _track(music, name):
+    """A track's samples: from the cache, or rendered and kept there."""
+    n = music.length(name)
+    d = _cache_dir()
+    stem = "soundtrack-%s-" % name
+    path = "%s/%s%d.s16" % (d, stem, music.TRACKS[name][3])
     try:
-        if os.stat(path)[6] == 2 * N:
+        if os.stat(path)[6] == 2 * n:
             with open(path, "rb") as f:
-                buf = bytearray(2 * N)
+                buf = bytearray(2 * n)
                 f.readinto(buf)
                 return buf
     except OSError:
         pass
     t0 = time.ticks_ms()
-    buf = render(lambda: _touch(ALIVE))
-    print("soundtrack: rendered in %d ms" % time.ticks_diff(time.ticks_ms(), t0))
+    buf = music.render(name, lambda: _touch(ALIVE))
+    print("soundtrack: %s rendered in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
     try:
+        for old in os.listdir(d):
+            if old.startswith(stem):
+                os.remove(d + "/" + old)      # an earlier version of it
         with open(path + ".part", "wb") as f:
             f.write(buf)
         os.rename(path + ".part", path)
     except OSError as e:
-        print("soundtrack: not cached:", e)
+        print("soundtrack: %s not cached: %s" % (name, e))
     return buf
 
 
+def _wanted():
+    """(volume in 4096ths, track) as asked for, (0, None) if nobody asks
+    any more, None if the file is just being written."""
+    a = _age(CTL)
+    if a is None or a >= 2.5:
+        return 0, None
+    try:
+        v, name = _read(CTL).split()
+        return int(v), name
+    except (AttributeError, ValueError):
+        return None
+
+
 def _run():
+    import gc
     import alsa
+    import music
     a = _age(ALIVE)
     if a is not None and a < 2:
         return 0                      # another player is at it
     _touch(ALIVE)
-    mv = memoryview(_loop())
+    open(FXF, "wb").close()           # what was asked of the last player is stale
+    fxf = open(FXF, "rb")
+    ev = bytearray(4 * 64)
+    mix = bytearray(4 * CHUNK)        # a chunk in the making, 32 bit
+    out = bytearray(2 * CHUNK)        # ... and as it leaves
+    one = 1.0
+    steps = [int(4096 * 2 ** ((p - 128) / 48)) for p in range(256)]    # pitch byte to strike()'s step
+    ns = len(FX)
+    sounds = [None] * ns              # the effects of the game being played
+    slens = [0] * ns
+    v_id = [0] * VOICES               # effects sounding: which, where in it (-1: free),
+    v_pos = [-1] * VOICES             # its pitch, loudness and when it began
+    v_step = [0] * VOICES
+    v_gain = [0] * VOICES
+    v_at = [0] * VOICES
+    l_id = [-1] * SLOTS               # the same for the sounds that go on, with
+    l_pos = [0] * SLOTS               # the loudness they are heading for and
+    l_step = [0] * SLOTS              # when they were last heard of
+    l_gain = [0] * SLOTS
+    l_to = [0] * SLOTS
+    l_at = [0] * SLOTS
+    tracks = {}                       # name: samples, of the tracks loaded
+    cur = None                        # the one playing
+    nxt = None                        # the one fading in over it
+    xf = 0                            # ... and how far, in chunks
     pcm = None
-    gain = 0.0
+    vol = 0                           # the volume now, in 4096ths
     pos = 0
     mark = 0
+    tick = 0
+    got = 0                           # bytes of FXF read
+    want, name = 0, None
     while True:
-        a = _age(CTL)
-        want = 0.0
-        if a is not None and a < 2.5:
-            try:
-                want = float(_read(CTL))
-            except (TypeError, ValueError):
-                pass
-        if want <= 0 and gain <= 0:
+        if tick % POLL == 0:
+            w = _wanted()
+            if w is not None:
+                want, name = w
+            if name not in music.TRACKS:
+                want = 0
+            now = int(time.time())
+            if now != mark:
+                mark = now
+                _touch(ALIVE)
+        tick += 1
+        if want <= 0 and vol <= 0:
             break
-        # 0.4 s from silence to full and back
-        gain = min(want, gain + 0.12) if want > gain else max(want, gain - 0.12)
+        to = want
+        if want > 0 and nxt is None and name != cur:
+            if cur is not None and name in tracks and len(tracks[name]) == len(tracks[cur]):
+                nxt = name            # in step: fade across
+                xf = 0
+            elif vol > 0:
+                to = 0                # down first
+            else:
+                if name not in tracks:
+                    tracks = None
+                    for i in range(ns):
+                        sounds[i] = None
+                    for i in range(VOICES):
+                        v_pos[i] = -1
+                    for i in range(SLOTS):
+                        l_id[i] = -1
+                        l_gain[i] = 0
+                    gc.collect()
+                    tracks = {}
+                    group = music.TRACKS[name][4]
+                    for t in group:
+                        tracks[t] = memoryview(_track(music, t))
+                        _touch(ALIVE)
+                        gc.collect()
+                    t0 = time.ticks_ms()
+                    for s in music.KITS[group[0]]:
+                        i = _IDS[s]
+                        sounds[i] = music.sound(s)
+                        slens[i] = len(sounds[i]) // 2
+                    gc.collect()
+                    print("soundtrack: %s, its effects made in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
+                    while fxf.readinto(ev):
+                        pass          # asked for meanwhile: too late now
+                cur = name
+                pos = 0
+                continue
+        v0 = vol
+        vol = min(to, vol + RAMP) if to > vol else max(to, vol - RAMP)
         if pcm is None:
             try:
-                pcm = alsa.PCM("/dev/snd/pcmC0D0p", rate=RATE, channels=2)
+                pcm = alsa.PCM("/dev/snd/pcmC0D0p", rate=RATE, channels=2, period=256)
             except OSError:
                 time.sleep_ms(200)    # the speaker is somebody else's for now
-                gain = 0.0
+                vol = 0
                 continue
-        end = min(N, pos + CHUNK)
-        pcm.write_mono(mv[2 * pos:2 * end], gain)
-        pos = 0 if end >= N else end
-        now = int(time.time())
-        if now != mark:
-            mark = now
-            _touch(ALIVE)
+
+        # the music
+        buf = tracks[cur]
+        n = len(buf) // 2
+        if nxt is None:
+            music.put(mix, CHUNK, buf, pos, n)
+        else:
+            music.cross(mix, CHUNK, buf, tracks[nxt], pos, n, xf * 4096 // XFADE, (xf + 1) * 4096 // XFADE)
+            xf += 1
+            if xf >= XFADE:
+                cur = nxt
+                nxt = None
+        pos = (pos + CHUNK) % n
+
+        # what the game asks for
+        k = fxf.readinto(ev)
+        got += k
+        if got > 200000 and k == 0:
+            open(FXF, "wb").close()       # read to its end: start it over
+            fxf.seek(0)
+            got = 0
+        j = 0
+        while j + 3 < k:
+            i = ev[j]
+            g = ev[j + 1] * 16
+            st = steps[ev[j + 2]]
+            slot = ev[j + 3]
+            j += 4
+            if i >= ns or sounds[i] is None:
+                continue
+            if slot == 0:
+                # a voice that is free, or else the one longest at it
+                v = 0
+                for c in range(VOICES):
+                    if v_pos[c] < 0:
+                        v = c
+                        break
+                    if v_at[c] < v_at[v]:
+                        v = c
+                v_id[v] = i
+                v_pos[v] = 0
+                v_step[v] = st
+                v_gain[v] = g
+                v_at[v] = tick
+            elif slot <= SLOTS:
+                slot -= 1
+                if l_id[slot] != i:
+                    l_id[slot] = i
+                    l_pos[slot] = 0
+                l_step[slot] = st
+                l_to[slot] = g
+                l_at[slot] = tick
+
+        # the effects on top
+        for v in range(VOICES):
+            if v_pos[v] >= 0:
+                i = v_id[v]
+                v_pos[v] = music.strike(mix, CHUNK, sounds[i], slens[i], v_pos[v], v_step[v], v_gain[v], v_gain[v], 0)
+        for v in range(SLOTS):
+            i = l_id[v]
+            if i >= 0:
+                if tick - l_at[v] > 60:
+                    l_to[v] = 0       # nothing heard of it for 0.6 s
+                g0 = l_gain[v]
+                g = l_to[v]
+                g = min(g, g0 + 256) if g > g0 else max(g, g0 - 256)
+                if g0 or g:
+                    l_pos[v] = music.strike(mix, CHUNK, sounds[i], slens[i], l_pos[v], l_step[v], g0, g, 1)
+                l_gain[v] = g
+
+        music.master(mix, out, CHUNK, v0, vol)
+        pcm.write_mono(out, one)
     if pcm is not None:
         pcm.close()
     try:

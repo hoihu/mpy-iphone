@@ -47,7 +47,7 @@ import neon_car
 
 NAME = "NEON DRIVE"
 TAG = "Synthwave racer"
-MUSIC = True         # the arcade plays the soundtrack (soundtrack.py) with it
+MUSIC = "neon"       # the arcade plays this track (music.py) with it
 ACCENT = 0xFF8A3D
 
 SEG = 200            # segment length (world units)
@@ -534,12 +534,16 @@ class Game:
             if self.bubble[1] <= 0:
                 self.bubble = None
         self.step_flyers(dt)
+        self.car_sounds()
         self.spring(dt)
         if self.count > 0:
             prev = int(self.count)
             self.count -= dt
             if int(self.count) != prev and self.count > 0:
                 self.kit.buzz.pulse(20, 0.4)
+                self.kit.fx("bip", 0.5)
+            elif prev == 0 and self.count <= 0:
+                self.kit.fx("bip", 0.6, 12)        # go
             if self.count > 0.2:
                 return
         tl = self.track_len
@@ -596,11 +600,35 @@ class Game:
             self.time_left = 0
             self.finish("TIME UP")
 
+    def car_sounds(self):
+        """The sounds that go on: the engine by its revs, the tyres by how
+        far they slide, the siren by how near the police car is."""
+        kit = self.kit
+        sp = self.speed / MAXV
+        g = self.gear
+        lo = SHIFT[g - 1] if g > 0 else 0.0
+        hi = SHIFT[g] if g < 4 else 1.1
+        rev = clamp((sp - lo) / (hi - lo), 0.0, 1.0)      # how far up this gear
+        if self.wreck > 0 or self.ending > 0:
+            rev *= 0.3
+        # semitones over the idle; every gear starts a little higher than the last
+        kit.loop(1, "engine", 0.14 + 0.1 * rev + (0.05 if self.boost > 0 else 0.0), 2 + 10 * rev + 1.5 * g)
+        slide = 0.0
+        if not self.air and sp > 0.3 and self.ending <= 0:
+            slide = max(0.0, abs(self.da) - 0.2) * 1.2 + max(0.0, self.slide - 1.0) * 0.25
+            if self.wreck > 0:
+                slide = max(slide, sp)                    # spinning
+            slide *= 1 - 0.6 * max(self.wet, self.snowy)  # wet tyres hiss, they do not squeal
+        kit.loop(2, "skid", min(0.3, slide * 0.4), -3 + 5 * sp)
+        if self.cop is not None:
+            kit.loop(3, "siren", clamp(0.3 - self.cop[0] / (SEG * 60.0), 0.05, 0.28))
+
     def finish(self, why):
         self.end_text = why
         self.ending = 2.4
         self.wreck = 0.0
         self.kit.buzz.pulse(150, 1.0)
+        self.kit.fx("lost", 0.6)
         self.say("wreck", 3)
 
     def new_lap(self):
@@ -641,6 +669,7 @@ class Game:
             if self.mess > 0:
                 self.mess = max(0.0, self.mess - 0.5)
             self.kit.buzz.pulse(40, 0.7)
+            self.kit.fx("gate", 0.5)
             self.say("check", 1, 0.35)
 
     # ---------------------------------------------------------------- weather
@@ -700,6 +729,7 @@ class Game:
             self.thunder -= dt
             if self.thunder <= 0:
                 self.kit.buzz.pulse(260, 1.0)
+                self.kit.fx("thunder", 0.8)
                 self.kit.shake.kick(5)
                 self.scared = max(self.scared, 0.8)
                 self.say("storm", 2, 0.6)
@@ -800,6 +830,7 @@ class Game:
             self.pop = 0.18
             self.car3d.kick(pitch=-0.5)
             self.kit.buzz.pulse(12, 0.3)
+            self.kit.fx("hit", 0.3, -7)
         self.gear = gear
         if not air:
             if down:
@@ -914,6 +945,7 @@ class Game:
                 else:
                     self.say("slide", 2)
                 self.kit.buzz.pulse(40, 0.5)
+                self.kit.fx("whoosh", 0.45, -5)
             self.in_hz = True
         else:
             self.in_hz = False
@@ -937,6 +969,7 @@ class Game:
             if self.kerb_t <= 0:
                 self.kerb_t = 0.07
                 self.kit.buzz.pulse(14, 0.3)
+                self.kit.fx("hit", 0.2, -10)
                 self.car3d.kick(roll=uniform(-0.5, 0.5) * sp, bounce=uniform(-25, 25) * sp)
             self.kit.shake.kick(1.5)
         if not off:
@@ -948,6 +981,7 @@ class Game:
             self.car3d.kick(pitch=-2.0, bounce=-220)
             self.kit.shake.kick(14)
             self.kit.buzz.pulse(60, 0.9)
+            self.kit.fx("bump", 0.6)
             self.bump = 0.3
             self.sparks.burst(self.car_x(), H - 110, 0xFFC040, 70, 700, 0.6, 1.6, -1.5708)
             self.text.add(self.car_x(), H - 430, "CLONK!", 0xFFFFFF, 3, 0.6)
@@ -968,6 +1002,7 @@ class Game:
         if self.kerb_t <= 0:
             self.kerb_t = 0.09
             self.kit.buzz.pulse(25, 0.3 + 0.5 * sp)
+            self.kit.fx("hit", 0.15 + 0.15 * sp, -14)
         if self.off_t > 0.5:
             self.say("dirt", 1)
 
@@ -985,6 +1020,7 @@ class Game:
         if impact > 2500:
             self.kit.shake.kick(10 + impact / 600)
             self.kit.buzz.pulse(70, 1.0)
+            self.kit.fx("bump", 0.8, -4)
             self.sparks.burst(self.car_x(), H - 110, 0xFFC040, 90, 800, 0.6, 1.4, -1.5708)
             self.dmg = min(100.0, self.dmg + impact / 1500)
             self.snowpile *= 0.3
@@ -992,6 +1028,7 @@ class Game:
         else:
             self.kit.shake.kick(4)
             self.kit.buzz.pulse(30, 0.5)
+            self.kit.fx("bump", 0.45)
 
     def end_drift(self, ok):
         t = self.drift_t
@@ -1003,6 +1040,7 @@ class Game:
             self.cheer = 1.2
             self.say("drift", 1, 0.6)
             self.kit.buzz.pulse(40, 0.6)
+            self.kit.fx("power", 0.45, -5)
         self.drift_t = 0.0
         self.drift_pts = 0.0
 
@@ -1102,6 +1140,7 @@ class Game:
             self.dmg = min(100.0, self.dmg + 4)
             self.kit.shake.kick(10)
             self.kit.buzz.pulse(60, 0.8)
+            self.kit.fx("bump", 0.7, 3)
             self.text.add(cx, H - 470, "THUD!", 0xFFD23F, 4, 0.7)
             self.say("thud", 2)
             self.hit_cd = 0.6
@@ -1128,6 +1167,7 @@ class Game:
         self.dmg = min(100.0, self.dmg + (20 + 30 * sp if big else 10 + 18 * sp))
         self.kit.shake.kick(30 if big else 22)
         self.kit.buzz.pulse(220 if big else 140, 1.0)
+        self.kit.fx("crash", 1.0 if big else 0.8, -3 if big else 0)
         p = self.parts
         self.sparks.burst(cx, H - 200, 0xFFC040, 160 if big else 110, 950, 0.9, 2.8, -1.5708)
         p.burst(cx, H - 200, 0xE0203C, 14, 560, 1.1, 10, 2, 2.6, -1.5708)
@@ -1160,6 +1200,7 @@ class Game:
         self.combo = 1
         self.scared = 1.5
         self.kit.buzz.pulse(90, 0.8)
+        self.kit.fx("whoosh", 0.5, -8)
         self.text.add(self.car_x(), H - 470, "SPIN!", 0xFF8A3D, 4, 0.8)
         self.say("spin", 2)
 
@@ -1186,6 +1227,7 @@ class Game:
                     self.car3d.kick(pitch=-2.0, bounce=-200)
                     self.kit.shake.kick(16)
                     self.kit.buzz.pulse(80, 1.0)
+                    self.kit.fx("bump", 0.7, -5)
                     cx = self.car_x()
                     self.sparks.burst(cx, H - 110, 0xFFC040, 80, 750, 0.6, 1.4, -1.5708)
                     self.debris.burst(cx, H - 150, 0xE0203C, 8, 500, 1.0, 8, 2, 2.4, -1.5708)
@@ -1292,6 +1334,7 @@ class Game:
         self.score += 100
         sp = self.speed / MAXV
         close = abs(self.x - c[_LX]) < 0.62 and sp > 0.55
+        self.kit.fx("whoosh", 0.5 if close else 0.3, 4 if close else 0)
         if close:
             self.award(250, "CLOSE CALL", 0x22E1FF, H - 440)
             self.add_combo()
@@ -1317,6 +1360,7 @@ class Game:
             self.dmg = min(100.0, self.dmg + 2 + 6 * rel)
             self.kit.shake.kick(6)
             self.kit.buzz.pulse(30, 0.6)
+            self.kit.fx("bump", 0.6, 4)
             sx = cx - side * 170
             self.sparks.burst(sx, H - 170, 0xFFC040, 80, 760, 0.55, 1.4, 3.1416 if side > 0 else 0.0)
             c[_TG] = clamp(c[_LX] - side * 0.66, -0.66, 0.66)
@@ -1332,6 +1376,7 @@ class Game:
             self.dmg = min(100.0, self.dmg + 6 + 30 * rel)
             self.kit.shake.kick(11 + 14 * rel)
             self.kit.buzz.pulse(60, 0.9)
+            self.kit.fx("crash", 0.55, 4)
             self.sparks.burst(cx, H - 250, 0xFFC040, 70, 650, 0.55, 1.8, -1.5708)
             self.debris.burst(cx, H - 260, TRAFFIC[c[_ST]][1], 8, 500, 0.9, 7, 2, 2.4, -1.5708)
             self.scared = 1.0
@@ -1367,6 +1412,7 @@ class Game:
             self.text.add(W / 2, 640, "BUSTED! -5s", 0xFF3050, 6, 1.6)
             self.say("busted", 3)
             self.kit.buzz.pulse(120, 1.0)
+            self.kit.fx("lost", 0.5, 5)
             self.end_chase()
         elif cop[0] > SEG * 35 or cop[2] > 25:
             cop[3] += dt
