@@ -4,7 +4,7 @@
 #   Page 2:         Interactive 3-mode fbdev graphics demo
 #   Page 3:         CS35L19 speaker sound synthesizer
 #   Page 4:         Arcade: three games (games.py)
-#   Page 5:         Viper: per-pixel effects in @micropython.viper (viper_demo.py)
+#   Page 5:         Fractals: an explorer computed in @micropython.viper (fractals.py)
 #   Page 6 (right): Camera: viewfinder and photos, rear and front (camera_page.py)
 # Swipe down from any page to pull down the detailed Battery / Wi-Fi / GPS / System shade.
 # Swipe left/right to slide between pages; Home toggles display; hold Power 2s to power off.
@@ -19,12 +19,12 @@ import demo
 import fbdev
 import games
 import flashlight
+import fractals
 import gps
 import hw
 import recorder
 import sound_demo
 import sysinfo
-import viper_demo
 
 W, H = 750, 1334
 MARGIN = 32
@@ -644,7 +644,7 @@ def main():
     buf2 = fbdev.FB(None, W, H)   # Page 2: Graphics Demo
     buf3 = fbdev.FB(None, W, H)   # Page 3: Sound Synth
     buf4 = fbdev.FB(None, W, H)   # Page 4: Arcade
-    buf5 = fbdev.FB(None, W, H)   # Page 5: Viper
+    buf5 = fbdev.FB(None, W, H)   # Page 5: Fractals
     buf6 = fbdev.FB(None, W, H)   # Page 6: Camera
     buf_shade = fbdev.FB(None, W, H)  # Pull-down Status Shade
     bufs = (buf0, buf1, buf2, buf3, buf4, buf5, buf6)
@@ -662,7 +662,7 @@ def main():
     arcade.screen = fb
     arcade.tick()
     game_due = time.ticks_ms()   # next game frame (the arcade runs at 60 fps)
-    vip = viper_demo.ViperScreen(buf5)
+    vip = fractals.FractalScreen(buf5)
     vip.draw_chrome()
     vip.tick()
     cam = camera_page.CameraScreen(buf6)
@@ -796,12 +796,17 @@ def main():
                     timeout = 1000 if snd.idle else 100
                 fresh = True
             elif page == 5:
-                vip.tick()
-                fb.blit(buf5, 0, 0)
-                draw_dots(fb, page, num_pages)
-                fb.show()
-                frame_ms = time.ticks_diff(time.ticks_ms(), t0)
-                timeout = max(5, 33 - frame_ms)
+                if vip.tick() or not shown:
+                    fb.blit(buf5, 0, 0)
+                    draw_dots(fb, page, num_pages)
+                    fb.show()
+                    frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                fresh = True
+                # a picture in motion or still sharpening: the next frame at
+                # once (60 a second at most); a finished one waits for a finger
+                timeout = vip.wait_ms()
+                if timeout <= 1:
+                    timeout = max(1, 16 - time.ticks_diff(time.ticks_ms(), t0))
             elif page == 6:
                 if cam.tick() or not shown:
                     fb.blit(buf6, 0, 0)
@@ -866,10 +871,18 @@ def main():
                         drop_touch()
                         touch = None
                         continue
+                    # The fractal follows the fingers on its picture itself:
+                    # a touch that began there is no swipe and pulls no shade.
+                    owned = (page == 5 and not shade_open and shade_drag_y is None and drag_offset is None
+                             and (light is None or light.is_on) and vip.set_touch(touch.points))
                     for g in gestures:
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
+                        if owned:
+                            if kind == "tap":
+                                vip.on_tap(g[1], g[2])
+                            continue
                         if page == 4 and arcade.capturing and not shade_open:
                             # a game owns the screen: no swipes, taps go to it
                             if kind == "tap":
