@@ -1,5 +1,5 @@
-# The Fractals page (Page 5): an explorer for six fractals, computed pixel by
-# pixel in @micropython.viper machine code (fractal_kernels.py).
+# The Fractals app: an explorer for six fractals, computed pixel by pixel in
+# @micropython.viper machine code (fractal_kernels.py).
 #
 #   On the picture   one finger moves it, two zoom and turn it, a finger held
 #                    still dives in, a double tap zooms in; a tap on the
@@ -13,15 +13,22 @@
 #                    factor a does)
 #   COLORS, CYCLE    another palette; the colours run through it
 #   HOME             back to the whole picture
+#   Volume buttons   the next and the previous fractal
+#
+# A touch that begins on the picture is the picture's (on_touch keeps it):
+# swipes to other panes start above or below it.
 #
 # While something moves, the picture is drawn in blocks of 2 to 8 pixels,
 # whatever fits a frame; left alone it sharpens in bands, first to blocks of
 # 2 and then to every pixel of the screen.
+APP = {"title": "Fractals", "color": 0x3DDC84}
+
 import array
 import cmath
 import math
 import time
 
+import appkit
 import fbdev
 
 try:
@@ -144,9 +151,9 @@ def _zoom_text(z):
     return "x%.1fk" % (z / 1000)
 
 
-class FractalScreen:
-    def __init__(self, fb):
-        self.fb = fb
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.fi = 0
         self.fam = FAMILIES[0]
         self.julia = True
@@ -472,6 +479,29 @@ class FractalScreen:
             self._draw(self.thumbs[i], self.lo_idx, TS, TS, 1, 0, f.C, f.A * (CH * 0.8 / TS), TS, TS, False, f.orbit, 56, 0)
         self.fam = fam
 
+    # --- the shell ------------------------------------------------------------
+
+    def open(self):
+        self.draw_chrome()
+
+    def close(self):
+        """Unloaded: the buffers go back at once."""
+        if fk is None:
+            return
+        bufs = [self.cv, self.ins, self.ins_lo] + self.thumbs + [lo[0] for lo in self.lo.values()]
+        self.lo = {}
+        for b in bufs:
+            b.close()
+
+    def on_touch(self, touch):
+        return self.set_touch(touch.points)
+
+    def on_button(self, name, kind):
+        if kind == "press" and name in ("vol_up", "vol_down"):
+            self.next_mode(1 if name == "vol_up" else -1)
+            return True
+        return False
+
     # --- chrome ---------------------------------------------------------------
 
     def draw_chrome(self):
@@ -544,7 +574,7 @@ class FractalScreen:
         return CW // 2 + int(w.real), CY0 + CH // 2 + int(f.sig * w.imag)
 
     def _compose(self):
-        """The page's picture area: the fractal and what lies on top of it."""
+        """The pane's picture area: the fractal and what lies on top of it."""
         fb = self.fb
         fb.blit(self.cv, 0, CY0)
         if not self.newton:
@@ -648,7 +678,7 @@ class FractalScreen:
     def set_touch(self, points):
         """The fingers now on the glass, {slot: [x, y]}. Returns True while
         the touch belongs to the picture: it began there, and so do the
-        gestures main.py reads from it."""
+        gestures the shell reads from it."""
         if fk is None:
             return False
         was = self.grab is not None
@@ -789,9 +819,9 @@ class FractalScreen:
         return bool(self.todo) and not self._resting()
 
     def wait_ms(self):
-        """How long main.py may sleep before the next tick()."""
+        """How long the shell may sleep, counted from this frame's start."""
         if self.busy():
-            return 1
+            return 16      # the next frame at once, 60 a second at most
         if self._resting():
             return 30      # to notice a finger held still
         if fk is not None and self.toast:
@@ -799,7 +829,7 @@ class FractalScreen:
         return 1000
 
     def tick(self):
-        """Advance and draw; True if the page changed."""
+        """Advance and draw; True if the pane changed."""
         if fk is None:
             return False
         now = time.ticks_ms()

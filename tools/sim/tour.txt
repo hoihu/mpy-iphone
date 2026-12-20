@@ -1,0 +1,35 @@
+# A walk through every pane: tools/sim.sh tools/sim/tour.txt
+wait 300
+shot 01-home
+swipe right          # to the pane on the left
+wait 300
+shot 02-light
+swipe left
+swipe left
+wait 400
+shot 03-graphics
+swipe left
+wait 300
+shot 04-sound
+swipe left
+wait 500
+shot 05-arcade
+swipe left
+wait 800
+shot 06-fractals
+drag 600 50 150 50   # above the picture: a touch on it is the fractal's
+wait 1500
+shot 07-camera
+key home             # back to the home pane
+wait 400
+swipe down
+wait 400
+shot 08-shade
+swipe up
+wait 300
+swipe up
+wait 400
+shot 09-launcher
+key home
+wait 300
+shot 10-home-again

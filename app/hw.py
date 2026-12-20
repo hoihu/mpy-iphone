@@ -86,14 +86,32 @@ ABS_MT_POSITION_Y = 0x36
 ABS_MT_TRACKING_ID = 0x39
 
 
-class Buttons:
-    """Hardware buttons (gpio-keys): tracks press/release events (code, value)."""
+class _Events:
+    """An evdev device. _next() is the next pending event (type, code,
+    value) or None; sim.py replaces it with scripted events."""
 
-    def __init__(self, path):
+    def _open(self, path):
         self.path = path
         self.f = open(path, "rb")
         self.poll = select.poll()
         self.poll.register(self.f, select.POLLIN)
+
+    def _next(self):
+        if not self.poll.poll(0):
+            return None
+        data = self.f.read(EVENT_SIZE)
+        if not data or len(data) < EVENT_SIZE:
+            return None
+        _, _, typ, code, value = struct.unpack_from(EVENT, data, 0)
+        return typ, code, value
+
+
+class Buttons(_Events):
+    """Hardware buttons (gpio-keys): tracks press/release events (code, value)."""
+
+    def __init__(self, path):
+        if path:
+            self._open(path)
         self.pressed = {}  # keycode -> ticks_ms when pressed
 
     @staticmethod
@@ -120,11 +138,11 @@ class Buttons:
     def read(self, now_ms):
         """Read pending key events without blocking; returns list of (code, value)."""
         events = []
-        while self.poll.poll(0):
-            data = self.f.read(EVENT_SIZE)
-            if not data or len(data) < EVENT_SIZE:
+        while True:
+            ev = self._next()
+            if ev is None:
                 break
-            _, _, typ, code, value = struct.unpack_from(EVENT, data, 0)
+            typ, code, value = ev
             if typ == EV_KEY:
                 if value == 1:
                     self.pressed[code] = now_ms
@@ -138,7 +156,7 @@ class Buttons:
         return None if t0 is None else (now_ms - t0)
 
 
-class Touch:
+class Touch(_Events):
     """The touchscreen's evdev device. read() returns the gestures of one
     finger:
     ('drag', dx) / ('drag_end', dx, dy) for horizontal drags,
@@ -152,10 +170,8 @@ class Touch:
     that follow the fingers themselves."""
 
     def __init__(self, path):
-        self.path = path
-        self.f = open(path, "rb")
-        self.poll = select.poll()
-        self.poll.register(self.f, select.POLLIN)
+        if path:
+            self._open(path)
         self.x = self.y = None
         self.sx = self.sy = None
         self.down = False
@@ -203,11 +219,11 @@ class Touch:
         """Read what is pending without blocking; list of gestures."""
         gestures = []
         moved = False
-        while self.poll.poll(0):
-            data = self.f.read(EVENT_SIZE)
-            if not data or len(data) < EVENT_SIZE:
+        while True:
+            ev = self._next()
+            if ev is None:
                 break
-            _, _, typ, code, value = struct.unpack_from(EVENT, data, 0)
+            typ, code, value = ev
             if typ == EV_ABS:
                 if code == ABS_MT_SLOT:
                     self._slot = value

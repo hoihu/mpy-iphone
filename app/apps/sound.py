@@ -1,15 +1,19 @@
-# Interactive Sound / Synth Demo (Page 3 of mpy-iphone) using the `alsa` C module.
-# Features a live oscilloscope visualizer, 8 tappable pentatonic synth pads,
-# CHORD / MELODY buttons, and hardware Volume Up / Down control. MIC switches
+# The Sound app: an interactive synth demo using the `alsa` C module.
+# Features a live oscilloscope visualizer, 8 tappable pentatonic synth pads
+# and CHORD / MELODY buttons, at the system volume. MIC switches
 # the scope to the bottom microphone's live waveform, with a level meter for
 # each of the three built-in microphones. REC starts and stops the background
 # recorder (recorder.py: the bottom microphone to a WAV file on /data, which
 # keeps running on other pages and with the display off) and PLAY plays the
 # newest recording back on the speaker, normalized and scaled by the volume.
+APP = {"title": "Sound", "color": 0xE879F9}
+
 import math
 import os
 import struct
 import time
+
+import appkit
 
 try:
     import mic
@@ -57,12 +61,14 @@ WAVE_REST = 0.04
 WAVE_SETTLE = 0.041
 
 
-class SoundScreen:
-    def __init__(self, fb):
-        self.fb = fb
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.pcm = None
         self.status = "tap a pad"
-        self.vol = 0.25
+        self.sysvol = 0.5      # the system volume, 0..1
+        self.vol = 0.25        # and what it means for a tone: half of it
+        self.moved = False     # the last tick() drew
         self.active_pad = -1
         self.active_until = 0
         self.wave_freq = 440.0
@@ -105,6 +111,18 @@ class SoundScreen:
         except OSError as e:
             self.pcm = None
             self.status = "err %s" % e
+
+    def open(self):
+        self.draw_chrome()
+        self.subscribe("volume", self.on_volume)
+
+    def leave(self):
+        self.close()
+
+    def wait_ms(self):
+        if self.moved:
+            return 40
+        return 1000 if self.idle else 100
 
     def draw_chrome(self):
         fb = self.fb
@@ -169,7 +187,7 @@ class SoundScreen:
         fb.rect(MARGIN, H - 104, W - 2 * MARGIN, 38, BG_BOT)
         if self.mic is not None:
             return  # the row shows the microphone meters instead
-        txt = "Volume: %d%%  (Vol +/- buttons)" % int(round(self.vol * 100))
+        txt = "Volume: %d%%  (Vol +/- buttons)" % int(round(self.sysvol * 100))
         tw, _ = fb.measure(txt, "sans")
         fb.text(txt, (W - tw) // 2, H - 100, DIM, 1, None, "sans")
 
@@ -467,11 +485,14 @@ class SoundScreen:
             self.status = "tap a pad"
             self._draw_status()
 
-    def adjust_volume(self, delta):
-        self.vol = min(0.8, max(0.05, self.vol + delta))
+    def on_volume(self, v):
+        """The system volume changed (the "volume" topic)."""
+        self.sysvol = v
+        self.vol = 0.5 * v
         if self.mode == "play":
             self._set_play_gain()
         self._draw_vol()
+        self.dirty = True
 
     def _play_note(self, idx, ms=180, drain=True):
         if self.pcm is None:
@@ -521,8 +542,8 @@ class SoundScreen:
 
     def tick(self):
         """Advance one frame. Returns False when nothing moved: the idle
-        page stands still, and main.py then neither redraws nor hurries."""
-        changed = False
+        page stands still, and the shell then neither redraws nor hurries."""
+        changed, self.dirty = self.dirty, False
         if self.active_pad >= 0:
             changed = True      # stay awake to put the pad's light out on time
             if time.ticks_diff(time.ticks_ms(), self.active_until) >= 0:
@@ -542,6 +563,7 @@ class SoundScreen:
             self.wave_amp = max(WAVE_REST, self.wave_amp * 0.88)
             self._draw_wave()
             changed = True
+        self.moved = changed
         return changed
 
     @property

@@ -1,9 +1,15 @@
-# Left-side Flashlight & Haptics page (Page 0 of mpy-iphone).
-# Controls the real rear True Tone dual-LED flashlight (TI LM3564 @ 0x63)
-# with Dual White, Cool, Warm, and SOS Morse-code strobe modes, plus the
-# TI DRV2604 LRA haptic vibrator.
+# The Rear LED & Haptics app. Controls the real rear True Tone dual-LED
+# flashlight (TI LM3564 @ 0x63) with Dual White, Cool, Warm, and SOS
+# Morse-code strobe modes, plus the TI DRV2604 LRA haptic vibrator.
+#
+# The LED stays on when the pane is left and when the display goes off; lit,
+# it keeps the phone from suspending and the app from being unloaded. The
+# volume buttons set its brightness.
+APP = {"title": "Rear LED", "color": 0xFFB020}
+
 import time
 
+import appkit
 import haptic
 import torch
 
@@ -33,10 +39,9 @@ _SOS = (
 )
 
 
-class FlashlightScreen:
-    def __init__(self, fb, light=None):
-        self.fb = fb
-        self.light = light
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.level = 0.5
         self.on = False
         self.mode = 0
@@ -46,6 +51,26 @@ class FlashlightScreen:
         self._mode_rects = []
         self._haptic_rects = []
         self._toggle_rect = (MARGIN + 80, 180, W - 2 * (MARGIN + 80), 380)
+
+    @property
+    def dots(self):
+        return not self.on      # lit: nothing but the light's own controls
+
+    @property
+    def keep(self):
+        return self.on
+
+    def open(self):
+        self.draw_chrome()
+
+    def close(self):
+        self.shutdown()
+
+    def on_button(self, name, kind):
+        if kind == "press" and name in ("vol_up", "vol_down"):
+            self.adjust_brightness(0.1 if name == "vol_up" else -0.1)
+            return True
+        return False
 
     def draw_chrome(self):
         fb = self.fb
@@ -141,10 +166,7 @@ class FlashlightScreen:
             self.sos_next = time.ticks_add(time.ticks_ms(), _SOS[0][1])
         self._apply_hw()
         self._draw_toggle()
-
-    def leave(self):
-        """Called on power-off; normal page swipes keep the rear LED running."""
-        pass
+        self.ctx.stay_awake(enable)
 
     def shutdown(self):
         if self.on:

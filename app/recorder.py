@@ -14,7 +14,7 @@
 #
 # Only one process can have the microphones: while this runs, mic.Mic() in
 # another process fails with EBUSY. The phone does not suspend while a
-# recording runs (see main.py).
+# recording runs (see shell.py).
 import json
 import os
 import struct

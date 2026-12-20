@@ -1,5 +1,5 @@
 # MicroPython GPS API talking to gpsd.py (/run/gps.json and /run/gps.cmd).
-# Safe to use from main.py or any script while gpsd.py owns /dev/cdc-wdm0.
+# Safe to use from an app or any script while gpsd.py owns /dev/cdc-wdm0.
 #
 # Sync API:
 #   import gps

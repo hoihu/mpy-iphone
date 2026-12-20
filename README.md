@@ -177,20 +177,45 @@ pmu.adc()                            # PMU voltages and temperatures
   1280x960. Exposure, white balance and rear autofocus are the firmware's,
   on its default tuning.
 
-## The app (`app/main.py`)
+## The app (`app/`)
 
-Seven pages, swiped sideways; swipe down for the status shade.
+A shell and its apps. `main.py` only starts the shell.
 
-- **0 Rear LED & Haptics**: dual/cool/warm/SOS light, click and buzz.
-  Volume sets the brightness.
-- **1 Home**: clock, battery, Wi-Fi, GPS, storage, ambient light.
-- **2 Graphics**: cube, plasma, sparks at 30 fps.
-- **3 Sound**: synth pads, chord, melody, waveform scope; microphone
-  levels, background recording to `/data/var/recordings`, playback.
-- **4 Arcade**: Nebula Strike (shooter), Prism Break (breakout), Neon Drive
-  (racer), with best scores on `/data`. Neon Drive has to be steered: in a
-  bend the car runs wide of your finger, more the faster it goes, and the
-  tightest bends want the brake.
+| File | What |
+|---|---|
+| `shell.py` | The one loop: screen, touch, buttons, sleep; decides which app is in front |
+| `appkit.py` | What an app is: the `App` class every app follows |
+| `bus.py` | Messages between apps and services |
+| `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
+| `apps/*.py` | The apps, one module each, loaded when first shown |
+| `ui.py` | The system panes' palette and widgets |
+| `sim.py` | Scripted fingers and buttons for `tools/sim.sh` |
+
+### On the screen
+
+- Swipe sideways through the **strip** of panes; down for the status shade,
+  up for the launcher.
+- **Launcher**: tap an app to open it. Hold an app and drag it onto the
+  strip to make it a pane there, along the strip to move it, off the strip
+  to take it away. The change applies at once and is saved.
+- An app that is not on the strip opens in front of it and is gone again
+  after a sideways swipe or Home.
+
+The apps:
+
+- **Rear LED** (`light`): dual/cool/warm/SOS light, haptic click and buzz.
+  Volume sets the brightness. The LED stays on with the display off.
+- **Home** (`home`): clock, battery, Wi-Fi, GPS, a dock of shortcuts.
+- **Graphics** (`graphics`): cube, plasma, sparks at 30 fps. Volume changes
+  the mode.
+- **Sound** (`sound`): synth pads, chord, melody, waveform scope;
+  microphone levels, background recording to `/data/var/recordings`,
+  playback.
+- **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
+  Neon Drive (racer), with best scores on `/data`. Neon Drive has to be
+  steered: in a bend the car runs wide of your finger, more the faster it
+  goes, and the tightest bends want the brake. A running game takes the
+  whole screen; Home pauses it.
   - Music: synthwave for the racer, a tranquil loop for the breakout, a
     driving one for the shooter that turns darker while a boss is on the
     screen.
@@ -199,37 +224,145 @@ Seven pages, swiped sideways; swipe down for the status shade.
     revs and gears, its tyres squeal by how far they slide, the police
     siren grows as the car closes in; the shooter has guns, hits and
     explosions by size.
-  - Volume sets the loudness of both in ten steps of 3 dB, down to off,
-    and shows it on the screen.
-- **5 Fractals**: six fractals (Mandelbrot, Burning Ship, Tricorn, Celtic,
-  Cubic, Newton) and their Julia sets, computed in `@micropython.viper`
-  machine code. On the picture one finger moves, two zoom and turn, a held
-  finger dives in. Swipes to other pages start above or below the picture.
-- **6 Camera**: 4:3 viewfinder at 15 fps, rear and front. The shutter or a
-  volume button saves a JPEG under `/data/var/photos`: rear at 8 megapixels
-  (about 3 s, the camera changes size and back), front at 1280x960 at once.
-  Two fingers zoom up to 4x; a zoomed photo is the middle of the full
-  picture (rear at 2x: 1632x1224). The camera runs only while the page is
-  in front.
+  - Both play at the system volume: ten steps of 3 dB, down to off.
+- **Fractals** (`fractals`): six fractals (Mandelbrot, Burning Ship,
+  Tricorn, Celtic, Cubic, Newton) and their Julia sets, computed in
+  `@micropython.viper` machine code. On the picture one finger moves, two
+  zoom and turn, a held finger dives in. Swipes to other panes start above
+  or below the picture. Volume changes the fractal.
+- **Camera** (`camera`): 4:3 viewfinder at 15 fps, rear and front. The
+  shutter or a volume button saves a JPEG under `/data/var/photos`: rear at
+  8 megapixels (about 3 s, the camera changes size and back), front at
+  1280x960 at once. Two fingers zoom up to 4x; a zoomed photo is the middle
+  of the full picture (rear at 2x: 1632x1224). The camera runs only while
+  the pane is in front.
+- **Status** (`shade`, top edge): battery, Wi-Fi, GPS, memory, storage,
+  ambient light.
+- **Apps** (`launcher`, bottom edge).
 
-Buttons:
+### Buttons
 
-- **Home**: display off; on battery the phone suspends 3 s later, with the
+A button goes to the system first, then to the app in front, then to its
+default:
+
+| Button | System | The app may take it | Default |
+|---|---|---|---|
+| Power | a press: sleep and wake; held 2 s: clean power-off | never | |
+| Home | held 0.7 s: the home pane, from anywhere | a press | closes an edge pane; else the home pane; from there the launcher |
+| Volume | | yes (LED brightness, shutter, ...) | the system volume, 0 to 100 % |
+| Mute switch | | yes | none; its position is the `mute` topic |
+
+- Asleep: display off; on battery the phone suspends 3 s later, with the
   modem off. Home or Power wakes it. Wi-Fi and SSH are down while it sleeps.
 - `echo always|never|auto > /run/sleep-mode` forces or forbids the suspend.
-- **Power**, held 2 s: clean power-off.
+- The rear LED and a running recording keep the phone from suspending.
+
+### Layout
+
+Which app is where. Built in (`DEFAULT_LAYOUT` in `shell.py`):
+
+```json
+{"strip": ["light", "home", "graphics", "sound", "arcade", "fractals", "camera"],
+ "start": "home", "top": "shade", "bottom": "launcher", "loaded": 4}
+```
+
+- `/data/var/layout.json` replaces any of these keys, e.g.
+  `{"strip": ["home", "camera", "arcade"]}`. The launcher writes it. After
+  editing it by hand, tell the shell; no restart is needed:
+
+```sh
+tools/shell.sh 'echo "shell reload" > /run/bus'
+```
+
+- `start`: the pane shown first, and where Home leads.
+- `top`, `bottom`: the apps of the two edges; `null` for none. The launcher
+  stays in reach without an edge: Home on the home pane opens it.
+- `loaded`: how many apps stay loaded besides the one in front. The ones
+  longest out of sight are unloaded; one with a game in progress or the LED
+  lit is not.
+- Unknown apps are left out; an empty strip falls back to the built-in one.
+
+### Messages
+
+Apps and services talk over the bus (`bus.py`): topics that keep their last
+value, so an app loaded late knows at once where things stand.
+
+| Topic | Value | From |
+|---|---|---|
+| `time` | `time.localtime()`, every second | service |
+| `battery`, `wifi`, `system`, `storage` | the dicts of `sysinfo.py` | services |
+| `gps` | the GPS daemon's state | service |
+| `light` | lux | service |
+| `volume` | 0.0 to 1.0 | shell (Volume buttons) |
+| `mute` | the switch's key state | shell |
+| `layout` | the layout in use | shell |
+| `photo` | path of a photo just taken (an event, not kept) | camera |
+| `shell` | `reload`, `home`, `back`, `open NAME` | you |
+
+- A service reads only while somebody subscribes, and an app's
+  subscriptions are on only while its pane is on the screen. So GPS tracks
+  while the home pane or the shade is up, and for two minutes after.
+- `/run/bus` takes messages from outside, one a line, the topic and then
+  JSON or plain text:
+
+```sh
+tools/shell.sh 'echo "shell open camera" > /run/bus'
+```
+
+### Writing an app
+
+A module in `app/apps/` with a manifest line and a class `Main`; it shows up
+in the launcher after `shell reload` (or a deploy).
+
+```python
+# app/apps/hello.py
+APP = {"title": "Hello", "color": 0x4FB3FF}
+import appkit
+
+
+class Main(appkit.App):
+    def open(self):                      # once, after loading
+        self.fb.fill(0x000000)           # the pane: a 750x1334 buffer
+        self.subscribe("time", self.on_time)
+
+    def on_time(self, t):                # only while the pane is on the screen
+        self.fb.rect(0, 600, 750, 80, 0x000000)
+        self.fb.text("%02d:%02d:%02d" % t[3:6], 40, 600, 0xFFFFFF, 1, None, "sans_lg")
+        self.dirty = True                # show it
+
+    def on_tap(self, x, y):
+        self.ctx.open("camera")          # another app, on the strip or not
+
+    def on_button(self, name, kind):     # home, vol_up, vol_down, mute
+        if name == "vol_up" and kind == "press":
+            self.publish("hello", "up")
+            return True                  # taken: the volume stays as it is
+```
+
+- `enter()` and `leave()`: the pane came to the front, or left it (swiped
+  away, covered by an edge pane, display off). Hardware belongs between the
+  two.
+- `tick()` draws and returns True if the pane changed; `wait_ms()` says
+  when the next one is due (None: when something happens). A pane that
+  stands still costs nothing.
+- `fullscreen`: every touch is the app's, no swipes. `on_touch(touch)`
+  returning True keeps one touch. `ctx.stay_awake()` forbids the suspend.
+- An exception puts an error pane in the app's place; a tap starts the app
+  again. The other apps go on.
+- The whole interface, with its defaults, is in `appkit.py`.
 
 ## Workflow
 
 ```sh
 tools/launch.sh            # cold boot from DFU, system from flash (13 s)
 tools/boot.sh              # cold boot from DFU, build and upload a RAM image (20 s)
-tools/deploy.sh            # push app/ to the running phone, restart main.py (4 s)
+tools/deploy.sh            # push app/ to the running phone, restart the app (4 s)
 tools/deploy.sh --rootfs   # also MicroPython and the system scripts
 tools/install-boot.sh      # write kernel, initrd and device tree to flash
 tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
 tools/screenshot.sh        # the phone's screen to build/phone-screen.png
 tools/sim.sh               # render the app without a phone: build/screen.png
+tools/sim.sh tools/sim/tour.txt   # play a script of taps, swipes and buttons: pictures in build/sim/
 tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
 tools/test-nv12.sh         # check the camera module's picture code on this computer
@@ -254,7 +387,7 @@ Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 
 | Path | What |
 |---|---|
-| `app/` | The UI pages and the hardware libraries |
+| `app/` | The shell, its apps (`apps/`) and the hardware libraries |
 | `micropython/` | Builds MicroPython (`VERSION`) with the C modules in `modules/`, the aarch64 native emitter in `patches/` (upstream PR #19697), host tests in `tests/` |
 | `kernel/` | Patches on Orchard's kernel |
 | `modem/` | Modem firmware loading, Apple TSS signing, QMI, GPS daemon |

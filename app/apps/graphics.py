@@ -1,10 +1,15 @@
-# Interactive framebuffer graphics showcase for screen 2 of mpy-iphone.
+# The Graphics app: an interactive framebuffer showcase at 30 fps.
 # Three real-time modes rendered through fbdev's C rect/frame/text primitives:
 #   0: 3D Neon Starfield + Rotating Tesseract/Cube
 #   1: Aurora Plasma Matrix (real-time interference LED wall)
 #   2: Gravity Fireworks (tap anywhere to spawn bursts!)
+# The volume buttons step through the modes.
+APP = {"title": "Graphics", "color": 0x3DDC84}
+
 import math
 import time
+
+import appkit
 
 W, H = 750, 1334
 BG = 0x07090F
@@ -79,9 +84,9 @@ _CUBE_E = (
 )
 
 
-class DemoScreen:
-    def __init__(self, fb):
-        self.fb = fb
+class Main(appkit.App):
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.mode = 0
         self.frame = 0
         self.fps = 0
@@ -111,6 +116,18 @@ class DemoScreen:
             self.particles.append([float(x), float(y), vx, vy, col, life, 6 + (_rand() & 7)])
         if len(self.particles) > 220:
             self.particles = self.particles[-220:]
+
+    def open(self):
+        self.draw_chrome()
+
+    def wait_ms(self):
+        return 33
+
+    def on_button(self, name, kind):
+        if kind == "press" and name in ("vol_up", "vol_down"):
+            self.next_mode(1 if name == "vol_up" else -1)
+            return True
+        return False
 
     def draw_chrome(self):
         fb = self.fb
@@ -310,3 +327,4 @@ class DemoScreen:
             tw, _ = self.fb.measure(lbl, "mono")
             self.fb.rrect(W - 32 - tw - 24, 32, tw + 24, 38, 12, CARD)
             self.fb.text(lbl, W - 32 - tw - 12, 37, ACCENT, 1, None, "mono")
+        return True
