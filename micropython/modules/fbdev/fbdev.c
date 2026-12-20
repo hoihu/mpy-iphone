@@ -33,7 +33,8 @@
 // tracked: on the screen FB, call fb.dirty(x, y, w, h) or show(True) after them.
 //
 // For the racer (racer.c): fb.road(...) paints a pseudo-3D road and
-// fb.precip(...) rain or snow; see there.
+// fb.precip(...) rain or snow; fb.mesh(...) draws a flat-shaded 3D model
+// (mesh.c). See there.
 
 #include <errno.h>
 #include <math.h>
@@ -1020,6 +1021,8 @@ static MP_DEFINE_CONST_FUN_OBJ_1(fbdev_close_obj, fbdev_close);
 
 // fb.road() and fb.precip(), for the racer
 #include "racer.c"
+// fb.mesh(), a flat-shaded 3D model
+#include "mesh.c"
 
 static void fbdev_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
     if (dest[0] != MP_OBJ_NULL) {
@@ -1068,6 +1071,7 @@ static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_blend), MP_ROM_PTR(&fbdev_blend_obj) },
     { MP_ROM_QSTR(MP_QSTR_road), MP_ROM_PTR(&fbdev_road_obj) },
     { MP_ROM_QSTR(MP_QSTR_precip), MP_ROM_PTR(&fbdev_precip_obj) },
+    { MP_ROM_QSTR(MP_QSTR_mesh), MP_ROM_PTR(&fbdev_mesh_obj) },
     { MP_ROM_QSTR(MP_QSTR_dirty), MP_ROM_PTR(&fbdev_dirty_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },
     { MP_ROM_QSTR(MP_QSTR_save_ppm), MP_ROM_PTR(&fbdev_save_ppm_obj) },

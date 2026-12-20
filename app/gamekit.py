@@ -1,10 +1,17 @@
 # Shared pieces for the arcade games (games.py): input state, particles,
-# floating text, screen shake, non-blocking haptics, best scores, and a few
-# drawing helpers on top of fbdev's shapes (tri/quad/line/disc/ring/glow).
+# viper sparks (vfx.py), floating text, screen shake, non-blocking haptics,
+# best scores, and a few drawing helpers on top of fbdev's shapes
+# (tri/quad/line/disc/ring/glow).
 import json
 import math
 import random
 import time
+from array import array
+
+try:
+    import vfx              # viper effects; a MicroPython without them draws less
+except Exception:
+    vfx = None
 
 W, H = 750, 1334
 
@@ -209,6 +216,62 @@ class Particles:
                 r = size * (1.0 - f * f)
                 if r > spin:
                     fb.ring(x, y, r, spin * f + 1, col, int(230 * f))
+
+
+# 256 sines in Q14, for the viper effects
+SINT = array("h", [int(16383 * math.sin(i * 6.2832 / 256)) for i in range(256)])
+
+
+class Sparks:
+    """Hundreds of glowing sparks: a head and a streak each, added onto the
+    picture, slowed by drag and pulled by gravity, fading as they die.
+    Moved and drawn by viper machine code (vfx.py) in one call a frame; on
+    a MicroPython without it, a few Particles stand in for them."""
+
+    def __init__(self, cap=700):
+        self.cap = cap
+        self.n = 0
+        self.gravity = 0.0      # px/s², down
+        self.drag = 1.2         # speed lost a second (exponential)
+        self.dt = 0.0
+        if vfx is None:
+            self.p = Particles(160)
+            return
+        self.p = None
+        self.st = array("i", [0] * (cap * 6))
+        self.col = array("I", [0] * cap)
+        self.rng = array("I", [0x9E3779B9 ^ int(rnd() * 0xFFFF)])
+
+    def burst(self, x, y, color, n=40, speed=600, life=0.8, spread=6.2832, angle=0.0):
+        if self.p is not None:
+            self.p.gravity = self.gravity
+            self.p.burst(x, y, color, max(1, n // 4), speed, life, 3, 0, spread, angle)
+            return
+        self.n = vfx.sparks_burst(self.n, self.cap, int(n), self.st, self.col, self.rng, SINT, int(x), int(y),
+                                  int(speed), int(life * 1000), int(spread * 40.743) & 511,
+                                  int(angle * 40.743) & 255, color)
+
+    def tick(self, dt):
+        if self.p is not None:
+            self.p.tick(dt)
+        else:
+            self.dt += dt
+
+    def draw(self, fb, ox=0, oy=0):
+        """Moves them by the time ticked since the last draw, then draws."""
+        if self.p is not None:
+            self.p.draw(fb, ox, oy)
+            return
+        ms = int(self.dt * 1000)
+        self.dt = 0.0
+        drag = int(256 * math.exp(-self.drag * ms / 1000.0))
+        self.n = vfx.sparks_step(self.n, 0, 0, self.st, self.col, fb, fb.stride // 4, fb.height, ms,
+                                 int(self.gravity * 256), drag)
+
+    def clear(self):
+        self.n = 0
+        if self.p is not None:
+            self.p.p = []
 
 
 class Floaters:

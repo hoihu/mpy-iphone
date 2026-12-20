@@ -45,7 +45,6 @@ LIGHTS = {
     "coupe": ((0.24, 0.585), (0.76, 0.585)),
     "convertible": ((0.24, 0.585), (0.76, 0.585)),
     "police": ((0.24, 0.585), (0.76, 0.585)),
-    "player": ((0.24, 0.585), (0.76, 0.585)),
     "truck": ((0.08, 0.45), (0.92, 0.45)),
     "van": ((0.08, 0.5), (0.92, 0.5)),
 }
@@ -535,10 +534,6 @@ def car_sprite(style, col, sc=1.0, yaw=0.0):
     return s
 
 
-PLAYER_SC = 1.25
-PLAYER_YAWS = 9          # frames from yaw -1 to +1
-
-
 class Art:
     def __init__(self):
         self.sky = [_sky(z) for z in ZONES]
@@ -550,8 +545,6 @@ class Art:
                       for i, z in enumerate(ZONES)]
         self.check = _gate("CHECKPOINT", 0xFFD23F)
         self.cars = [car_sprite(st, c) for st, c in TRAFFIC]
-        self.player = [car_sprite("player", 0xE0203C, PLAYER_SC, -1.0 + 2.0 * i / (PLAYER_YAWS - 1))
-                       for i in range(PLAYER_YAWS)]
         # the light around each zone's sun, added onto the sky (blit mode 2)
         self.sun_glow = []
         for z in ZONES:

@@ -35,10 +35,12 @@ import math
 from array import array
 from micropython import const
 
-from gamekit import (W, H, Particles, Floaters, clamp, mix, rnd, scale,
+from gamekit import (W, H, Particles, Sparks, Floaters, SINT, clamp, mix, rnd, scale,
                      text_center, uniform, neon_text)
+import gamekit
 import neon_art
-from neon_art import ZONES, TRAFFIC, LIGHTS, PROP_SIZE, PROP_OFFSET, HY, PLAYER_SC, PLAYER_YAWS
+from neon_art import ZONES, TRAFFIC, LIGHTS, PROP_SIZE, PROP_OFFSET, HY
+import neon_car
 
 NAME = "NEON DRIVE"
 TAG = "Synthwave racer"
@@ -209,6 +211,7 @@ class Game:
         self.fb = fb
         self.kit = kit
         self.art = neon_art.art()
+        self.car3d = neon_car.Car3D()
         self.build_track()
         self.reset()
 
@@ -440,6 +443,9 @@ class Game:
         self.cop = None            # chase: [distance behind, speed, time, time lost, car]
         self.parts = Particles(300)
         self.parts.drag = 2.5
+        self.sparks = Sparks(600)
+        self.sparks.gravity = 1500
+        self.sparks.drag = 1.0
         self.debris = Particles(160)
         self.debris.gravity = 1700
         self.debris.drag = 0.6
@@ -509,6 +515,7 @@ class Game:
     def step(self, dt, touch):
         self.t += dt
         self.parts.tick(dt)
+        self.sparks.tick(dt)
         self.debris.tick(dt)
         self.text.tick(dt)
         for k in ("gate_flash", "zone_banner", "bump", "lap_banner", "wx_banner", "cheer", "scared",
@@ -521,6 +528,7 @@ class Game:
             if self.bubble[1] <= 0:
                 self.bubble = None
         self.step_flyers(dt)
+        self.spring(dt)
         if self.count > 0:
             prev = int(self.count)
             self.count -= dt
@@ -784,6 +792,7 @@ class Game:
         if gear > self.gear and down:
             self.shift = 0.12
             self.pop = 0.18
+            self.car3d.kick(pitch=-0.5)
             self.kit.buzz.pulse(12, 0.3)
         self.gear = gear
         if not air:
@@ -886,6 +895,7 @@ class Game:
             if not self.in_hz:
                 self.dav += (1 if rnd() < 0.5 else -1) * 0.7 * sp
                 cx = self.car_x()
+                self.car3d.kick(roll=uniform(-1.0, 1.0), bounce=-40)
                 if hz == 1:
                     self.debris.burst(cx, H - 120, 0xB8D0F0, 26, 700, 0.8, 5, 1, 2.4, -1.5708)
                     self.kit.shake.kick(5)
@@ -916,6 +926,7 @@ class Game:
             if self.kerb_t <= 0:
                 self.kerb_t = 0.07
                 self.kit.buzz.pulse(14, 0.3)
+                self.car3d.kick(roll=uniform(-0.5, 0.5) * sp, bounce=uniform(-25, 25) * sp)
             self.kit.shake.kick(1.5)
         if not off:
             self.off_t = 0.0
@@ -923,10 +934,11 @@ class Game:
         if self.off_t == 0 and sp > 0.7:
             # arriving fast: the car bottoms out
             self.dmg = min(100.0, self.dmg + 2)
+            self.car3d.kick(pitch=-2.0, bounce=-220)
             self.kit.shake.kick(14)
             self.kit.buzz.pulse(60, 0.9)
             self.bump = 0.3
-            self.parts.burst(self.car_x(), H - 110, 0xFFD23F, 16, 600, 0.4, 3, 0, 1.6, -1.5708)
+            self.sparks.burst(self.car_x(), H - 110, 0xFFC040, 70, 700, 0.6, 1.6, -1.5708)
             self.text.add(self.car_x(), H - 430, "CLONK!", 0xFFFFFF, 3, 0.6)
         self.off_t += dt
         cx = self.car_x()
@@ -939,6 +951,8 @@ class Game:
             self.parts.add(cx + uniform(-170, 170), H - 120, uniform(-90, 90), uniform(-170, -60),
                            uniform(0.5, 0.9), scale(col, 0.85), uniform(26, 46), 5)
         self.kit.shake.kick(2 + 7 * sp)
+        if rnd() < 0.3:
+            self.car3d.kick(uniform(-1.2, 1.2) * sp, uniform(-1.4, 1.4) * sp, uniform(-70, 70) * sp)
         self.kerb_t -= dt
         if self.kerb_t <= 0:
             self.kerb_t = 0.09
@@ -956,10 +970,11 @@ class Game:
             self.award(pts, "AIR %.1fs" % t, 0x22E1FF)
             self.add_combo()
         self.bump = 0.25
+        self.car3d.kick(pitch=-min(3.0, impact / 1500), bounce=-min(260.0, 40 + impact / 20))
         if impact > 2500:
             self.kit.shake.kick(10 + impact / 600)
             self.kit.buzz.pulse(70, 1.0)
-            self.parts.burst(self.car_x(), H - 110, 0xFFD23F, 22, 700, 0.5, 3, 0, 1.2, -1.5708)
+            self.sparks.burst(self.car_x(), H - 110, 0xFFC040, 90, 800, 0.6, 1.4, -1.5708)
             self.dmg = min(100.0, self.dmg + impact / 1500)
             self.snowpile *= 0.3
             self.say("land", 1, 0.6)
@@ -1060,7 +1075,7 @@ class Game:
         if kind == "palm":
             d.burst(cx, H - 400, 0x6A3A1A, 3, 500, 1.4, 12, 1, 1.4, -1.5708)   # coconuts
         if kind in ("lamp", "crystal"):
-            self.parts.burst(cx, H - 260, 0xFFF0C0, 24, 800, 0.5, 3, 0, 6.28)
+            self.sparks.burst(cx, H - 260, 0xFFF0C0, 90, 900, 0.7)
         self.combo = 1
         self.drift_t = 0.0
         self.drift_pts = 0.0
@@ -1069,6 +1084,7 @@ class Game:
         self.scared = 1.6
         if sp < 0.28:
             # a thud: the car bounces back toward the road
+            self.car3d.kick(pitch=-3.0, roll=side * 1.5, bounce=-160)
             self.speed *= 0.2
             self.vx = side * 1.6
             self.x = ox + side * (HIT_W[kind] + 0.2)
@@ -1102,7 +1118,7 @@ class Game:
         self.kit.shake.kick(30 if big else 22)
         self.kit.buzz.pulse(220 if big else 140, 1.0)
         p = self.parts
-        p.burst(cx, H - 200, 0xFFD23F, 30, 760, 0.7, 4, 0, 2.6, -1.5708)
+        self.sparks.burst(cx, H - 200, 0xFFC040, 160 if big else 110, 950, 0.9, 2.8, -1.5708)
         p.burst(cx, H - 200, 0xE0203C, 14, 560, 1.1, 10, 2, 2.6, -1.5708)
         p.add(cx, H - 180, 0, 0, 0.4, 0xFFF0C0, 200 if big else 160, 3)
         self.text.add(cx, H - 470, "WIPEOUT!" if big else "CRASH!", 0xFF3050, 5, 1.0)
@@ -1156,10 +1172,11 @@ class Game:
                 if self.air_v < -1500:
                     self.air_v = -self.air_v * 0.35
                     self.roll_v *= 0.4
+                    self.car3d.kick(pitch=-2.0, bounce=-200)
                     self.kit.shake.kick(16)
                     self.kit.buzz.pulse(80, 1.0)
                     cx = self.car_x()
-                    self.parts.burst(cx, H - 110, 0xFFD23F, 20, 650, 0.5, 3, 0, 1.4, -1.5708)
+                    self.sparks.burst(cx, H - 110, 0xFFC040, 80, 750, 0.6, 1.4, -1.5708)
                     self.debris.burst(cx, H - 150, 0xE0203C, 8, 500, 1.0, 8, 2, 2.4, -1.5708)
                 else:
                     self.air = False
@@ -1172,6 +1189,9 @@ class Game:
             self.roll_v = 0.0
         if rnd() < 0.6:
             self.smoke(0.8)
+        if not self.air and self.car3d.upright() < 0.6 and self.speed > MAXV * 0.05:
+            # sliding on its roof or its side: metal on the road
+            self.sparks.burst(self.car_x() + uniform(-120, 120), H - 120, 0xFFB040, 12, 500, 0.5, 2.0, -1.5708)
         # in the last 0.6 s the car is put back on the road, facing ahead
         if self.wreck < 0.6:
             dest = clamp(self.wreck_from, -0.7, 0.7)
@@ -1280,13 +1300,14 @@ class Game:
         cx = self.car_x()
         c[_HK] = 1.4
         if glancing:
+            self.car3d.kick(roll=-side * 1.6, bounce=-40)
             self.vx = side * 2.4
             self.speed *= 0.9
             self.dmg = min(100.0, self.dmg + 2 + 6 * rel)
             self.kit.shake.kick(6)
             self.kit.buzz.pulse(30, 0.6)
             sx = cx - side * 170
-            self.parts.burst(sx, H - 170, 0xFFD23F, 22, 620, 0.45, 3, 0, 1.4, 3.1416 if side > 0 else 0.0)
+            self.sparks.burst(sx, H - 170, 0xFFC040, 80, 760, 0.55, 1.4, 3.1416 if side > 0 else 0.0)
             c[_TG] = clamp(c[_LX] - side * 0.66, -0.66, 0.66)
             c[_BL] = 1.0
             self.say("bump", 2)
@@ -1294,12 +1315,13 @@ class Game:
             self.speed = min(self.speed, c[_V] * 0.8)
             c[_V] = min(MAXV * 0.8, c[_V] + rel * MAXV * 0.6)
             c[_HZ] = 3.0
+            self.car3d.kick(pitch=-2.5, bounce=-120)
             self.vx = side * 1.2
             self.bump = 0.25
             self.dmg = min(100.0, self.dmg + 6 + 30 * rel)
             self.kit.shake.kick(11 + 14 * rel)
             self.kit.buzz.pulse(60, 0.9)
-            self.parts.burst(cx, H - 250, 0xFFD23F, 18, 560, 0.45, 3, 0, 1.8, -1.5708)
+            self.sparks.burst(cx, H - 250, 0xFFC040, 70, 650, 0.55, 1.8, -1.5708)
             self.debris.burst(cx, H - 260, TRAFFIC[c[_ST]][1], 8, 500, 0.9, 7, 2, 2.4, -1.5708)
             self.scared = 1.0
             self.say("crash" if rel > 0.4 else "bump", 3 if rel > 0.4 else 2)
@@ -1452,10 +1474,14 @@ class Game:
                 for c in cs:
                     self.draw_traffic(fb, c, s1, sx, sy, clip)
 
+        if z == 2 and self.wkind == CLEAR and gamekit.vfx:
+            # heat haze over the desert road toward the horizon
+            gamekit.vfx.shimmer(HY - 150, HY + 40, 0, fb, W, SINT, int(self.t * 90) & 255, 4)
         self.draw_speedlines(fb)
         self.draw_player(fb)
         self.debris.draw(fb)
         self.parts.draw(fb)
+        self.sparks.draw(fb)
         for f in self.flyers:
             img = a.props["umbrella"]
             w = int(300 * f[4] * 0.8)
@@ -1647,160 +1673,148 @@ class Game:
         h = self.car_y - self.road_y(self.pos + PLAYER_Z)
         return max(0.0, h) * 0.45 * PX_AT_CAR
 
+    def pose(self):
+        """Steer the car's springs and place it: yaw from the steering, the
+        slide and a spin; pitch and roll from the ground, a jump or a
+        tumble (the springs add their own)."""
+        car = self.car3d
+        pz = self.pos + PLAYER_Z
+        i = self.seg_at(pz)
+        ys = self.ys
+        if self.air or self.wreck > 0 and self.tumble:
+            pitch = clamp(self.air_v / max(3000.0, self.speed) * 0.7, -0.4, 0.35)
+        else:
+            # the road under the car climbs or falls more than under the camera
+            j = self.seg_at(self.pos)
+            pitch = clamp(((ys[i + 1] - ys[i]) - (ys[j + 1] - ys[j])) / SEG * 0.8, -0.2, 0.2)
+        yaw = self.lean * 0.38 + self.spin_a
+        car.place(self.car_x(), self.lift(), yaw, pitch, self.roll, 12.0 if self.air else 0.0, HY)
+        car.set_damage(self.dmg, self.t)
+
+    def spring(self, dt):
+        """What the body does on its springs this frame."""
+        car = self.car3d
+        sp = self.speed / MAXV
+        if self.wreck > 0:
+            pt, rt, st = 0.0, 0.0, 0.0
+        else:
+            pt = 0.0
+            if self.touching and self.shift <= 0 and sp < 0.95:
+                pt = 0.035 * (1 - sp)               # squats as it pulls away
+            elif not self.touching and sp > 0.05:
+                pt = -0.05                          # dives under braking
+            if self.boost > 0:
+                pt += 0.03
+            rt = clamp(-(self.cf * 0.09 + self.vx * 0.035) - self.da * 0.12, -0.15, 0.15)
+            # the front wheels point where the car is steered, and against
+            # a slide (counter-steer)
+            st = clamp((self.target - self.x) * 0.7 - self.da * 0.9, -0.55, 0.55) if self.touching else 0.0
+        car.step(dt, pt, rt, self.speed * 0.665, st)
+
     def draw_player(self, fb):
-        """The pre-rendered convertible for the current yaw, with live hair,
-        lights, exhaust, rolling tyres, damage and a little suspension
-        bounce; mirrored and squashed while it spins or tumbles."""
+        """The 3D convertible on its springs, then what is drawn on top of
+        it: lights, exhaust, the people, snow."""
+        car = self.car3d
         t = self.t
         sp = self.speed / MAXV
-        lift = self.lift()
-        bounce = 0.0
-        if not self.air:
-            bounce = math.sin(t * 31) * 2.0 * sp
-            if self.bump > 0:
-                bounce += math.sin(t * 70) * 8
-            if abs(self.x) > 1.0 and sp > 0.1:
-                bounce += math.sin(t * 47) * (5 + 6 * sp)
-        cx = self.car_x()
-        ground = H - 104
-        if lift > 3:
-            # the shadow stays on the road
-            k = max(0.3, 1.0 - lift / 500)
-            sw = 190 * k
-            fb.quad(cx - sw, ground - 6, cx + sw, ground - 6, cx + sw * 0.8, ground + 8, cx - sw * 0.8, ground + 8,
-                    0x000000, int(120 * k))
-        ground += bounce - lift
-        if self.wreck > 0:
-            self.draw_spinning(fb, cx, ground)
-            self.head = (cx + 60, ground - 210)
-            return
-        k = int(round((self.lean + 1) / 2 * (PLAYER_YAWS - 1)))
-        k = 0 if k < 0 else (PLAYER_YAWS - 1 if k >= PLAYER_YAWS else k)
-        yaw = -1.0 + 2.0 * k / (PLAYER_YAWS - 1)
-        img = self.art.player[k]
-        sc = PLAYER_SC
-        ox = cx - (30 + 160) * sc
-        oy = ground - (10 + 204) * sc
-        K = 46.0 * yaw
+        self.pose()
+        car.draw(fb)
+        rear = car.rear_shows()
+        if rear > 0.25:
+            brake = 1.0 if not self.touching or self.slide > 1.25 else 0.5
+            for name in ("tail_l", "tail_r"):
+                x, y, k = car.at(name)
+                if name == "tail_r" and self.dmg > 55:
+                    if rnd() < 0.1:
+                        fb.glow(x, y, int(40 * k), 0xFF1030, 120)
+                    continue
+                fb.glow(x, y, int((30 + 22 * brake) * k), 0xFF1030, int(200 * brake * rear))
+            for name in ("exh_l", "exh_r"):
+                x, y, k = car.at(name)
+                if self.boost > 0:
+                    ln = (34 + 26 * math.sin(t * 40 + x)) * k
+                    fb.tri(x - 8 * k, y, x + 8 * k, y, x, y + ln, 0x80C0FF)
+                    fb.glow(x, y + 8 * k, int(40 * k), 0x3080FF, 255)
+                elif self.pop > 0:
+                    fb.glow(x, y + 5 * k, int((26 + 100 * self.pop) * k), 0xFF8A20, 230)
+                elif sp > 0.85 and int(t * 30) % 3:
+                    fb.glow(x, y + 5 * k, int(22 * k), 0x3080FF, 220)
+            if rear > 0.6:
+                x, y, k = car.at("plate")
+                sc = 2 if k > 1.0 else 1
+                fb.text("MPY", int(x - 12 * sc), int(y - 4 * sc), 0x101030, sc)
+        if self.snowpile > 0.05 and car.upright() > 0.5:
+            for i in range(6):
+                x, y, k = car.at("snow%d" % i)
+                fb.disc(x, y, (5 + (i * 7) % 5) * k * self.snowpile, 0xF4F8FF)
+        if self.dmg > 90 and int(t * 12) % 3:
+            x, y, k = car.at("hood")
+            fb.glow(x, y, int(50 * k), 0xFF6A10, 200)
+        self.draw_people(fb, car, sp)
 
-        def P(x, y):
-            return ox + (30 + x + K * (204 - y) / 204.0) * sc, oy + (10 + y) * sc
-
-        fb.blit(img, int(ox), int(oy), 1)
-        # tyre tread rolling under the bumper line
-        roll = int(self.pos * 0.08) % 10
-        for tx in (14, 248):
-            for j in range(3):
-                yy = 186 + (j * 6 + roll) % 18
-                p0 = P(tx + 4, yy)
-                fb.rect(int(p0[0]), int(p0[1]), int(50 * sc), 2, 0x2A2A34)
-        dmg = self.dmg
-        if dmg > 30:
-            # scratches and dents
-            for x0, y0, x1, y1 in ((40, 112, 92, 128), (236, 150, 290, 140), (150, 100, 182, 118)):
-                a0, a1 = P(x0, y0), P(x1, y1)
-                fb.line(a0[0], a0[1], a1[0], a1[1], 0x401018, 3)
-        if self.snowpile > 0.05:
-            # snow settling on the rear deck
-            for i, x in enumerate((70, 110, 150, 190, 230, 270)):
-                p = P(x, 76)
-                fb.disc(p[0], p[1], (5 + (i * 7) % 5) * self.snowpile * sc, 0xF4F8FF)
-        # tail lights, brighter when braking or sliding; one dies when the
-        # car is badly hurt
-        brake = 1.0 if not self.touching or self.slide > 1.25 else 0.5
-        for lx in (74, 246):
-            p = P(lx, 124)
-            if lx == 246 and dmg > 55:
-                fb.rect(int(p[0] - 50 * sc), int(p[1] - 14 * sc), int(92 * sc), int(28 * sc), 0x200608)
-                if rnd() < 0.1:
-                    fb.glow(p[0], p[1], 40, 0xFF1030, 120)
-                continue
-            fb.glow(p[0], p[1], int(70 + 30 * brake), 0xFF1030, int(210 * brake))
-        if dmg > 75:
-            # the bumper hangs off one side
-            a0, a1 = P(150, 160), P(300, 196 + math.sin(t * 20) * 4 * sp)
-            fb.line(a0[0], a0[1], a1[0], a1[1], 0xD4DAE6, 8 * sc)
-        self.draw_people(fb, P, yaw, sp)
-        # exhaust: a pop of flame on each upshift, a blue torch on boost
-        for ex in (128, 192):
-            p = P(ex, 178)
-            if self.boost > 0:
-                ln = 40 + 30 * math.sin(t * 40 + ex)
-                fb.tri(p[0] - 10, p[1], p[0] + 10, p[1], p[0], p[1] + ln, 0x80C0FF)
-                fb.glow(p[0], p[1] + 10, 46, 0x3080FF, 255)
-            elif self.pop > 0:
-                fb.glow(p[0], p[1] + 6, int(30 + 120 * self.pop), 0xFF8A20, 230)
-            elif sp > 0.85 and int(t * 30) % 3:
-                fb.glow(p[0], p[1] + 6, 26, 0x3080FF, 220)
-        if dmg > 90 and int(t * 12) % 3:
-            p = P(160, 10)
-            fb.glow(p[0], p[1], 50, 0xFF6A10, 200)
-
-    def draw_people(self, fb, P, yaw, sp):
-        """The passenger's hair, arms and snow hat, and the driver's stars."""
+    def draw_people(self, fb, car, sp):
+        """The passenger's hair, arms and snow hat, the driver's head and his
+        stars, at the car's anchors (so they turn, tip and fly with it)."""
+        x, y, k = car.at("top")
+        self.head = (x, y)
+        if car.upright() < 0.4:
+            return                  # upside down: they are under the car
         t = self.t
-        hx, hy = P(210, 46)
+        yaw = self.lean * 0.38 + self.spin_a
+        dx, dy, dk = car.at("head_d")
+        fb.disc(dx, dy, 20 * dk, 0x1A1A22)
+        fb.disc(dx, dy + 6 * dk, 16 * dk, 0x3A2418)
+        fb.disc(dx + 4 * dk, dy, 6 * dk, 0x5A3A24)
+        hx, hy, k = car.at("head_p")
         self.head = (hx, hy)
         wet = self.wint if self.wkind == RAIN else 0.0
         hair, hair2 = (0xF2C84A, 0xE0A830) if wet < 0.4 else (0xB8902E, 0x9A7420)
         skin = 0xE8B090
         if self.cheer > 0:
             # arms up
-            w = math.sin(t * 16) * 6
-            for sx, ex in ((192, 172), (228, 250)):
-                a0 = P(sx, 66)
-                a1 = P(ex, 10 + w)
-                fb.line(a0[0], a0[1], a1[0], a1[1], skin, 8)
-                fb.disc(a1[0], a1[1], 7, skin)
+            w = math.sin(t * 16) * 6 * k
+            for sh, hand in (("shoulder_l", "hand_l"), ("shoulder_r", "hand_r")):
+                ax, ay, _ = car.at(sh)
+                bx, by, _ = car.at(hand)
+                fb.line(ax, ay, bx, by + w, skin, 8 * k)
+                fb.disc(bx, by + w, 7 * k, skin)
         if wet >= 0.4:
             # wet hair hangs down
             for i in range(6):
-                fb.tri(hx - 18 + i * 6, hy - 10, hx - 12 + i * 6, hy - 10, hx - 16 + i * 7, hy + 26 + (i % 2) * 6,
-                       hair if i % 2 else hair2)
+                fb.tri(hx + (-18 + i * 6) * k, hy - 10 * k, hx + (-12 + i * 6) * k, hy - 10 * k,
+                       hx + (-16 + i * 7) * k, hy + (26 + (i % 2) * 6) * k, hair if i % 2 else hair2)
         else:
             # streaming in the wind away from the turn
-            flow = -1 if yaw > 0.15 else 1
+            flow = -1 if math.sin(yaw) > 0.06 else 1
             for i in range(6):
                 wave = math.sin(t * 18 + i * 1.3) * (6 + 10 * sp)
                 ln = 22 + 30 * sp + i * 5
-                fb.tri(hx - 8, hy - 16 + i * 6, hx + 8, hy - 8 + i * 6,
-                       hx + flow * ln, hy + 4 + i * 9 + wave, hair if i % 2 else hair2)
-        fb.disc(hx, hy - 4, 20, hair)
-        fb.disc(hx - 6, hy - 10, 9, 0xFFE08A if wet < 0.4 else 0xD0A840)
+                fb.tri(hx - 8 * k, hy + (-16 + i * 6) * k, hx + 8 * k, hy + (-8 + i * 6) * k,
+                       hx + flow * ln * k, hy + (4 + i * 9 + wave) * k, hair if i % 2 else hair2)
+        fb.disc(hx, hy - 4 * k, 20 * k, hair)
+        fb.disc(hx - 6 * k, hy - 10 * k, 9 * k, 0xFFE08A if wet < 0.4 else 0xD0A840)
         if self.mess > 0:
             # after a crash her hair is all over the place
-            n = int(4 + 6 * self.mess)
-            for i in range(n):
+            for i in range(int(4 + 6 * self.mess)):
                 a = i * 2.4 + 0.7
-                r = 22 + 14 * self.mess + (i % 3) * 5
-                fb.line(hx, hy - 6, hx + math.cos(a) * r, hy - 6 + math.sin(a) * r * 0.8 - 6, hair, 4)
+                r = (22 + 14 * self.mess + (i % 3) * 5) * k
+                fb.line(hx, hy - 6 * k, hx + math.cos(a) * r, hy - 6 * k + math.sin(a) * r * 0.8, hair, 4 * k)
         if self.scared > 0 and self.cheer <= 0:
             # hands to her head
-            for sx, dx in ((192, -18), (228, 18)):
-                a0 = P(sx, 66)
-                fb.line(a0[0], a0[1], hx + dx, hy - 10, skin, 8)
-                fb.disc(hx + dx, hy - 10, 7, skin)
+            for sh, side in (("shoulder_l", -1), ("shoulder_r", 1)):
+                ax, ay, _ = car.at(sh)
+                fb.line(ax, ay, hx + side * 18 * k, hy - 10 * k, skin, 8 * k)
+                fb.disc(hx + side * 18 * k, hy - 10 * k, 7 * k, skin)
         if self.snowpile > 0.1:
-            fb.disc(hx, hy - 20, 6 + 12 * self.snowpile, 0xF4F8FF)
+            fb.disc(hx, hy - 20 * k, (6 + 12 * self.snowpile) * k, 0xF4F8FF)
         if self.dizzy > 0:
-            dx, dy = P(110, 14)
+            sx0, sy0, sk = car.at("stars")
             for i in range(3):
                 a = t * 7 + i * 2.094
-                sx = dx + math.cos(a) * 34
-                sy = dy - 12 + math.sin(a) * 10
+                sx = sx0 + math.cos(a) * 34 * sk
+                sy = sy0 + math.sin(a) * 10 * sk
                 fb.tri(sx - 7, sy + 4, sx + 7, sy + 4, sx, sy - 8, 0xFFE040)
                 fb.tri(sx - 7, sy - 3, sx + 7, sy - 3, sx, sy + 9, 0xFFE040)
-
-    def draw_spinning(self, fb, cx, ground):
-        a = self.spin_a
-        s, c = math.sin(a), math.cos(a)
-        k = int(round((clamp(s, -1.0, 1.0) + 1) / 2 * (PLAYER_YAWS - 1)))
-        img = self.art.player[k]
-        cr = math.cos(self.roll)
-        w = int(img.width * (0.4 + 0.6 * abs(c)))
-        h = int(img.height * max(0.15, abs(cr)))
-        mid = ground - img.height * 0.5
-        fb.sblit(img, int(cx - w / 2), int(mid - h / 2), -w if c < 0 else w, -h if cr < 0 else h, 1)
 
     def draw_bubble(self, fb):
         b = self.bubble

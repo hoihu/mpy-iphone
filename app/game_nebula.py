@@ -17,7 +17,9 @@
 import math
 
 import fbdev
-from gamekit import (W, H, Particles, Floaters, clamp, hsv, mix, rnd, scale,
+from array import array
+import gamekit
+from gamekit import (W, H, Particles, Sparks, Floaters, clamp, hsv, mix, rnd, scale,
                      text_center, uniform, neon_text)
 
 NAME = "NEBULA STRIKE"
@@ -213,6 +215,8 @@ class Game:
         self.bullets = []       # [x, y, vx, vy, r, color]
         self.drops = []         # [x, y, kind, t]
         self.parts = Particles(520)
+        self.sparks = Sparks(700)
+        self.sparks.drag = 1.6
         self.parts.drag = 1.8
         self.text = Floaters()
         self.flash = 0.0
@@ -229,9 +233,30 @@ class Game:
         self.planet_x = W * 0.72
         self.planet_wait = 6.0
         self.stars = []
-        for n, spd, size, b in ((70, 60, 1, 110), (40, 160, 2, 170), (18, 420, 3, 235)):
-            for _ in range(n):
-                self.stars.append([uniform(0, W), uniform(0, H), spd * uniform(0.8, 1.2), size, b])
+        self.vstars = None
+        self.star_dt = 0.0
+        self.star_boost = 1.0
+        if gamekit.vfx:
+            # viper moves and draws them (vfx.stars_step): so there can be
+            # many more, in three layers of depth
+            layers = ((170, 50, 1, 90), (110, 110, 1, 150), (60, 200, 2, 190), (20, 420, 3, 235))
+            n = sum(k[0] for k in layers)
+            st = array("i", [0] * (n * 4))
+            i = 0
+            for cnt, spd, size, b in layers:
+                for _ in range(cnt):
+                    st[i] = int(uniform(0, W - 2)) << 8
+                    st[i + 1] = int(uniform(0, H - 1)) << 8
+                    st[i + 2] = int(spd * uniform(0.8, 1.2) * 256)
+                    st[i + 3] = (size << 8) | int(b * uniform(0.75, 1.0))
+                    i += 4
+            self.vstars = st
+            self.nstars = n
+            self.star_rng = array("I", [0x2545F491])
+        else:
+            for n, spd, size, b in ((70, 60, 1, 110), (40, 160, 2, 170), (18, 420, 3, 235)):
+                for _ in range(n):
+                    self.stars.append([uniform(0, W), uniform(0, H), spd * uniform(0.8, 1.2), size, b])
         self.dust = [[uniform(0, W), uniform(0, H), uniform(900, 1400), uniform(30, 70)] for _ in range(5)]
         self.next_wave()
 
@@ -369,6 +394,8 @@ class Game:
                 self.banner = 2.2
         boost = 1.0 + 14.0 * min(1.0, self.warp, 3.2 - self.warp) if self.warp > 0 else 1.0
         self.scroll = (self.scroll + 70 * boost * dt) % H
+        self.star_dt += dt
+        self.star_boost = boost
         for s in self.stars:
             s[1] += s[2] * boost * dt
             if s[1] > H:
@@ -388,6 +415,7 @@ class Game:
                 self.planet_x = uniform(0.15, 0.85) * W
                 self.planet_wait = 20.0
         self.parts.tick(dt)
+        self.sparks.tick(dt)
         self.text.tick(dt)
         self.flash = max(0.0, self.flash - dt * 2.5)
         self.banner = max(0.0, self.banner - dt)
@@ -899,6 +927,7 @@ class Game:
             col = e.tint[0]
         p = self.parts
         if k == "rock":
+            self.sparks.burst(e.x, e.y, 0xC8B8E0, 20 + 15 * e.size, 420, 0.7)
             p.burst(e.x, e.y, 0x8A7FA0, 8 + 4 * e.size, 380, 1.0, 6 + 3 * e.size, 2)
             p.burst(e.x, e.y, 0xD0C8E8, 10, 300, 0.5, 2, 1)
             if e.size > 1:
@@ -907,7 +936,8 @@ class Game:
                                                        e.vx + side * uniform(80, 160), e.vy * uniform(0.9, 1.2)))
             self.kit.buzz.pulse(12, 0.4)
         else:
-            p.burst(e.x, e.y, col, 40 if big else 22, 700 if big else 520, 0.8, 4, 0)
+            self.sparks.burst(e.x, e.y, mix(col, WHITE, 0.3), 160 if big else 70, 900 if big else 650, 0.9)
+            p.burst(e.x, e.y, col, 20 if big else 10, 700 if big else 520, 0.8, 4, 0)
             p.burst(e.x, e.y, WHITE, 10, 300, 0.4, 3, 1)
             p.burst(e.x, e.y, scale(col, 0.7), 10 if big else 5, 380, 1.0, 12 if big else 8, 2)
             p.add(e.x, e.y, 0, 0, 0.35, col, 110 if big else 70, 3)
@@ -939,7 +969,8 @@ class Game:
             for i in range(8):
                 a = i * 0.785
                 x, y = e.x + math.cos(a) * 110, e.y + math.sin(a) * 80
-                p.burst(x, y, hsv(i / 8.0), 26, 620, 1.1, 5, 0)
+                self.sparks.burst(x, y, hsv(i / 8.0), 90, 800, 1.3)
+                p.burst(x, y, hsv(i / 8.0), 12, 620, 1.1, 5, 0)
                 p.ring(x, y, hsv(i / 8.0), 220, 0.7, 8)
             if e.btype == 1:
                 for bx, by in e.body:
@@ -1006,7 +1037,8 @@ class Game:
         self.mult = 1
         self.spread = max(0, self.spread - 1)
         self.drones = 0.0
-        p.burst(self.px, self.py, CYAN, 50, 700, 1.0, 4, 0)
+        self.sparks.burst(self.px, self.py, 0x80F0FF, 220, 900, 1.2)
+        p.burst(self.px, self.py, CYAN, 20, 700, 1.0, 4, 0)
         p.burst(self.px, self.py, WHITE, 16, 400, 0.6, 9, 2)
         p.ring(self.px, self.py, CYAN, 220, 0.6, 10)
         p.add(self.px, self.py, 0, 0, 0.5, CYAN, 140, 3)
@@ -1033,6 +1065,10 @@ class Game:
         streak = 0
         if self.warp > 0:
             streak = int(220 * min(1.0, self.warp, 3.2 - self.warp))
+        if self.vstars:
+            gamekit.vfx.stars_step(self.nstars, 0, 0, self.vstars, fb, W, H, int(self.star_dt * 1000),
+                                   int(self.star_boost * 256), streak * 2, self.star_rng)
+            self.star_dt = 0.0
         for x, y, spd, size, b in self.stars:
             c = (b << 16) | (b << 8) | min(255, b + 30)
             if streak:
@@ -1065,6 +1101,7 @@ class Game:
                     fb.glow(dx, dy, 26, 0x5A3AFF, 200)
                     fb.quad(dx, dy - 14, dx + 10, dy, dx, dy + 12, dx - 10, dy, 0xC0B0FF)
         self.parts.draw(fb)
+        self.sparks.draw(fb)
         for b in self.bullets:
             fb.glow(b[0], b[1], b[4] * 2 + 6, b[5], 200)
             fb.disc(b[0], b[1], b[4] * 0.7, mix(b[5], WHITE, 0.75))

@@ -8,7 +8,9 @@
 import math
 
 import fbdev
-from gamekit import (W, H, Particles, Floaters, clamp, hsv, mix, rnd, scale,
+from array import array
+import gamekit
+from gamekit import (W, H, Particles, Sparks, Floaters, SINT, clamp, hsv, mix, rnd, scale,
                      text_center, uniform, neon_text)
 
 NAME = "PRISM BREAK"
@@ -24,6 +26,7 @@ ROW = BH + 8
 WALL_L, WALL_R, WALL_T = 18, W - 18, 150
 PAD_Y = 1150
 BALL_R = 12
+AUR_W, AUR_H, AUR_Y = W // 4 + 1, 112, WALL_T    # the aurora's buffer, and where it goes
 
 PAL = {
     "a": 0xFF2B8A, "b": 0xFF7A1A, "c": 0xFFD23F, "d": 0x2BFF88,
@@ -197,6 +200,15 @@ class Game:
         self.parts = Particles(520)
         self.parts.gravity = 1300
         self.parts.drag = 0.9
+        self.sparks = Sparks(600)
+        self.sparks.gravity = 1300
+        self.sparks.drag = 1.0
+        # the aurora behind the bricks: viper paints it at a quarter of the
+        # resolution (vfx.aurora), every other frame, and it is scaled up
+        # and added onto the backdrop
+        self.aur = fbdev.FB(None, AUR_W, AUR_H) if gamekit.vfx else None
+        self.aur_pal = array("I", [0] * 64)
+        self.frame = 0
         self.text = Floaters()
         self.pad_x = W / 2
         self.pad_w = 170.0
@@ -208,6 +220,11 @@ class Game:
         self.level_name = name
         self.bg = background(self.level)
         self.hue = LEVEL_HUE[self.level % len(LEVEL_HUE)]
+        c0 = hsv(self.hue, 0.85, 0.45)
+        c1 = hsv(self.hue + 0.14, 0.55, 0.8)
+        for i in range(64):
+            f = i / 63.0
+            self.aur_pal[i] = mix(0, c0, f * 2) if f < 0.5 else mix(c0, c1, (f - 0.5) * 2)
         self.bokeh = [[uniform(0, W), uniform(WALL_T, PAD_Y), uniform(12, 34), uniform(18, 60), rnd()]
                       for _ in range(16)]
         self.floor_pulse = 0.0
@@ -262,6 +279,7 @@ class Game:
     def step(self, dt, touch):
         self.t += dt
         self.parts.tick(dt)
+        self.sparks.tick(dt)
         self.text.tick(dt)
         self.banner = max(0.0, self.banner - dt)
         self.wall_flash = [max(0.0, f - dt * 4) for f in self.wall_flash]
@@ -467,7 +485,7 @@ class Game:
         self.score += pts
         p = self.parts
         p.burst(cx, cy, col, 9, 420, 1.1, 9, 2)
-        p.burst(cx, cy, mix(col, 0xFFFFFF, 0.5), 10, 520, 0.45, 2, 0)
+        self.sparks.burst(cx, cy, mix(col, 0xFFFFFF, 0.5), 45, 560, 0.6)
         p.add(cx, cy, 0, 0, 0.3, col, 60, 3)
         p.ring(cx, cy, col, 90, 0.4, 3)
         if self.combo >= 3:
@@ -488,7 +506,7 @@ class Game:
         p = self.parts
         p.ring(cx, cy, 0xFF5030, 170, 0.45, 10)
         p.add(cx, cy, 0, 0, 0.4, 0xFF4020, 150, 3)
-        p.burst(cx, cy, 0xFFB040, 26, 650, 0.6, 4, 0)
+        self.sparks.burst(cx, cy, 0xFFB040, 150, 850, 0.8)
         self.kit.shake.kick(16)
         self.kit.buzz.pulse(60, 1.0)
         for rr in range(r - 1, r + 2):
@@ -531,7 +549,7 @@ class Game:
         self.powers = {}
         self.kit.shake.kick(18)
         self.kit.buzz.pulse(120, 1.0)
-        self.parts.burst(self.pad_x, PAD_Y, 0xFF2B5A, 30, 600, 0.9, 4, 0, 2.6, -1.5708)
+        self.sparks.burst(self.pad_x, PAD_Y, 0xFF2B5A, 140, 750, 1.0, 2.6, -1.5708)
         if self.lives <= 0:
             self.over = True
         else:
@@ -544,7 +562,7 @@ class Game:
         self.text.add(W / 2, H / 2 + 80, "+%d" % bonus, 0xFFD23F, 4, 2.0)
         self.kit.buzz.pulse(80, 0.8)
         for i in range(8):
-            self.parts.burst(uniform(80, W - 80), uniform(250, 700), hsv(i / 8.0), 20, 600, 1.2, 4, 0)
+            self.sparks.burst(uniform(80, W - 80), uniform(250, 700), hsv(i / 8.0), 70, 650, 1.3)
 
     # ---------------------------------------------------------------- draw
     def draw(self):
@@ -602,6 +620,7 @@ class Game:
             fb.rect(int(lx) - 2, int(ly) - 16, 4, 32, 0xFFD0D8)
 
         self.parts.draw(fb)
+        self.sparks.draw(fb)
 
         # paddle
         px, hw = self.pad_x, self.pad_w / 2
@@ -636,8 +655,14 @@ class Game:
 
     def draw_backdrop(self, fb, t):
         hue = self.hue
+        if self.aur is not None:
+            # curtains of light, swaying
+            self.frame += 1
+            if self.frame % 2:
+                gamekit.vfx.aurora(0, 0, 0, self.aur, AUR_W, AUR_H, SINT, self.aur_pal, int(t * 40))
+            fb.sblit(self.aur, 0, AUR_Y, AUR_W * 4, AUR_H * 4, 2)
         # slow aurora: three big soft lights wandering behind the bricks
-        for i in range(3):
+        for i in range(0 if self.aur is not None else 3):
             ax = W / 2 + math.sin(t * (0.13 + i * 0.05) + i * 2.1) * 300
             ay = 420 + math.sin(t * (0.09 + i * 0.04) + i * 1.3) * 260
             fb.glow(ax, ay, 210, hsv(hue + i * 0.09, 0.8, 0.34), 115)
