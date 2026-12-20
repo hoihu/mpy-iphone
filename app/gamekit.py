@@ -138,10 +138,12 @@ class Shake:
 
 
 class Particles:
-    """Sparks (streaks), dots, shards (spinning triangles) and soft glows.
-    Each particle: [x, y, vx, vy, life, max_life, color, size, kind, angle, spin]."""
+    """Sparks (streaks), dots, shards (spinning triangles), soft glows,
+    rings and puffs (dust or smoke: a translucent disc that swells and
+    fades). Each particle: [x, y, vx, vy, life, max_life, color, size, kind,
+    angle, spin]."""
 
-    SPARK, DOT, SHARD, GLOW, RING = 0, 1, 2, 3, 4
+    SPARK, DOT, SHARD, GLOW, RING, PUFF = 0, 1, 2, 3, 4, 5
 
     def __init__(self, limit=420):
         self.p = []
@@ -201,6 +203,8 @@ class Particles:
                        x + cos(ang + 4.0) * s * 0.9, y + sin(ang + 4.0) * s * 0.9, c)
             elif kind == 3:   # glow
                 fb.glow(x, y, size * (0.6 + 0.4 * f), col, int(255 * f))
+            elif kind == 5:   # puff
+                fb.disc(x, y, size * (1.6 - 0.6 * f), col, int(150 * f))
             else:             # ring
                 r = size * (1.0 - f * f)
                 if r > spin:
