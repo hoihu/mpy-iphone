@@ -9,6 +9,7 @@
 #       cam.draw(fb, 0, 120, 750, 1000)  # upright into an fbdev.FB, filling the rectangle
 #   path = cam.photo()                   # /data/var/photos/IMG_20261220_101500.jpg
 #   path = cam.photo(full=False)         # at once, the frame just grabbed
+#   cam.zoom = 2.0                       # the middle of the picture, 1.0 to 4.0
 #   cam.stop()                           # powers the camera down
 #
 #   camera.snap("/tmp/test.jpg")         # one photo, start to stop
@@ -18,6 +19,9 @@
 # size made for the viewfinder (rear 1296x972, front 1280x960). photo() takes
 # the rear camera to its full 3264x2448 for one picture and back, which
 # takes about three seconds; the front camera has nothing larger to offer.
+# A zoom is a cut-out: the viewfinder enlarges the middle of its frame, the
+# photo is the middle of the full-size frame, smaller but as sharp (at 2x,
+# 1632x1224 from the rear camera).
 # The frames come out of the sensor lying on their side; draw() and photo()
 # turn them upright for a phone held upright, and the front camera's
 # viewfinder is mirrored (its photos are not).
@@ -38,6 +42,7 @@ STREAM = {"rear": (1296, 972), "front": (1280, 960)}   # for the viewfinder
 FULL = {"rear": (3264, 2448), "front": (1280, 960)}    # for photos
 FPS = 30
 SETTLE = 5   # frames to let pass after a change of size
+ZOOM_MAX = 4.0
 # V4L2_CID_CAMERA_SENSOR_ROTATION: how far to turn a frame anticlockwise to
 # stand it upright
 _CID_ROTATION = 0x009A0923
@@ -90,6 +95,7 @@ class Camera:
         self.cap = None
         self.rot = 90
         self.width = self.height = 0
+        self.zoom = 1.0
 
     @property
     def running(self):
@@ -145,7 +151,7 @@ class Camera:
         """The current frame, upright, filling a rectangle of an fbdev.FB."""
         if mirror is None:
             mirror = self.which == "front"
-        self.cap.draw(fb, x, y, w, h, self.rot, mirror)
+        self.cap.draw(fb, x, y, w, h, self.rot, mirror, self.zoom)
 
     def luma(self):
         """The current frame's mean brightness, 0..255."""
@@ -154,7 +160,8 @@ class Camera:
     def photo(self, path=None, quality=92, full=True, thumb=None):
         """Save a JPEG and return its path: at the camera's full size
         (`full`, about three seconds on the rear camera), or else the
-        current frame as it is. `thumb`, an fbdev.FB, gets the picture."""
+        current frame as it is; zoomed, its middle. `thumb`, an fbdev.FB,
+        gets the picture."""
         if path is None:
             t = time.localtime()
             stem = "%s/IMG_%04d%02d%02d_%02d%02d%02d" % ((PHOTO_DIR,) + tuple(t[:6]))
@@ -176,10 +183,10 @@ class Camera:
                 raise
         try:
             # under another name until it is whole
-            self.cap.save_jpeg(path + ".part", quality, self.rot, False)
+            self.cap.save_jpeg(path + ".part", quality, self.rot, False, self.zoom)
             os.rename(path + ".part", path)
             if thumb is not None:
-                self.cap.draw(thumb, 0, 0, thumb.width, thumb.height, self.rot, False)
+                self.cap.draw(thumb, 0, 0, thumb.width, thumb.height, self.rot, False, self.zoom)
         finally:
             if big:
                 self.cap.close()

@@ -87,4 +87,21 @@ for w, h, stride in ((640, 360, 640), (328, 248, 384), (1280, 720, 1280)):
         ok = e < 3.0
         failed += not ok
         print("fill 750x1334 from 1280x720 turned 90: %.2f  %s" % (e, "ok" if ok else "FAILED"))
+        # zoom 2x: the middle half, as a smaller JPEG and filling the same rectangle
+        for rot, mirror in ((0, 0), (90, 0), (270, 1)):
+            t = turned(src, rot, mirror)
+            tw, th = t.size
+            mid = t.crop((tw // 4, th // 4, tw // 4 + tw // 2, th // 4 + th // 2))
+            jpg = os.path.join(tmp, "zoom.jpg")
+            subprocess.run([tool, "jpeg", raw, str(w), str(h), str(stride), str(rot), str(mirror), "92", jpg, "512"], check=True, stdout=subprocess.DEVNULL)
+            got = Image.open(jpg).convert("RGB")
+            e_jpeg = mean_error(got, mid) if got.size == mid.size else 999
+            out = os.path.join(tmp, "zoom.xrgb")
+            subprocess.run([tool, "xrgb", raw, str(w), str(h), str(stride), str(rot), str(mirror), str(tw), str(th), out, "512"], check=True)
+            with open(out, "rb") as f:
+                got = Image.frombuffer("RGBA", (tw, th), f.read(), "raw", "BGRA", 0, 1).convert("RGB")
+            e_rgb = mean_error(got, mid.resize((tw, th), Image.NEAREST))
+            ok = e_jpeg < 2.5 and e_rgb < 3.0
+            failed += not ok
+            print("zoom 2x rot %3d mirror %d  jpeg %.2f (%dx%d)  screen %.2f  %s" % (rot, mirror, e_jpeg, mid.size[0], mid.size[1], e_rgb, "ok" if ok else "FAILED"))
 sys.exit(1 if failed else 0)

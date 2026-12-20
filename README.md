@@ -43,7 +43,7 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 |---|---|---|---|
 | Display | display pipe (Orchard) | fbdev, `/dev/fb0` | `fbdev` C module |
 | Backlight | DWI backlight (Orchard) | backlight sysfs | `hw.Backlight` |
-| Touchscreen | `apple_z2` (Orchard) | evdev | `hw.Touch` |
+| Touchscreen | `apple_z2` (Orchard) | evdev, multitouch | `hw.Touch` (gestures of the first finger, and every finger's position) |
 | Buttons | `gpio-keys` (Linux) | evdev | `buttons`, `hw.Buttons` |
 | Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0006`) | ALSA PCM | `alsa` C module |
 | Microphones (CS42L67) | ASoC codec (**ours**, `0007`) | ALSA PCM | `alsa`, `mic`, `recorder` |
@@ -119,7 +119,8 @@ try:
             cam.draw(fb, 0, 167, 750, 1000)
             fb.dirty(0, 167, 750, 1000)
             fb.show()
-    print(cam.photo())               # 8 MP JPEG under /data/var/photos
+    cam.zoom = 2.0                   # the middle of the picture, 1.0 to 4.0
+    print(cam.photo())               # JPEG under /data/var/photos (8 MP at 1x)
 finally:
     cam.stop()                       # powers the camera down
 ```
@@ -136,6 +137,7 @@ cap.start()
 while not cap.grab(500):             # wait for the first frame
     pass
 cap.draw(fb, 0, 0, 750, 1000, 90, False)       # turned 90 degrees, not mirrored
+cap.draw(fb, 0, 0, 750, 1000, 90, False, 2.0)  # the same at 2x zoom
 cap.save_jpeg("/run/frame.jpg", 90, 90, False) # quality, turn, mirror
 print(cap.luma())                    # mean brightness, 0..255
 cap.close()
@@ -180,12 +182,16 @@ Seven pages, swiped sideways; swipe down for the status shade.
   levels, background recording to `/data/var/recordings`, playback.
 - **4 Arcade**: Nebula Strike (shooter), Prism Break (breakout), Neon Drive
   (racer), with best scores on `/data`.
-- **5 Viper**: Julia set, fire and plasma in `@micropython.viper` machine
-  code.
+- **5 Fractals**: six fractals (Mandelbrot, Burning Ship, Tricorn, Celtic,
+  Cubic, Newton) and their Julia sets, computed in `@micropython.viper`
+  machine code. On the picture one finger moves, two zoom and turn, a held
+  finger dives in. Swipes to other pages start above or below the picture.
 - **6 Camera**: 4:3 viewfinder at 15 fps, rear and front. The shutter or a
   volume button saves a JPEG under `/data/var/photos`: rear at 8 megapixels
   (about 3 s, the camera changes size and back), front at 1280x960 at once.
-  The camera runs only while the page is in front.
+  Two fingers zoom up to 4x; a zoomed photo is the middle of the full
+  picture (rear at 2x: 1632x1224). The camera runs only while the page is
+  in front.
 
 Buttons:
 

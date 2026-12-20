@@ -873,14 +873,20 @@ def main():
                         continue
                     # The fractal follows the fingers on its picture itself:
                     # a touch that began there is no swipe and pulls no shade.
-                    owned = (page == 5 and not shade_open and shade_drag_y is None and drag_offset is None
-                             and (light is None or light.is_on) and vip.set_touch(touch.points))
+                    # Nor is a pinch on the camera's viewfinder.
+                    owned = False
+                    if (not shade_open and shade_drag_y is None and drag_offset is None
+                            and (light is None or light.is_on)):
+                        if page == 5:
+                            owned = vip.set_touch(touch.points)
+                        elif page == 6:
+                            owned = cam.set_touch(touch.points)
                     for g in gestures:
                         if light is not None and not light.is_on:
                             continue
                         kind = g[0]
                         if owned:
-                            if kind == "tap":
+                            if kind == "tap" and page == 5:
                                 vip.on_tap(g[1], g[2])
                             continue
                         if page == 4 and arcade.capturing and not shade_open:

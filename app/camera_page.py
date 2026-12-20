@@ -2,7 +2,8 @@
 # (camera.py). The shutter button, or a volume button, saves a JPEG under
 # /data/var/photos: from the rear camera at its full 8 megapixels, which
 # takes about three seconds, from the front camera the frame on the screen.
-# FRONT/REAR changes camera. The camera runs only while the page is in front:
+# FRONT/REAR changes camera; two fingers on the viewfinder zoom, up to 4x (a
+# cut-out, see camera.py). The camera runs only while the page is in front:
 # main.py calls leave() when it is not.
 import time
 
@@ -39,6 +40,8 @@ class CameraScreen:
         self.fb = fb
         self.which = "rear"
         self.cam = None
+        self.zoom = 1.0
+        self._pinch = None   # (the fingers' distance, the zoom) when two came down
         self.state = "off"   # off, starting, on, shooting, error
         self.error = ""
         self.count = len(camera.photos())
@@ -76,6 +79,8 @@ class CameraScreen:
         fb.text("Camera", 32, 28, FG, 1, None, "sans_lg")
         if self.state == "on":
             info = "%s  %dx%d  %d fps" % (self.which.upper(), self.cam.width, self.cam.height, self.fps)
+            if self.zoom > 1.0:
+                info = "%.1fx  %s" % (self.zoom, info)
         elif self.state == "starting":
             info = "%s  starting" % self.which.upper()
         else:
@@ -154,6 +159,7 @@ class CameraScreen:
     def flip(self):
         self.leave()
         self.which = "front" if self.which == "rear" else "rear"
+        self.zoom = 1.0
         self.state = "off"
         self._draw_bottom()
 
@@ -188,6 +194,35 @@ class CameraScreen:
         self._set_note(path.rsplit("/", 1)[1])
         print("photo", path)
 
+    def set_touch(self, points):
+        """The fingers now on the glass, {slot: [x, y]}. Two of them on the
+        viewfinder zoom; returns True while they do and until both are up,
+        and the gestures main.py reads from that touch are not swipes."""
+        pts = [points[k] for k in sorted(points)]
+        if len(pts) >= 2 and self.state == "on":
+            (x0, y0), (x1, y1) = pts[0], pts[1]
+            dist = max(1.0, ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5)
+            if self._pinch is None and not (VY <= y0 < BOTTOM and VY <= y1 < BOTTOM):
+                return False
+            if self._pinch is None or self._pinch[0] is None:
+                self._pinch = (dist, self.zoom)
+            else:
+                zoom = self._pinch[1] * dist / self._pinch[0]
+                zoom = min(camera.ZOOM_MAX, max(1.0, zoom))
+                if abs(zoom - self.zoom) >= 0.02:
+                    self.zoom = self.cam.zoom = zoom
+                    self._draw_top()
+                    self._changed = True
+            return True
+        if self._pinch is None:
+            return False
+        if pts:
+            # one finger still down: another may join it again
+            self._pinch = (None, self.zoom)
+            return True
+        self._pinch = None
+        return True
+
     def on_tap(self, x, y):
         if x is None or y is None:
             return
@@ -219,6 +254,7 @@ class CameraScreen:
         elif self.state == "starting":
             try:
                 self.cam = camera.Camera(self.which)
+                self.cam.zoom = self.zoom
                 self.cam.start()
             except OSError as e:
                 self.cam = None

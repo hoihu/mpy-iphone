@@ -64,14 +64,18 @@ static uint8_t clamp8(int v) {
     return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v;
 }
 
+static int clamp_zoom(int zoom) {
+    return zoom < 256 ? 256 : zoom > 16 * 256 ? 16 * 256 : zoom;
+}
+
 int nv12_to_xrgb(const nv12_frame_t *f, uint8_t *dst, int dst_stride, int w, int h,
-    int rot, int mirror) {
+    int rot, int mirror, int zoom) {
     turn_t t;
     turn_init(&t, f, rot, mirror);
     // Fill the rectangle: the larger of the two scales, the rest cropped.
     // 16.16 fixed point steps through the turned picture.
     int64_t step_x = ((int64_t)t.tw << 16) / w, step_y = ((int64_t)t.th << 16) / h;
-    int64_t step = step_x < step_y ? step_x : step_y;
+    int64_t step = (step_x < step_y ? step_x : step_y) * 256 / clamp_zoom(zoom);
     int64_t x0 = (((int64_t)t.tw << 16) - step * w) / 2;
     int64_t y0 = (((int64_t)t.th << 16) - step * h) / 2;
 
@@ -357,10 +361,24 @@ static void write_dht(jpeg_out_t *o, int id, const uint8_t *bits, const uint8_t 
     out_bytes(o, vals, (size_t)n);
 }
 
-long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror) {
+// The part of the turned picture a zoom keeps: even in size and position, so
+// that it starts on a chroma sample.
+static void zoom_crop(int size, int zoom, int *start, int *len) {
+    int n = (int)((int64_t)size * 256 / clamp_zoom(zoom)) & ~1;
+    if (n < 16) {
+        n = size < 16 ? size : 16;
+    }
+    *len = n;
+    *start = ((size - n) / 2) & ~1;
+}
+
+long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror,
+    int zoom) {
     turn_t t;
     turn_init(&t, f, rot, mirror);
-    int w = t.tw, h = t.th;
+    int w, h, ox, oy;
+    zoom_crop(t.tw, zoom, &ox, &w);
+    zoom_crop(t.th, zoom, &oy, &h);
     if (w <= 0 || h <= 0 || w > 65535 || h > 65535) {
         errno = EINVAL;
         return -1;
@@ -376,10 +394,10 @@ long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int
     }
     int *row = col + 2 * w;
     for (int i = 0; i < w; i++) {
-        turn_offsets(&t, f, i, 1, &col[2 * i], &col[2 * i + 1]);
+        turn_offsets(&t, f, ox + i, 1, &col[2 * i], &col[2 * i + 1]);
     }
     for (int j = 0; j < h; j++) {
-        turn_offsets(&t, f, j, 0, &row[2 * j], &row[2 * j + 1]);
+        turn_offsets(&t, f, oy + j, 0, &row[2 * j], &row[2 * j + 1]);
     }
     o->out = out;
     dct_init();

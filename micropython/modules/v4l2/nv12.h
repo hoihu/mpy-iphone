@@ -7,7 +7,8 @@
 // `stride` bytes apart.
 //
 // `rot` turns the picture clockwise by 0, 90, 180 or 270 degrees, `mirror`
-// then flips it left to right.
+// then flips it left to right. `zoom` (256 = 1x) keeps the middle of the
+// picture only: at 512, the middle half of its width and of its height.
 #ifndef NV12_H
 #define NV12_H
 
@@ -28,10 +29,12 @@ void nv12_turned_size(const nv12_frame_t *f, int rot, int *w, int *h);
 // rectangle and cropped evenly where the shapes differ. Returns 0, or -1 when
 // out of memory.
 int nv12_to_xrgb(const nv12_frame_t *f, uint8_t *dst, int dst_stride, int w, int h,
-    int rot, int mirror);
+    int rot, int mirror, int zoom);
 
-// Write the frame as a baseline JPEG (4:2:0, quality 1..100). Returns the
-// number of bytes written, or -1 with errno set.
-long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror);
+// Write the frame as a baseline JPEG (4:2:0, quality 1..100): at a zoom,
+// the middle of the picture at its own resolution, a smaller picture.
+// Returns the number of bytes written, or -1 with errno set.
+long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror,
+    int zoom);
 
 #endif

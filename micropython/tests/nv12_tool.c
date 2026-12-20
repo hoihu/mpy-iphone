@@ -1,6 +1,7 @@
 // Host-side driver for modules/v4l2/nv12.c (see tools/test-nv12.sh):
-//   nv12_tool jpeg IN.nv12 W H STRIDE ROT MIRROR QUALITY OUT.jpg
-//   nv12_tool xrgb IN.nv12 W H STRIDE ROT MIRROR DW DH OUT.xrgb
+//   nv12_tool jpeg IN.nv12 W H STRIDE ROT MIRROR QUALITY OUT.jpg [ZOOM]
+//   nv12_tool xrgb IN.nv12 W H STRIDE ROT MIRROR DW DH OUT.xrgb [ZOOM]
+// ZOOM is in 256ths (256 = 1x).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,8 @@ int main(int argc, char **argv) {
     f.data = data;
     if (strcmp(argv[1], "jpeg") == 0) {
         FILE *out = fopen(argv[9], "wb");
-        long n = out ? nv12_write_jpeg(&f, out, atoi(argv[8]), rot, mirror) : -1;
+        long n = out ? nv12_write_jpeg(&f, out, atoi(argv[8]), rot, mirror,
+            argc > 10 ? atoi(argv[10]) : 256) : -1;
         if (n < 0 || fclose(out) != 0) {
             return 1;
         }
@@ -38,7 +40,8 @@ int main(int argc, char **argv) {
     }
     int dw = atoi(argv[8]), dh = atoi(argv[9]);
     uint8_t *dst = malloc((size_t)dw * dh * 4);
-    if (dst == NULL || nv12_to_xrgb(&f, dst, dw * 4, dw, dh, rot, mirror) < 0) {
+    if (dst == NULL || nv12_to_xrgb(&f, dst, dw * 4, dw, dh, rot, mirror,
+        argc > 11 ? atoi(argv[11]) : 256) < 0) {
         return 1;
     }
     FILE *out = fopen(argv[10], "wb");

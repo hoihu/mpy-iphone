@@ -11,7 +11,9 @@
 //       cam.draw(fb, x, y, w, h, 90, False)     # into an fbdev.FB: fill the
 //                                               # rectangle, turned 90 degrees
 //                                               # clockwise, not mirrored
+//       cam.draw(fb, x, y, w, h, 90, False, 2.0)      # the middle, at 2x
 //       cam.save_jpeg("/data/p.jpg", 90, 90, False)   # quality, turn, mirror
+//       cam.save_jpeg("/data/p.jpg", 90, 90, False, 2.0)   # the middle half
 //       cam.luma()                       # mean brightness 0..255
 //       cam.readinto(buf)                # the raw NV12 bytes
 //   cam.ctrl(id) / cam.ctrl(id, value)   # a V4L2 control
@@ -313,6 +315,12 @@ static void held_frame(capture_obj_t *s, nv12_frame_t *f) {
     f->stride = s->stride;
 }
 
+// A zoom factor (1.0 and up) as 256ths.
+static int get_zoom(mp_obj_t o) {
+    mp_float_t z = mp_obj_get_float(o);
+    return z < 1 ? 256 : z > 16 ? 16 * 256 : (int)(z * 256 + (mp_float_t)0.5);
+}
+
 static int get_rot(mp_obj_t o) {
     int rot = mp_obj_get_int(o);
     if (rot != 0 && rot != 90 && rot != 180 && rot != 270) {
@@ -321,9 +329,9 @@ static int get_rot(mp_obj_t o) {
     return rot;
 }
 
-// draw(fb, x, y, w, h, rot=0, mirror=False): the current frame into a
-// rectangle of an fbdev.FB (anything with .stride and a buffer of 32-bit
-// pixels), scaled to fill it.
+// draw(fb, x, y, w, h, rot=0, mirror=False, zoom=1.0): the current frame
+// into a rectangle of an fbdev.FB (anything with .stride and a buffer of
+// 32-bit pixels), scaled to fill it; at a zoom, its middle only.
 static mp_obj_t capture_draw(size_t n_args, const mp_obj_t *args) {
     capture_obj_t *s = get_cam(args[0]);
     nv12_frame_t f;
@@ -335,19 +343,21 @@ static mp_obj_t capture_draw(size_t n_args, const mp_obj_t *args) {
     int w = mp_obj_get_int(args[4]), h = mp_obj_get_int(args[5]);
     int rot = n_args > 6 ? get_rot(args[6]) : 0;
     int mirror = n_args > 7 ? mp_obj_is_true(args[7]) : 0;
+    int zoom = n_args > 8 ? get_zoom(args[8]) : 256;
     if (x < 0 || y < 0 || w <= 0 || h <= 0 || stride < (x + w) * 4
         || (size_t)(y + h - 1) * stride + (size_t)(x + w) * 4 > dst.len) {
         mp_raise_ValueError(MP_ERROR_TEXT("rectangle outside the buffer"));
     }
     uint8_t *p = (uint8_t *)dst.buf + (size_t)y * stride + (size_t)x * 4;
-    if (nv12_to_xrgb(&f, p, stride, w, h, rot, mirror) < 0) {
+    if (nv12_to_xrgb(&f, p, stride, w, h, rot, mirror, zoom) < 0) {
         mp_raise_OSError(MP_ENOMEM);
     }
     return mp_const_none;
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(capture_draw_obj, 6, 8, capture_draw);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(capture_draw_obj, 6, 9, capture_draw);
 
-// save_jpeg(path, quality=90, rot=0, mirror=False) -> bytes written
+// save_jpeg(path, quality=90, rot=0, mirror=False, zoom=1.0) -> bytes written.
+// At a zoom the picture is the frame's middle, so smaller.
 static mp_obj_t capture_save_jpeg(size_t n_args, const mp_obj_t *args) {
     capture_obj_t *s = get_cam(args[0]);
     nv12_frame_t f;
@@ -356,11 +366,12 @@ static mp_obj_t capture_save_jpeg(size_t n_args, const mp_obj_t *args) {
     int quality = n_args > 2 ? mp_obj_get_int(args[2]) : 90;
     int rot = n_args > 3 ? get_rot(args[3]) : 0;
     int mirror = n_args > 4 ? mp_obj_is_true(args[4]) : 0;
+    int zoom = n_args > 5 ? get_zoom(args[5]) : 256;
     FILE *out = fopen(path, "wb");
     if (out == NULL) {
         mp_raise_OSError(errno);
     }
-    long n = nv12_write_jpeg(&f, out, quality, rot, mirror);
+    long n = nv12_write_jpeg(&f, out, quality, rot, mirror, zoom);
     int e = errno;
     if (fclose(out) != 0 && n >= 0) {
         n = -1;
@@ -372,7 +383,7 @@ static mp_obj_t capture_save_jpeg(size_t n_args, const mp_obj_t *args) {
     }
     return mp_obj_new_int(n);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(capture_save_jpeg_obj, 2, 5, capture_save_jpeg);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(capture_save_jpeg_obj, 2, 6, capture_save_jpeg);
 
 // luma(): the current frame's mean brightness, 0..255 (every 8th pixel).
 static mp_obj_t capture_luma(mp_obj_t self_in) {
