@@ -134,6 +134,23 @@ def _backdrop(z):
     return fb
 
 
+def _clouds(dark, light):
+    """A ceiling of cloud for rain or snow, tileable horizontally (twice the
+    screen wide): billows hanging from the top of the sky, lit from below."""
+    mw, mh = W * 2, 300
+    fb = fbdev.FB(None, mw, mh)
+    fb.rect(0, 0, mw, 90, dark)
+    for i in range(46):
+        x = i * mw / 46 + uniform(-20, 20)
+        cy = uniform(70, 170)
+        r = uniform(50, 95)
+        for cx in (x - mw, x, x + mw):     # wrapped, so the tiles meet
+            fb.disc(cx, cy, r, dark)
+            fb.disc(cx, cy + r * 0.3, r * 0.7, mix(dark, light, 0.35))
+            fb.disc(cx + r * 0.2, cy + r * 0.55, r * 0.45, mix(dark, light, 0.7))
+    return fb
+
+
 def _sun(top, bottom):
     S = 340
     r = 160
@@ -535,6 +552,14 @@ class Art:
         self.cars = [car_sprite(st, c) for st, c in TRAFFIC]
         self.player = [car_sprite("player", 0xE0203C, PLAYER_SC, -1.0 + 2.0 * i / (PLAYER_YAWS - 1))
                        for i in range(PLAYER_YAWS)]
+        # the light around each zone's sun, added onto the sky (blit mode 2)
+        self.sun_glow = []
+        for z in ZONES:
+            g = fbdev.FB(None, 460, 460)
+            g.glow(230, 230, 230, scale(z["haze"], 0.5), 170)
+            self.sun_glow.append(g)
+        self.rain_clouds = _clouds(0x2A2E3C, 0x5A6276)
+        self.snow_clouds = _clouds(0x9AA2B0, 0xDCE2EA)
 
 
 _art = None
