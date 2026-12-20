@@ -259,10 +259,13 @@ static void fill_disc(fbdev_obj_t *s, float cx, float cy, float r, uint32_t px, 
 // FB(path="/dev/fb0") or FB(None, width, height): an off-screen XRGB8888 buffer.
 static mp_obj_t fbdev_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
     mp_arg_check_num(n_args, n_kw, 0, 3, false);
-    fbdev_obj_t *s = mp_obj_malloc(fbdev_obj_t, type);
+    // With a finaliser: a buffer nobody refers to any more is freed by the
+    // garbage collector (its pixels are outside MicroPython's heap).
+    fbdev_obj_t *s = mp_obj_malloc_with_finaliser(fbdev_obj_t, type);
     s->fd = -1;
     s->map = NULL;
     s->screen = NULL;
+    s->back = NULL;
     s->dx0 = s->dy0 = s->dx1 = s->dy1 = 0;
     if (n_args >= 1 && args[0] == mp_const_none) {
         if (n_args != 3) {
@@ -1053,6 +1056,7 @@ static mp_int_t fbdev_get_buffer(mp_obj_t self_in, mp_buffer_info_t *bufinfo, mp
 }
 
 static const mp_rom_map_elem_t fbdev_locals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&fbdev_close_obj) },
     { MP_ROM_QSTR(MP_QSTR_fill), MP_ROM_PTR(&fbdev_fill_obj) },
     { MP_ROM_QSTR(MP_QSTR_rect), MP_ROM_PTR(&fbdev_rect_obj) },
     { MP_ROM_QSTR(MP_QSTR_rrect), MP_ROM_PTR(&fbdev_rrect_obj) },
