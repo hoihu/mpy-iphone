@@ -40,9 +40,9 @@ phone finishes booting from internal flash and runs untethered on battery.
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py`, the three `game_*.py` and `neon_art.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
-| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`) and `patches/` on top: the aarch64 native emitter for `@micropython.native`/`@micropython.viper` (upstream PR #19697). |
-| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
+| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py`, the three `game_*.py` and `neon_art.py`, `camera_page.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`, `camera.py`). |
+| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`, `v4l2`) and `patches/` on top: the aarch64 native emitter for `@micropython.native`/`@micropython.viper` (upstream PR #19697). |
+| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones, the cameras' ISP driver from a newer Orchard kernel). |
 | `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
 | `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`). |
 | `tools/` | Build, flash install, DFU launch, live deploy, shell, and preview scripts. |
@@ -69,6 +69,7 @@ tools/screenshot.sh        # capture /dev/fb0 to build/phone-screen.png
 tools/sleep-current.sh     # battery current asleep, by the phone's fuel gauge (unplug, wait, Home)
 tools/sim.sh               # render off-screen preview without the phone: build/screen.png
 tools/wifi.sh SSID_FILE PASSWORD_FILE   # configure Wi-Fi
+tools/camera-fw.sh         # fetch the camera ISP's firmware from Apple's restore image (stage.sh does it)
 ```
 
 On the phone, `mpy-app restart|stop|start|reset|log [N]` controls `main.py`
@@ -90,7 +91,7 @@ Local Network (and restart), or let the tools fall back to serial.
 
 ## UI & MicroPython APIs
 
-`app/main.py` provides a 6-page finger-tracking horizontal pager:
+`app/main.py` provides a 7-page finger-tracking horizontal pager:
 
 - **Page 0 (left) — Rear LED & Haptics** (`app/flashlight.py`): controls the
   real rear True Tone dual LED (`DUAL`, `COOL`, `WARM`, `SOS` strobe; Volume
@@ -133,12 +134,20 @@ Local Network (and restart), or let the tools fall back to serial.
     aside or slows you to its pace. Detailed pre-rendered cars (an open-top car
     with driver and passenger, coupes, a pickup, a van, a police car),
     traffic and checkpoints against the clock.
-- **Page 5 (right) — Viper** (`app/viper_demo.py`): per-pixel effects drawn
+- **Page 5 — Viper** (`app/viper_demo.py`): per-pixel effects drawn
   by `@micropython.viper` machine code (`app/viper_kernels.py`) into a
   half-resolution buffer that `fbdev` scales 2x: `JULIA` (a morphing Julia
   set in 64-bit fixed point; a tap picks another shape), `FIRE` (a tap
   throws in heat) and `PLASMA`; Volume +/- switches modes. The readout shows
   the kernel's time per frame.
+- **Page 6 (right) — Camera** (`app/camera_page.py`): a live 4:3 viewfinder
+  for the rear and the front camera (`FRONT`/`REAR` switches), 15 frames a
+  second. The shutter button, or a volume button, saves a JPEG under
+  `/data/var/photos` after a short haptic click: the rear camera's at its
+  full 8 megapixels (3264x2448), which takes about three seconds (the
+  camera changes to that size and back), the front camera's at 1280x960 at
+  once. The last photo shows as a thumbnail. The camera runs only while the
+  page is in front: swiping away, the status shade or Home power it down.
 
 Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
 tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
@@ -242,6 +251,17 @@ that logs the gauge. A sleep can only be ended by Home or Power.
   driving the iPhone 6's CS35L19 speaker and CS42L67 microphones.
 - `gpio` / `i2c`: Linux `/dev/gpiochip*` (v2) and `/dev/i2c-*` (`I2C_RDWR`) C
   modules.
+- `v4l2`: camera capture on the Linux V4L2 ioctls (`v4l2.Capture`: `start`,
+  `grab`, `draw` into an `fbdev.FB` scaled and turned, `save_jpeg` with its
+  own baseline JPEG writer, `luma`, `readinto`, `ctrl`; `v4l2.sizes`). The
+  picture code is checked on the build machine by `tools/test-nv12.sh`.
+- `camera` (`app/camera.py`): the two cameras over `v4l2`: `Camera("rear")`
+  or `"front"` with `start()`, `grab()`, `draw()`, `photo()`, `stop()`, and
+  `camera.snap(path)` for one photo. The frames come from Apple's ISP
+  firmware, which does exposure, white balance and the rear autofocus, on
+  its default tuning. Rear: 3264x2448, 1920x1080 and smaller, 30 fps;
+  front: up to 1280x960. While a camera runs, and for two seconds after,
+  the rear LED cannot be switched (shared I2C pads).
 - `gps` (`app/gps.py`): sync and `asyncio` API over `gpsd.py` (QMI PDS).
 - `buttons` (`app/buttons.py`): sync and `asyncio` API for all 5 `gpio-keys`
   buttons (`mute`, `vol_down`, `vol_up`, `power`, `home`).
