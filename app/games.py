@@ -112,6 +112,11 @@ class ArcadeScreen:
     def set_touch(self, down, x, y):
         self.kit.touch.update(down, x, y)
 
+    def set_points(self, points):
+        """All fingers on the glass, {slot: [x, y]}: the game follows the
+        one that plays (gamekit.Touch.follow)."""
+        self.kit.touch.follow(points)
+
     def start(self, i):
         self.idx = i
         mod = GAMES[i]

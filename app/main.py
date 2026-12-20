@@ -1005,7 +1005,7 @@ def main():
                             elif page == 6:
                                 cam.on_tap(x, y)
                     if page == 4:
-                        arcade.set_touch(touch.down, touch.x, touch.y)
+                        arcade.set_points(touch.points)
                         arcade.poke()
                 elif buttons and obj == buttons.f:
                     for code, val in buttons.read(time.ticks_ms()):

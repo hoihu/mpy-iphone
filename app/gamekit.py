@@ -68,6 +68,49 @@ class Touch:
         self.pressed = False
         self.released = False
         self._was = False
+        self._act = None        # follow(): the slot of the finger that plays,
+        self._ref = {}          # where each finger was when last looked at,
+        self._moved = 0         # and when the playing one last moved
+
+    def follow(self, points):
+        """Take the finger that plays out of all on the glass ({slot: [x,
+        y]}): a thumb may rest on the edge, hands change over. It is the
+        one that landed or moved last; one that only rests does not count,
+        and none takes over from a finger on the move."""
+        ref = self._ref
+        act = self._act
+        now = time.ticks_ms()
+        for s in list(ref):
+            if s not in points:
+                del ref[s]
+        if act not in points:
+            act = None
+        if act is not None:
+            p = points[act]
+            q = ref[act]
+            if abs(p[0] - q[0]) + abs(p[1] - q[1]) >= 4:
+                self._moved = now
+                q[0], q[1] = p[0], p[1]
+        idle = act is None or time.ticks_diff(now, self._moved) > 150
+        for s, p in points.items():
+            if s == act:
+                continue
+            q = ref.get(s)
+            if q is None:
+                ref[s] = q = [p[0], p[1]]
+                new = True
+            else:
+                new = abs(p[0] - q[0]) + abs(p[1] - q[1]) >= 16
+            if new and idle:
+                act = s
+                idle = False
+                self._moved = now
+                q[0], q[1] = p[0], p[1]
+        self._act = act
+        if act is None:
+            self.down = False
+        else:
+            self.update(True, points[act][0], points[act][1])
 
     def update(self, down, x, y):
         self.down = bool(down)

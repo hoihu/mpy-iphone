@@ -2,6 +2,7 @@
 import os
 import select
 import struct
+import time
 
 import fbdev
 
@@ -138,11 +139,15 @@ class Buttons:
 
 
 class Touch:
-    """The touchscreen's evdev device. read() returns the gestures of the
-    first finger of a touch:
+    """The touchscreen's evdev device. read() returns the gestures of one
+    finger:
     ('drag', dx) / ('drag_end', dx, dy) for horizontal drags,
     ('vdrag', dy, sy) / ('vdrag_end', dy, sy) for vertical drags,
     or ('tap', x, y) on a quick tap.
+    That finger is the first on the glass, with two exceptions, for the thumb
+    that rests on the edge while another finger does the work: a later
+    finger that moves while the first has not takes the gesture over, and a
+    later finger's quick tap is a tap. down, x and y are that finger's too.
     points holds every finger now on the glass, {slot: [x, y]}, for pages
     that follow the fingers themselves."""
 
@@ -158,7 +163,8 @@ class Touch:
         self.points = {}
         self._pos = {}    # each slot's last position: only changes are reported
         self._slot = 0    # the slot the events are about
-        self._first = 0   # the slot of the touch's first finger, None once it lifted
+        self._first = 0   # the slot of the finger whose gesture it is
+        self._land = {}   # each finger's [x, y, ticks_ms] of landing; None in the frame it lands
 
     @staticmethod
     def find():
@@ -181,6 +187,18 @@ class Touch:
     def fileno(self):
         return self.f.fileno()
 
+    def _end(self, gestures):
+        """The gesture's finger lifted: say what it did."""
+        dx = (self.x - self.sx) if (self.sx is not None and self.x is not None) else 0
+        dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
+        if self.axis == "h" or (self.axis is None and abs(dx) >= 24 and abs(dx) >= abs(dy)):
+            gestures.append(("drag_end", dx, dy))
+        elif self.axis == "v" or (self.axis is None and abs(dy) >= 24 and abs(dy) > abs(dx)):
+            gestures.append(("vdrag_end", dy, self.sy or 0))
+        elif self.axis is None:
+            gestures.append(("tap", self.x, self.y))
+        self.axis = None
+
     def read(self):
         """Read what is pending without blocking; list of gestures."""
         gestures = []
@@ -194,14 +212,41 @@ class Touch:
                 if code == ABS_MT_SLOT:
                     self._slot = value
                 elif code == ABS_MT_TRACKING_ID:
+                    slot = self._slot
                     if value < 0:
-                        self.points.pop(self._slot, None)
-                        if self._slot == self._first:
+                        self.points.pop(slot, None)
+                        land = self._land.pop(slot, None)
+                        if slot == self._first:
                             self._first = None
+                            if self.points and self.down:
+                                # others stay on: its gesture ends here, and the
+                                # last of them to land carries on without one
+                                self._end(gestures)
+                                moved = False
+                                at = None
+                                for s2 in self.points:
+                                    l2 = self._land.get(s2)
+                                    if l2 is None:        # it lands this very frame
+                                        self._first = s2
+                                        break
+                                    if at is None or time.ticks_diff(l2[2], at) > 0:
+                                        self._first = s2
+                                        at = l2[2]
+                                self.x, self.y = self._pos[self._first]
+                                self.sx, self.sy = self.x, self.y
+                                self.axis = "-"
+                        elif land and self.axis in (None, "-"):
+                            # a later finger, down and up again while the first rests: a tap
+                            p = self._pos.get(slot)
+                            if (p and abs(p[0] - land[0]) < 24 and abs(p[1] - land[1]) < 24
+                                    and time.ticks_diff(time.ticks_ms(), land[2]) < 500):
+                                gestures.append(("tap", p[0], p[1]))
+                                self.axis = "-"       # and the first is no tap itself when it goes
                     else:
                         if not self.points:
-                            self._first = self._slot
-                        self.points[self._slot] = self._pos.setdefault(self._slot, [self.x or 0, self.y or 0])
+                            self._first = slot
+                        self.points[slot] = self._pos.setdefault(slot, [self.x or 0, self.y or 0])
+                        self._land[slot] = None
                 elif code == ABS_MT_POSITION_X or code == ABS_MT_POSITION_Y:
                     self._pos.setdefault(self._slot, [self.x or 0, self.y or 0])[code - ABS_MT_POSITION_X] = value
                     if self._slot != self._first:
@@ -213,6 +258,19 @@ class Touch:
                     if self.down and self.sx is not None:
                         moved = True
             elif typ == EV_SYN:
+                now = time.ticks_ms()
+                for s2, p in self.points.items():
+                    land = self._land.get(s2)
+                    if land is None:
+                        self._land[s2] = [p[0], p[1], now]
+                    elif (s2 != self._first and self.down and self.axis in (None, "-")
+                          and (abs(p[0] - land[0]) >= 16 or abs(p[1] - land[1]) >= 16)):
+                        # it moves and the first has not: the gesture is its own
+                        self._first = s2
+                        self.x, self.y = p
+                        self.sx, self.sy = land[0], land[1]
+                        self.axis = None
+                        moved = True
                 if self.down and self.sx is None:
                     # the frame a touch began in: this is where
                     self.sx, self.sy = self.x, self.y
@@ -227,16 +285,9 @@ class Touch:
                 elif self.down:
                     self.down = False
                     self.points.clear()
+                    self._land.clear()
                     self._first = 0
-                    dx = (self.x - self.sx) if (self.sx is not None and self.x is not None) else 0
-                    dy = (self.y - self.sy) if (self.sy is not None and self.y is not None) else 0
-                    if self.axis == "h" or (self.axis is None and abs(dx) >= 24 and abs(dx) >= abs(dy)):
-                        gestures.append(("drag_end", dx, dy))
-                    elif self.axis == "v" or (self.axis is None and abs(dy) >= 24 and abs(dy) > abs(dx)):
-                        gestures.append(("vdrag_end", dy, self.sy or 0))
-                    else:
-                        gestures.append(("tap", self.x, self.y))
-                    self.axis = None
+                    self._end(gestures)
                     moved = False
         if moved and self.down and self.sx is not None and self.x is not None:
             dx = self.x - self.sx
