@@ -4,7 +4,8 @@
 #   Page 2:         Interactive 3-mode fbdev graphics demo
 #   Page 3:         CS35L19 speaker sound synthesizer
 #   Page 4:         Arcade: three games (games.py)
-#   Page 5 (right): Viper: per-pixel effects in @micropython.viper (viper_demo.py)
+#   Page 5:         Viper: per-pixel effects in @micropython.viper (viper_demo.py)
+#   Page 6 (right): Camera: viewfinder and photos, rear and front (camera_page.py)
 # Swipe down from any page to pull down the detailed Battery / Wi-Fi / GPS / System shade.
 # Swipe left/right to slide between pages; Home toggles display; hold Power 2s to power off.
 import os
@@ -13,6 +14,7 @@ import sys
 import time
 
 import als
+import camera_page
 import demo
 import fbdev
 import games
@@ -643,8 +645,9 @@ def main():
     buf3 = fbdev.FB(None, W, H)   # Page 3: Sound Synth
     buf4 = fbdev.FB(None, W, H)   # Page 4: Arcade
     buf5 = fbdev.FB(None, W, H)   # Page 5: Viper
+    buf6 = fbdev.FB(None, W, H)   # Page 6: Camera
     buf_shade = fbdev.FB(None, W, H)  # Pull-down Status Shade
-    bufs = (buf0, buf1, buf2, buf3, buf4, buf5)
+    bufs = (buf0, buf1, buf2, buf3, buf4, buf5, buf6)
 
     torch = flashlight.FlashlightScreen(buf0, light)
     torch.draw_chrome()
@@ -662,6 +665,8 @@ def main():
     vip = viper_demo.ViperScreen(buf5)
     vip.draw_chrome()
     vip.tick()
+    cam = camera_page.CameraScreen(buf6)
+    cam.draw_chrome()
 
     page = 1  # default home screen
     num_pages = len(bufs)
@@ -731,6 +736,9 @@ def main():
 
     while True:
         now = time.time()
+        # The camera runs only while its page is in front and lit.
+        if cam.active and (page != 6 or shade_open or (light is not None and not light.is_on)):
+            cam.leave()
         if touch is None and not sim_out and now - last.get("touch", -1e9) >= 0.5:
             last["touch"] = now
             touch = hw.Touch.find()
@@ -794,6 +802,14 @@ def main():
                 fb.show()
                 frame_ms = time.ticks_diff(time.ticks_ms(), t0)
                 timeout = max(5, 33 - frame_ms)
+            elif page == 6:
+                if cam.tick() or not shown:
+                    fb.blit(buf6, 0, 0)
+                    draw_dots(fb, page, num_pages)
+                    fb.show()
+                    frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+                fresh = True
+                timeout = cam.wait_ms()
             elif arcade.active and time.ticks_diff(game_due, t0) > 0:
                 # woken early by a touch: take the input, keep the frame rate
                 timeout = time.ticks_diff(game_due, t0)
@@ -901,6 +917,8 @@ def main():
                                     vip.tick()
                                 elif page == 5:
                                     arcade.tick()
+                                elif page == 6:
+                                    vip.tick()
                             dx = g[1]
                             raw = -page * W + dx
                             if raw > 0:
@@ -965,6 +983,8 @@ def main():
                                 arcade.on_tap(x, y)
                             elif page == 5:
                                 vip.on_tap(x, y)
+                            elif page == 6:
+                                cam.on_tap(x, y)
                     if page == 4:
                         arcade.set_touch(touch.down, touch.x, touch.y)
                         arcade.poke()
@@ -999,6 +1019,8 @@ def main():
                             vip.next_mode(1 if code == hw.KEY_VOLUMEUP else -1)
                         elif not shade_open and page == 3 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
                             snd.adjust_volume(0.05 if code == hw.KEY_VOLUMEUP else -0.05)
+                        elif not shade_open and page == 6 and val == 1 and code in (hw.KEY_VOLUMEUP, hw.KEY_VOLUMEDOWN):
+                            cam.shoot()
             if buttons and hw.KEY_POWER in buttons.pressed:
                 if time.ticks_diff(time.ticks_ms(), buttons.pressed[hw.KEY_POWER]) >= 2000:
                     torch.shutdown()

@@ -1,274 +1,311 @@
 # mpy-iphone
 
-A standalone MicroPython userspace for the iPhone 6 (`n61`), running directly on
-an [Orchard](https://github.com/OrchardLinux/orchard) Linux kernel and BusyBox
-with no desktop environment, systemd, or Linux distribution underneath.
+MicroPython as the whole userspace of an iPhone 6 (`n61`): one static binary
+on an [Orchard](https://github.com/OrchardLinux/orchard) Linux kernel and
+BusyBox. No distribution, no systemd, no desktop.
 
-## Boot process
+## Boot
 
-The iPhone 6's BootROM only boots Apple-signed images untethered, so every cold
-boot starts tethered from DFU mode over USB (`tools/launch.sh`, ~13 s):
+- The BootROM only starts Apple-signed images, so every cold boot begins
+  tethered, from DFU mode over USB (`tools/launch.sh`, about 13 s).
+- Once `m1n1` has handed over to Linux, the cable can come out: the phone
+  runs from its own flash and battery.
 
 ```text
 DFU (USB) ─► gaster (checkm8) ─► patched iBSS / iBEC ─► m1n1
-                                                          │
-                     reads /dev/asp0n1p2 (FAT32 boot) ◄───┘
-                     linux + initrd + t7000-n61.dtb
-                                  │
+               linux + initrd + t7000-n61.dtb from /dev/asp0n1p2 ◄─┘
                                   ▼
-                       Linux kernel + /init
-                       ├── unblanks /dev/fb0 and starts main.py immediately
-                       ├── mounts /dev/asp0n1p3 (ext4) at /data
-                       ├── brings up Wi-Fi (wpa_supplicant + udhcpc + SSH)
-                       ├── boots MDM9625M modem offline from /data/firmware/mav10
-                       │   and starts QMI PDS GPS daemon (gpsd.py)
-                       └── starts USB serial/NCM session
+             Linux + /init ─► main.py on /dev/fb0 at once, then in parallel:
+             /data, Wi-Fi + SSH, modem + GPS, USB serial/network
 ```
-
-Once `m1n1` hands off to Linux (~13 s), the USB cable can be unplugged: the
-phone finishes booting from internal flash and runs untethered on battery.
-
-### Internal storage layout (`/dev/asp0n1`)
 
 | Partition | Format | Role |
 |---|---|---|
-| `asp0n1p1` | APFS | Apple boot container (kept read-only) |
-| `asp0n1p2` | FAT32 | Boot partition (`mpy-iphone/{linux,initrd,t7000-n61.dtb}`, `loader/entries/mpy-iphone.conf`; kept read-only after install) |
-| `asp0n1p3` | ext4 | Persistent `/data` (~56.5 GB): cached Mav10 modem firmware (`/data/firmware/mav10`), Wi-Fi/TSS secrets (`/data/secrets`), and app data (`/data/var`) |
+| `asp0n1p1` | APFS | Apple's boot container, untouched |
+| `asp0n1p2` | FAT32 | Kernel, initrd, device tree, boot entry (read-only after install) |
+| `asp0n1p3` | ext4 | `/data` (56.5 GB): modem firmware, secrets, app data under `/data/var` |
+
+## Hardware: who drives what
+
+Three kinds of code touch the hardware, and they are easy to mix up:
+
+- **Linux driver, thin MicroPython wrapper.** A kernel driver does the work;
+  the MicroPython side only speaks the subsystem's standard interface
+  (ioctls or sysfs).
+- **Written here from scratch, direct hardware access.** No kernel driver for
+  the chip is used: MicroPython itself toggles the pins or writes the
+  registers and implements the chip's protocol.
+- **Kernel driver written here.** A real Linux driver, in `kernel/patches`.
+
+### Linux driver, thin MicroPython wrapper
+
+| Hardware | Kernel driver (origin) | Linux interface | MicroPython side |
+|---|---|---|---|
+| Display | display pipe (Orchard) | fbdev, `/dev/fb0` | `fbdev` C module |
+| Backlight | DWI backlight (Orchard) | backlight sysfs | `hw.Backlight` |
+| Touchscreen | `apple_z2` (Orchard) | evdev | `hw.Touch` |
+| Buttons | `gpio-keys` (Linux) | evdev | `buttons`, `hw.Buttons` |
+| Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0006`) | ALSA PCM | `alsa` C module |
+| Microphones (CS42L67) | ASoC codec (**ours**, `0007`) | ALSA PCM | `alsa`, `mic`, `recorder` |
+| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard, backported `0008`–`0012`; fixes ours, `0013`–`0014`) | V4L2 | `v4l2` C module, `camera` |
+| Battery, charger | bq27540, SN2400 (Orchard) | power_supply sysfs | `sysinfo` |
+| PMU (D2186): ADC, RTC, GPIOs | Orchard | IIO, RTC, gpiochip | `pmu` |
+| Wi-Fi | `brcmfmac` (Linux) + `wpa_supplicant` | netdev | `sysinfo`, `wifi-up` |
+| Flash storage | `asp` (Orchard) | block device, ext4 | plain files |
+| Modem link | HSIC PHY, baseband power, QMI pairing (Tom Ballard, `0001`–`0005`) | `/dev/ttyUSB0`, `/dev/cdc-wdm0` | see below |
+
+What the wrappers add of their own, in C, with no Linux library underneath:
+
+- `fbdev`: all drawing (shapes, anti-aliased fonts, blits, scaling) into a
+  back buffer; the kernel only provides the pixels' memory.
+- `alsa`: the PCM and mixer ioctls directly, without `libasound`.
+- `v4l2`: the capture ioctls directly, plus NV12-to-screen conversion and a
+  baseline JPEG writer (checked on the build machine by `tools/test-nv12.sh`).
+
+### Written here from scratch, direct hardware access
+
+| Hardware | How it is reached | Code |
+|---|---|---|
+| Rear LED (LM3564) | I2C bit-banged in Python on two GPIO lines, plus an enable line | `torch.py` |
+| Light sensor (CT819 / TSL2581) | I2C bit-banged in Python on two GPIO lines; lux computed from raw counts | `als.py` |
+| Haptic motor (DRV2604) | chip registers written from Python over the kernel's I2C bus (`/dev/i2c-1`), plus an enable line | `haptic.py` |
+| Display panel sleep, DSI link | SoC registers written through `/dev/mem` | `phone-sleep` |
+| Modem firmware load | Qualcomm's Sahara protocol in MicroPython over the USB serial port, with the firmware fetched from Apple and signed by Apple's TSS | `modem/sahara.py`, `fetch_fw.py`, `tss.py`, `personalize.py` |
+| GPS | QMI client and position daemon in MicroPython over `/dev/cdc-wdm0` | `modem/qmi.py`, `modem/gpsd.py`, `gps.py` |
+
+- The GPIO lines and the modem's two USB devices are still Linux's
+  (`gpiochip`, `ttyUSB`, `cdc-wdm`); what is ours is everything the chip
+  behind them needs to be told.
+- Orchard has since added kernel drivers for the light sensor and the
+  haptic motor; this project does not use them.
+
+### Kernel patches (`kernel/patches`, on Orchard's `apple-4k` tree)
+
+- `0001`–`0005` modem: HSIC PHY, baseband power, QMI (Tom Ballard).
+- `0006` speaker audio path in the device tree (ours).
+- `0007` CS42L67 microphone driver, written here from iOS's driver.
+- `0008`–`0012` cameras: driver, IOMMU changes, autofocus supply and device
+  tree from a newer Orchard kernel, 2,879 commits ahead of our base.
+- `0013` ours: hands the ISP's I2C pads back after the flashlight used them.
+- `0014` ours: the iPhone 6 has the 6 Plus's sensors and gets its modes
+  (full field of view, 8 megapixels).
+
+Details: `kernel/README.md`, `modem/README.md`.
+
+## Examples
+
+The C modules are built into the binary; the Python libraries live in
+`/run/app` on the phone. To run a script of your own:
+
+```sh
+tools/shell.sh 'mpy-app stop'      # the app holds the screen and the camera
+tools/shell.sh 'MICROPYPATH=.frozen:/run/app micropython /run/my.py'
+tools/shell.sh 'mpy-app start'
+```
+
+A viewfinder and a photo, with the `camera` library:
+
+```python
+import fbdev, camera
+
+fb = fbdev.FB()                      # the screen, /dev/fb0
+fb.fill(0x000000)
+fb.text("hello", 32, 40, 0xFFFFFF, 1, None, "sans_lg")
+cam = camera.Camera("rear")          # or "front"
+cam.start()
+try:
+    while cam.frames < 100:          # a few seconds of viewfinder
+        if cam.grab(200):            # a new frame within 200 ms?
+            cam.draw(fb, 0, 167, 750, 1000)
+            fb.dirty(0, 167, 750, 1000)
+            fb.show()
+    print(cam.photo())               # 8 MP JPEG under /data/var/photos
+finally:
+    cam.stop()                       # powers the camera down
+```
+
+The same camera through the `v4l2` module alone:
+
+```python
+import fbdev, v4l2
+
+fb = fbdev.FB(None, 750, 1000)       # an off-screen buffer
+print(v4l2.sizes("/dev/video0"))     # [(1920, 1080), (1280, 720), ...]
+cap = v4l2.Capture("/dev/video0", 1280, 720, 30)   # path, size, fps
+cap.start()
+while not cap.grab(500):             # wait for the first frame
+    pass
+cap.draw(fb, 0, 0, 750, 1000, 90, False)       # turned 90 degrees, not mirrored
+cap.save_jpeg("/run/frame.jpg", 90, 90, False) # quality, turn, mirror
+print(cap.luma())                    # mean brightness, 0..255
+cap.close()
+```
+
+The other modules and libraries, one line each:
+
+```python
+import alsa, gpio, i2c               # C modules
+pcm = alsa.PCM("/dev/snd/pcmC0D0p", rate=48000, channels=2)
+pcm.tone(440, 200, 0.25)             # 440 Hz for 200 ms on the speaker
+pin = gpio.Pin(76, out=True, value=1)  # a line of /dev/gpiochip0
+bus = i2c.I2C(1); bus.scan()         # /dev/i2c-1
+
+import torch, haptic, als, mic, gps, buttons, pmu   # libraries in app/
+torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
+haptic.click(); haptic.buzz(ms=150, strength=0.7)
+als.lux()                            # ambient light
+mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
+gps.position()                       # (lat, lon, alt) once there is a fix
+for name, pressed, code in buttons.Buttons().read(): ...
+pmu.adc()                            # PMU voltages and temperatures
+```
+
+- Each module's source starts with its full API (`micropython/modules/*/*.c`,
+  `app/*.py`).
+- One camera runs at a time. While one runs, and for two seconds after, the
+  rear LED cannot be switched: they share I2C pads.
+- Rear camera: 3264x2448, 1920x1080 and smaller, 30 fps. Front: up to
+  1280x960. Exposure, white balance and rear autofocus are the firmware's,
+  on its default tuning.
+
+## The app (`app/main.py`)
+
+Seven pages, swiped sideways; swipe down for the status shade.
+
+- **0 Rear LED & Haptics**: dual/cool/warm/SOS light, click and buzz.
+  Volume sets the brightness.
+- **1 Home**: clock, battery, Wi-Fi, GPS, storage, ambient light.
+- **2 Graphics**: cube, plasma, sparks at 30 fps.
+- **3 Sound**: synth pads, chord, melody, waveform scope; microphone
+  levels, background recording to `/data/var/recordings`, playback.
+- **4 Arcade**: Nebula Strike (shooter), Prism Break (breakout), Neon Drive
+  (racer), with best scores on `/data`.
+- **5 Viper**: Julia set, fire and plasma in `@micropython.viper` machine
+  code.
+- **6 Camera**: 4:3 viewfinder at 15 fps, rear and front. The shutter or a
+  volume button saves a JPEG under `/data/var/photos`: rear at 8 megapixels
+  (about 3 s, the camera changes size and back), front at 1280x960 at once.
+  The camera runs only while the page is in front.
+
+Buttons:
+
+- **Home**: display off; on battery the phone suspends 3 s later, with the
+  modem off. Home or Power wakes it. Wi-Fi and SSH are down while it sleeps.
+- `echo always|never|auto > /run/sleep-mode` forces or forbids the suspend.
+- **Power**, held 2 s: clean power-off.
+
+## Workflow
+
+```sh
+tools/launch.sh            # cold boot from DFU, system from flash (13 s)
+tools/boot.sh              # cold boot from DFU, build and upload a RAM image (20 s)
+tools/deploy.sh            # push app/ to the running phone, restart main.py (4 s)
+tools/deploy.sh --rootfs   # also MicroPython and the system scripts
+tools/install-boot.sh      # write kernel, initrd and device tree to flash
+tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
+tools/screenshot.sh        # the phone's screen to build/phone-screen.png
+tools/sim.sh               # render the app without a phone: build/screen.png
+tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
+tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
+tools/test-nv12.sh         # check the camera module's picture code on this computer
+tools/wifi.sh SSID_FILE PASSWORD_FILE
+tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
+```
+
+- On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
+  output is in `/run/app.log`.
+- A RAM image must stay under 20 MB (`tools/boot.sh` refuses more); it is
+  at 19.6 MB.
+
+Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
+
+| Route | How | Notes |
+|---|---|---|
+| Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | works unplugged |
+| USB SSH | when `172.16.42.1:22` answers | needs macOS's Local Network permission |
+| USB serial | fallback, `tools/serial.py 'CMD'` | needs no network |
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `app/` | MicroPython UI (`main.py`, `flashlight.py`, `demo.py`, `sound_demo.py`, `games.py`, the three `game_*.py` and `neon_art.py`) and hardware libraries (`hw.py`, `sysinfo.py`, `gps.py`, `buttons.py`, `haptic.py`, `torch.py`, `als.py`, `pmu.py`, `mic.py`, `recorder.py`). |
-| `micropython/` | Builds MicroPython (version in `VERSION`) as one static aarch64 binary with built-in C modules (`fbdev`, `alsa`, `gpio`, `i2c`) and `patches/` on top: the aarch64 native emitter for `@micropython.native`/`@micropython.viper` (upstream PR #19697). |
-| `kernel/` | Kernel patches on top of Orchard's `apple-4k` tree (MDM9625M HSIC/baseband/QMI, iPhone 6 CS35L19 speaker audio and CS42L67 microphones). |
-| `modem/` | Mav10 Sahara loader (`sahara.py`), Apple TSS signing (`tss.py`, `personalize.py`), QMI client (`qmi.py`), and QMI PDS GPS daemon (`gpsd.py`). |
-| `payload/` | `/init` (PID 1), `orchard.toml`, and `rootfs/` (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`). |
-| `tools/` | Build, flash install, DFU launch, live deploy, shell, and preview scripts. |
-| `vendor/m1n1/` | The orchard#589 workaround patch for `m1n1` (binaries are git-ignored; see below). |
-| `secrets/` | Git-ignored per-device Wi-Fi and modem TSS files. |
+| `app/` | The UI pages and the hardware libraries |
+| `micropython/` | Builds MicroPython (`VERSION`) with the C modules in `modules/`, the aarch64 native emitter in `patches/` (upstream PR #19697), host tests in `tests/` |
+| `kernel/` | Patches on Orchard's kernel |
+| `modem/` | Modem firmware loading, Apple TSS signing, QMI, GPS daemon |
+| `payload/` | `/init` and the system scripts (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`) |
+| `tools/` | Build, boot, deploy and test scripts |
+| `vendor/m1n1/` | Patch for `m1n1` (binaries are git-ignored) |
+| `secrets/` | Git-ignored Wi-Fi and modem files of this phone |
 
-## Workflow
+## Power
 
-Cold boot from DFU (only needed after a power-off):
+Measured with the phone's own fuel gauge, cable out (battery at 915 cycles).
+Compare by power, not current: the same power is less current from a full
+battery.
 
-```sh
-tools/launch.sh            # fastest (~13 s): DFU -> m1n1 -> boot /dev/asp0n1p2 from flash
-tools/boot.sh              # (~20 s): build and upload the RAM image over USB instead
-```
-
-Day-to-day development on the running phone (no DFU needed):
-
-```sh
-tools/deploy.sh            # push app/ to the running phone and restart main.py (~4 s)
-tools/deploy.sh --rootfs   # also sync MicroPython and system scripts into RAM
-tools/install-boot.sh      # update kernel/initrd/DTB on /dev/asp0n1p2 for tools/launch.sh
-tools/shell.sh 'mpy-app log 20'   # run a command on the phone (no arg: interactive SSH)
-tools/screenshot.sh        # capture /dev/fb0 to build/phone-screen.png
-tools/sleep-current.sh     # battery current asleep, by the phone's fuel gauge (unplug, wait, Home)
-tools/sim.sh               # render off-screen preview without the phone: build/screen.png
-tools/wifi.sh SSID_FILE PASSWORD_FILE   # configure Wi-Fi
-```
-
-On the phone, `mpy-app restart|stop|start|reset|log [N]` controls `main.py`
-(logs in `/run/app.log`).
-
-### Reaching the phone
-
-The tools pick the first working route (`MPY_TRANSPORT=auto`, see `tools/env.sh`):
-
-| Route | How | Notes |
-|---|---|---|
-| Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | Works unplugged once Wi-Fi has a lease. |
-| USB SSH | default when `172.16.42.1:22` answers | Orchard's USB NCM + Dropbear session. |
-| USB serial | fallback, `tools/serial.py 'CMD'` | Root shell on `/dev/ttyGS0`; files via `orchard push/pull --serial`. |
-
-**macOS Local Network permission:** an app without it gets "No route to host"
-for LAN/USB addresses; enable it under System Settings → Privacy & Security →
-Local Network (and restart), or let the tools fall back to serial.
-
-## UI & MicroPython APIs
-
-`app/main.py` provides a 6-page finger-tracking horizontal pager:
-
-- **Page 0 (left) — Rear LED & Haptics** (`app/flashlight.py`): controls the
-  real rear True Tone dual LED (`DUAL`, `COOL`, `WARM`, `SOS` strobe; Volume
-  +/- adjusts brightness) and the DRV2604 haptic motor (`CLICK`, `BUZZ`).
-- **Page 1 (home) — Status**: Retina anti-aliased clock, battery, Wi-Fi, GPS,
-  `/data` disk space, ambient light (`lux`), and system stats.
-- **Page 2 — Graphics Demo** (`app/demo.py`): 30 FPS `fbdev` showcase
-  (`3D CUBE`, `PLASMA`, `SPARKS`; Volume +/- switches modes).
-- **Page 3 — Sound Synth** (`app/sound_demo.py`): live waveform scope, 8
-  pentatonic synth pads, `CHORD`/`MELODY`, and Volume +/- control over the
-  onboard CS35L19 speaker. `MIC` switches the scope to the bottom
-  microphone's live waveform, with a level meter for each of the three
-  built-in microphones; `REC` starts and stops the background recorder
-  (a WAV file under `/data/var/recordings`, which keeps recording on other
-  pages and with the display off) and `PLAY` plays the newest recording
-  back on the speaker.
-- **Page 4 — Arcade** (`app/games.py`): three games with live previews,
-  pause and best scores (on `/data`). While a game runs, the page owns the
-  touchscreen (no swipes); the pause button leads back to the menu.
-  - **Nebula Strike** (`app/game_nebula.py`): vertical sci-fi shooter
-    across three nebula sectors with drifting planets and a warp jump after
-    each boss. The ship flies above your finger and fires on its own; the
-    bomb button (bottom left) sets off a nova. Saucer swarms, diving darts,
-    turrets, laser sentries, chain-reacting mines and splitting asteroids;
-    three bosses in turn (Leviathan, Hydra, Overmind) that return stronger
-    and recoloured; spread, rapid, shield, homing-missile, wing-drone and
-    bomb drops.
-  - **Prism Break** (`app/game_prism.py`): neon breakout with six levels,
-    each with its own colour theme, drifting lights and a neon grid floor;
-    tough, steel, bomb (chain explosions) and prism bricks, and multi-ball,
-    wide, laser, fireball, slow-motion and extra-life capsules.
-  - **Neon Drive** (`app/game_neon.py`, art in `app/neon_art.py`):
-    pseudo-3D racer through four zones per lap (Sunset Beach, Neon City,
-    Crystal Desert, Emerald Hills), each with its own sky, horizon, sun,
-    ground and roadside. Hold to drive; the car heads for the spot across
-    the road under your finger, and slides out of a bend with smoking tyres
-    if you take it too fast. The screen edges steer you off the road: the
-    verge slows you, and hitting a palm, tree or building wrecks the car
-    (it spins out and is put back on the road); bumping traffic knocks you
-    aside or slows you to its pace. Detailed pre-rendered cars (an open-top car
-    with driver and passenger, coupes, a pickup, a van, a police car),
-    traffic and checkpoints against the clock.
-- **Page 5 (right) — Viper** (`app/viper_demo.py`): per-pixel effects drawn
-  by `@micropython.viper` machine code (`app/viper_kernels.py`) into a
-  half-resolution buffer that `fbdev` scales 2x: `JULIA` (a morphing Julia
-  set in 64-bit fixed point; a tap picks another shape), `FIRE` (a tap
-  throws in heat) and `PLASMA`; Volume +/- switches modes. The readout shows
-  the kernel's time per frame.
-
-Hardware controls: **Home** sleeps/wakes the phone: backlight off, GPS
-tracking stopped, speaker released and, on battery, suspend-to-idle after 3 s
-with the modem off (`phone-sleep`). Home or Power wakes it; GPS is back
-some seconds later, and Wi-Fi/SSH are down while suspended. `echo
-always|never|auto > /run/sleep-mode` forces or disables the suspend, e.g.
-`never` to keep SSH reachable with the screen off. Holding **Power** for
-2 s flushes `/data` and cleanly powers off the phone.
-
-### Power
-
-Measured on this phone (battery at 915 cycles, 1460 mAh left of 1751) with
-its own fuel gauge, the cable unplugged. Compare by power: the same power
-is less current from a full battery than from a half empty one.
-
-| State | Battery current | Power |
+| State | Current | Power |
 |---|---|---|
 | Home page, backlight 40 %, GPS searching | 251 mA at 3.83 V | 0.96 W |
-| Display off, awake (`sleep-mode never`, or on the charger) | 220 mA at 3.81 V | 0.84 W |
-| Suspended, modem left on (before `phone-sleep`) | 172 mA at about 3.7 V | 0.64 W |
-| Suspended, modem and its USB host off (`phone-sleep` now) | 154 mA at about 3.7 V | 0.57 W |
-| Suspended, panel asleep as well (off by default, see below) | 121 mA at about 4.25 V | 0.51 W |
+| Display off, awake | 220 mA at 3.81 V | 0.84 W |
+| Suspended, modem on | 172 mA at 3.7 V | 0.64 W |
+| Suspended, modem and its USB host off (the default) | 154 mA at 3.7 V | 0.57 W |
+| Suspended, panel asleep too (off by default) | 121 mA at 4.25 V | 0.51 W |
 
-The last row was taken on a full battery (8 minutes asleep, gauge at the
-wake-up and charge counter agree); at 3.7 V it would read about 138 mA.
+Awake:
 
-Asleep, the phone still draws more than half of what it draws awake: on the
-A8 Linux can only clock-gate the idle CPUs, and there is no suspend-to-RAM.
-`phone-sleep` switches off what the kernel leaves running through a sleep.
-What was tried against that floor, each measured on the phone:
+- CPU time is what costs: one busy core adds 0.2 W at 300 MHz, 0.6 W at
+  840 MHz, 2.2 W at 1392 MHz. The governor goes to the top once a core is
+  busy two thirds of the time.
+- Backlight at 40 % and GPS tracking: about 0.1 W each.
+- So pages draw only when something changed, and idle pages stand still.
+- Camera viewfinder: about 28 % of one core. Its battery draw is not
+  measured yet.
 
-- The modem: 18 mA (70 mW), but only together with its USB host controller. Powered
-  off alone, the modem made the sleep cost more (about 200 mA) and the
-  wake-up 3 s longer.
-- The display panel: about 20 mA (70 mW) in sleep-in (DCS `0x28`, `0x10`),
-  but waking it is not reliable yet, so `phone-sleep` leaves it alone unless
-  `/data/var/panel-sleep` holds 1. What is known, each watched on the phone:
-  - Sleep-out alone does not bring it back; it takes a pulse on its reset
-    line (GPIO 1) first, then `0x11` and `0x29`. It then reports "on" (power
-    mode `0x1C`, the only status it implements) whether the picture is right
-    or not.
-  - Reset under the running link, or with the host in command mode: the
-    picture comes back shifted sideways with wrap-around and the colours
-    swapped. The host reports no errors in that state.
-  - Link restarted first (host `PWR_UP` off and on, then the PHY's digital
-    reset, `PHY_RSTZ` `0xd` then `0xf`), then the panel reset and 0.2 s
-    before each of `0x11` and `0x29`: a good picture 5 times out of 5 in
-    one run, and on each of three single tries, on a phone that stayed
-    awake.
-  - The same sequence right after a suspend: a wrong picture 5 times out of
-    5. `phone-sleep reset` afterwards puts it right. What the suspend
-    changes is not known.
-  - Never read from the sleeping panel: it does not answer, and the host
-    then waits forever with lane 0 turned around (`PHY_STATUS` bit 1) until
-    the link is restarted; that hung the panel until its next reset.
-- The panel link is a Synopsys MIPI DSI host (`0x206600000`; commands go out
-  through `GEN_HDR` at `+0x6c` while the picture runs). Stopping its clock
-  lane, the video stream or the PHY, and cutting the panel's supply rails
-  (display PMU register `0x05`) on top of sleep-in, saved nothing more that
-  could be told from noise (2 to 5 mA).
-- Touch controller: about 15 mA awake; the kernel stops it in suspend. It
-  has to start again only after the panel is back: a baseline taken against
-  a sleeping panel makes touches out of nothing once the panel runs.
-- Bluetooth, Wi-Fi (disconnected by its driver in suspend) and a blanked
-  framebuffer: nothing the gauge resolves.
-- Power domains: the SoC's power manager shows nothing running that Linux
-  does not account for (all 95 entries of Apple's device tree checked).
-- Open: with no cable attached, the kernel still treats the USB session as
-  alive and keeps the USB PHY powered through the sleep ("keeping the USB
-  session over sleep" in the log). `tools/sleep-current.sh` takes commands to
-  run around the suspend, to try `soft_connect` there.
+Asleep:
 
-`tools/sleep-current.sh` measures the sleep on battery: unplug, wait,
-press Home, plug in. `phone-sleep reset` puts a bad or missing picture
-right. Apple's device tree, which names all of this, is still in memory on a running phone (the
-128 KB reserved block that `/proc/iomem` shows at `0x805549000`).
+- The floor is high because the A8 under Linux only clock-gates idle CPUs;
+  there is no suspend-to-RAM.
+- Modem: 70 mW, but only together with its USB host controller. Off alone
+  it cost more (about 200 mA) and woke 3 s slower.
+- Display panel in sleep-in (DCS `0x28`, `0x10`): 70 mW, but off by default
+  (`/data/var/panel-sleep` holds 1 to enable), because waking is unreliable:
+  - It needs a reset pulse (GPIO 1), then `0x11` and `0x29`; sleep-out alone
+    does nothing.
+  - Reset under a running link gives a shifted picture with swapped colours.
+  - Restarting the link first (`PWR_UP` off and on, `PHY_RSTZ` `0xd` then
+    `0xf`) gave a good picture every time on an awake phone, and a bad one
+    5 times out of 5 right after a suspend. `phone-sleep reset` repairs it.
+  - Never read from the sleeping panel: the host hangs until the link is
+    restarted.
+- Stopping the DSI clock lane, video stream or PHY, or cutting the panel's
+  rails: nothing beyond noise (2 to 5 mA).
+- Touch controller: 15 mA awake, stopped by the kernel in suspend. It must
+  restart only after the panel is back, or it reports phantom touches.
+- Bluetooth, Wi-Fi and a blanked framebuffer: nothing measurable.
+- Power domains: nothing runs that Linux does not account for (all 95
+  entries of Apple's device tree checked).
+- Open: without a cable the kernel still keeps the USB PHY powered through
+  the sleep.
+- Not tested: sleep with the camera driver loaded.
 
-Awake, what costs power is CPU time, and steeply so: one busy core adds
-about 0.2 W at 300 MHz, 0.6 W at 840 MHz and 2.2 W at 1392 MHz, and the
-governor picks the top speed once a core is busy about two thirds of the
-time. The backlight at 40 % and GPS tracking are each about 0.1 W.
-So the pages draw only when something changed: the LED, sound and arcade
-pages stand still when idle, the arcade menu stops moving after 20 s
-untouched, and a paused or finished game is drawn once.
+Measuring:
 
-To measure on the charger: a USB host limits the input to 500 mA, which the
-charger then draws in full, so `current_now` of
-`/sys/class/power_supply/battery` rises by what the system saves (about
-±10 mA of noise). Exact numbers need the cable out and a script on the phone
-that logs the gauge. A sleep can only be ended by Home or Power.
-
-### Built-in C modules & Python libraries
-
-- `fbdev`: `/dev/fb0` drawing (`fill`, `rect`, `rrect`, `gradient`, `frame`,
-  `blit` (copy, colour-keyed or additive, sub-rectangles), `sblit` (scaled),
-  `tri`, `quad`, `line`, `disc`, `ring`, `glow` (additive light), `blend`, `measure`, `text` with `"pixel"`, `"sans"`, `"sans_lg"`, `"mono"`,
-  `"clock"` anti-aliased fonts, `show`, `save_ppm`).
-- `alsa`: zero-dependency Linux ALSA PCM playback and capture (`alsa.PCM`,
-  `write`, `write_mono`, `tone`, `flush`, `readinto`), `alsa.channel` to
-  pick one channel out of interleaved frames, and mixer controls (`alsa.ctl`),
-  driving the iPhone 6's CS35L19 speaker and CS42L67 microphones.
-- `gpio` / `i2c`: Linux `/dev/gpiochip*` (v2) and `/dev/i2c-*` (`I2C_RDWR`) C
-  modules.
-- `gps` (`app/gps.py`): sync and `asyncio` API over `gpsd.py` (QMI PDS).
-- `buttons` (`app/buttons.py`): sync and `asyncio` API for all 5 `gpio-keys`
-  buttons (`mute`, `vol_down`, `vol_up`, `power`, `home`).
-- `torch` (`app/torch.py`): rear LM3564 True Tone LED over bit-banged
-  `ISP_I2C0` (GPIOs 187/186 + GPIO 8).
-- `haptic` (`app/haptic.py`): DRV2604 LRA motor (`i2c-1 @ 0x5a`, GPIO 76).
-- `als` (`app/als.py`): CT819 / TSL2581 ambient light sensor (`0x29`, GPIOs
-  65/64).
-- `mic` (`app/mic.py`): the three built-in microphones (bottom, front,
-  back) through the CS42L67 codec: `Mic.read()`, `levels()`, `gain()`,
-  `record_wav()`. 48 kHz, 16 bit; the capture device of the speaker's
-  sound card (the codec shares the amplifier's TDM bus).
-- `recorder` (`app/recorder.py`): background recording of one microphone
-  to a WAV file by a separate process: `start()`, `stop()`, `status()`,
-  `running()`, `latest()`. The phone does not suspend while it runs.
-- `pmu` (`app/pmu.py`): kernel-exposed D2186 PMU ADC, RTC, baseband power, and
-  PMU GPIOs.
+- `tools/sleep-current.sh` measures a sleep on battery and can run commands
+  around the suspend.
+- On the charger, a USB host's 500 mA is drawn in full, so the battery's
+  `current_now` rises by what the system saves (±10 mA of noise).
+- Apple's device tree is still in memory on a running phone (the 128 KB
+  reserved block at `0x805549000` in `/proc/iomem`).
 
 ## m1n1
 
-Orchard 0.3.20's published `m1n1` puts the ECID into its USB serial string,
-which hangs USB on the A8 ([orchard#589](https://github.com/OrchardLinux/orchard/issues/589)).
-`vendor/m1n1/revert-ec086bf1.diff` reverts that commit on `m1n1` `6dde8683`.
-Build it with Orchard's recipe in an Orchard checkout:
+- Orchard 0.3.20's `m1n1` hangs USB on the A8
+  ([orchard#589](https://github.com/OrchardLinux/orchard/issues/589)).
+- `vendor/m1n1/revert-ec086bf1.diff` reverts the commit at fault on `m1n1`
+  `6dde8683`. Build it in an Orchard checkout and copy
+  `m1n1-idevice.macho` and `m1n1.bin` into `vendor/m1n1/`:
 
 ```sh
 boot/m1n1/build n61 --extra-patch /path/to/vendor/m1n1/revert-ec086bf1.diff
 ```
-
-and copy `m1n1-idevice.macho` and `m1n1.bin` into `vendor/m1n1/`.

@@ -1,0 +1,47 @@
+From 654437c266ddaad32c00b69a4f463db766df2dfc Mon Sep 17 00:00:00 2001
+From: mpy <mpy@localhost>
+Date: Sat, 19 Dec 2026 22:59:11 +0100
+Subject: [PATCH 13/13] arm64: dts: apple: t7000-n61: hand ISP_I2C0 back to the
+ ISP when the cameras power up
+
+Userspace switches the rear LED driver (LM3564 on ISP_I2C0) by bit-banging
+GPIOs 186 and 187, which leaves the two pads in GPIO mode. The ISP's
+firmware needs them in function 1, as iBoot sets them up, to reach the rear
+sensor. Put them in the ISP's powered pin states, so that they are muxed
+again at each power-up and, the pin controller being strict, cannot be taken
+as GPIOs while the cameras run.
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
+index 193ac8d08..9ac80e925 100644
+--- a/arch/arm64/boot/dts/apple/t7000-n61.dts
++++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
+@@ -245,7 +245,23 @@ &usbdev {
+ 	usb-psy-name = "usb";
+ };
+ 
++/*
++ * ISP_I2C0: the rear sensor, its lens driver and the LED driver, in function
++ * 1 as iBoot leaves the pads. Userspace drives the LED driver (the torch) by
++ * bit-banging these two pads as GPIOs, which takes them out of that function
++ * for good; the ISP claims them back each time the cameras power up, and
++ * holds them while they run.
++ */
++&pinctrl {
++	isp_i2c0_pins: isp-i2c0-pins {
++		pinmux = <APPLE_PINMUX(186, 1)>,
++			 <APPLE_PINMUX(187, 1)>;
++	};
++};
++
+ /* ADT isp sensor-type */
+ &isp {
+ 	apple,platform-id = <0x2a>;
++	pinctrl-1 = <&isp_refclk_f1 &isp_i2c0_pins>;
++	pinctrl-2 = <&isp_refclk_f2 &isp_i2c0_pins>;
+ };
+-- 
+2.50.1 (Apple Git-155)
+
