@@ -3,7 +3,7 @@
 #
 #   NEBULA STRIKE  sci-fi shooter    (game_nebula.py)
 #   PRISM BREAK    neon breakout     (game_prism.py)
-#   NEON DRIVE     synthwave racer   (game_neon.py)
+#   HIGH ROAD      mountain driving  (game_drive.py)
 #
 # While a game runs, the app is fullscreen: every touch is the game's (no
 # swipes to other panes), and frames reach the screen through present(),
@@ -23,9 +23,9 @@ from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
 
 import game_nebula
 import game_prism
-import game_neon
+import game_drive
 
-GAMES = (game_nebula, game_prism, game_neon)
+GAMES = (game_nebula, game_prism, game_drive)
 
 BG0, BG1 = 0x05030F, 0x120626
 FG = 0xF0F4FA
@@ -50,6 +50,7 @@ PULSE_S = 8                 # for this long
 class Kit:
     def __init__(self):
         self.touch = gamekit.Touch()
+        self.points = {}                # every finger on the glass: {slot: [x, y]}
         self.buzz = gamekit.Buzz()
         self.shake = gamekit.Shake()
         self.fx = soundtrack.fx         # fx(name, loud, pitch): an effect now
@@ -103,6 +104,8 @@ class Main(appkit.App):
 
     def close(self):
         self.leave()
+        if hasattr(self.game, "close"):
+            self.game.close()
         if self.backdrop is not None:
             self.backdrop.close()
             self.backdrop = None
@@ -114,6 +117,7 @@ class Main(appkit.App):
     def on_touch(self, touch):
         # all fingers on the glass: the game follows the one that plays
         self.kit.touch.follow(touch.points)
+        self.kit.points = touch.points      # ... or all of them, for two thumbs
         self.poke()
         return False
 
@@ -190,6 +194,8 @@ class Main(appkit.App):
 
     def to_menu(self):
         self.mode = "menu"
+        if hasattr(self.game, "close"):
+            self.game.close()
         self.game = None
         self.kit.buzz.stop()
         self.kit.shake = gamekit.Shake()
@@ -322,7 +328,7 @@ class Main(appkit.App):
         k = (math.sin(t * 0.8) + 1) / 2
         col = mix(0xFF2B8A, 0x22E1FF, k)
         neon_text(fb, "ARCADE", 64, col, 11)
-        text_center(fb, "THREE GAMES - ONE FINGER", 168, DIM, 2)
+        text_center(fb, "THREE GAMES", 168, DIM, 2)
         for i, mod in enumerate(GAMES):
             self.draw_card(fb, i, mod, t)
 

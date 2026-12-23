@@ -5,7 +5,7 @@
 #   buf = music.render("prism")       # the loop: 16-bit samples, 48 kHz, mono
 #   music.length("prism")             # ... and how many
 #
-#   neon    NEON DRIVE      slow synthwave in D minor, 92 beats a minute
+#   neon    HIGH ROAD       slow synthwave in D minor, 92 beats a minute
 #   prism   PRISM BREAK     tranquil: pads, an electric piano, bells; no drums
 #   nebula  NEBULA STRIKE   driving, E minor, 126 beats a minute
 #   boss    ... its bosses  the same beat, darker: the two fade into each

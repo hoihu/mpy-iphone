@@ -219,10 +219,12 @@ The apps:
   microphone levels, background recording to `/data/var/recordings`,
   playback.
 - **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
-  Neon Drive (racer), with best scores on `/data`. Neon Drive has to be
-  steered: in a bend the car runs wide of your finger, more the faster it
-  goes, and the tightest bends want the brake. A running game takes the
+  High Road (driving), with best scores on `/data`. A running game takes the
   whole screen; Home pauses it.
+  - High Road is drawn in 3D on the phone's GPU by a program of its own, with
+    a physical model of the car. It needs `drive/push.sh` once (it then stays
+    on `/data`); see `drive/README.md`. Left thumb: slide to steer. Right
+    thumb: gas and brake; both together are the handbrake.
   - Music: synthwave for the racer, a tranquil loop for the breakout, a
     driving one for the shooter that turns darker while a boss is on the
     screen.
@@ -397,6 +399,7 @@ Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 | `app/` | The shell, its apps (`apps/`) and the hardware libraries |
 | `micropython/` | Builds MicroPython (`VERSION`) with the C modules in `modules/`, the aarch64 native emitter in `patches/` (upstream PR #19697), host tests in `tests/` |
 | `kernel/` | Patches on Orchard's kernel |
+| `drive/` | The driving game's engine: 3D on the GPU, car physics, and the baking of its world |
 | `modem/` | Modem firmware loading, Apple TSS signing, QMI, GPS daemon |
 | `payload/` | `/init` and the system scripts (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`) |
 | `tools/` | Build, boot, deploy and test scripts |
