@@ -1,0 +1,11 @@
+# On to the next pyramid with the walking thumb still on the glass: the
+# button must work all the same.
+1.0 drag 1 667 654 667 654 0.15
+6.0 drag 2 1124 662 1124 662 0.15
+8.0 drag 3 200 500 200 500 30
+9.0 win
+18.0 shot card
+18.5 drag 4 1124 662 1124 662 0.15
+18.62 shot pressed
+21.5 shot inside
+22.0 quit

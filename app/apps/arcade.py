@@ -1,9 +1,13 @@
-# The Arcade app: a menu of three games with live previews, and the frame
-# loop, pause and game-over screens around whichever game runs.
+# The Arcade app: a menu of the games with live previews, and the frame loop,
+# pause and game-over screens around whichever game runs.
 #
 #   NEBULA STRIKE  sci-fi shooter    (game_nebula.py)
 #   PRISM BREAK    neon breakout     (game_prism.py)
 #   NEON DRIVE     synthwave racer   (game_neon.py)
+#   LOST PYRAMID   3D labyrinth      (game_pyramid.py)
+#
+# LOST PYRAMID is a program of its own that draws on the screen by itself
+# (`external`): while it plays, this app draws nothing and only talks to it.
 #
 # While a game runs, the app is fullscreen: every touch is the game's (no
 # swipes to other panes), and frames reach the screen through present(),
@@ -24,16 +28,18 @@ from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
 import game_nebula
 import game_prism
 import game_neon
+import game_pyramid
 
-GAMES = (game_nebula, game_prism, game_neon)
+GAMES = (game_nebula, game_prism, game_neon, game_pyramid)
 
 BG0, BG1 = 0x05030F, 0x120626
 FG = 0xF0F4FA
 DIM = 0x8A84A8
 
 CARD_X, CARD_W = 32, W - 64
-CARD_Y0, CARD_H, CARD_GAP = 214, 318, 22
-PREV_H = 196
+CARD_Y0, CARD_GAP = 206, 16
+CARD_H = min(318, (H - CARD_Y0 - 14) // len(GAMES) - CARD_GAP)
+PREV_H = CARD_H - 122
 PAUSE = (W - 62, 62, 40)    # pause button: centre and radius
 
 # Frames cost power: a core that is busy two thirds of the time runs at its
@@ -103,6 +109,8 @@ class Main(appkit.App):
 
     def close(self):
         self.leave()
+        if hasattr(self.game, "close"):
+            self.game.close()
         if self.backdrop is not None:
             self.backdrop.close()
             self.backdrop = None
@@ -120,7 +128,7 @@ class Main(appkit.App):
     def on_button(self, name, kind):
         if name == "home" and self.mode == "play":
             if kind == "press":
-                self.mode = "pause"     # the first Home pauses, the next leaves
+                self.pause()            # the first Home pauses, the next leaves
                 self.kit.buzz.stop()
             return True
         return False
@@ -155,7 +163,7 @@ class Main(appkit.App):
         if self.still:
             return None
         if self.mode == "play":
-            return 16
+            return 25 if self.external else 16
         if self.mode == "menu":
             return MENU_MS
         return PULSE_MS if self.drawn == self.mode else 1
@@ -181,15 +189,29 @@ class Main(appkit.App):
         self.kit.shake = gamekit.Shake()
         self.last = time.ticks_ms()
 
+    @property
+    def external(self):
+        """The game running draws on the screen by itself."""
+        return self.mode == "play" and getattr(self.game, "external", False) and not self.game.missing
+
+    def pause(self):
+        self.mode = "pause"
+        if hasattr(self.game, "pause"):
+            self.game.pause()
+
     def leave(self):
         """The pane is left or the display goes off: pause a running game."""
         if self.mode == "play":
-            self.mode = "pause"
+            self.pause()
         self.kit.buzz.stop()
         self.music()
 
     def to_menu(self):
         self.mode = "menu"
+        if getattr(self.game, "external", False):
+            self.best.submit(GAMES[self.idx].NAME, self.game.score)    # it has no game-over screen here
+        if hasattr(self.game, "close"):
+            self.game.close()
         self.game = None
         self.kit.buzz.stop()
         self.kit.shake = gamekit.Shake()
@@ -223,10 +245,12 @@ class Main(appkit.App):
                 if cx <= x <= cx + cw and cy <= y <= cy + ch:
                     self.start(i)
                     return
+        elif self.external:
+            return                      # its fingers are its own
         elif self.mode == "play":
             px, py, r = PAUSE
             if (x - px) ** 2 + (y - py) ** 2 <= (r + 26) ** 2:
-                self.mode = "pause"
+                self.pause()
                 self.kit.buzz.stop()
         else:
             for bx, by, bw, bh, act in self.buttons:
@@ -255,6 +279,11 @@ class Main(appkit.App):
         dt = clamp(time.ticks_diff(now, self.last) / 1000.0, 0.0, 0.05 if self.mode == "play" else 0.1)
         self.last = now
         self.t += dt
+        if self.external:
+            self.game.step(dt, kit.touch)
+            if self.game.gone:
+                self.to_menu()
+            return False
         self.drawn = self.mode
         self.final = False
         if self.mode == "menu":
@@ -288,6 +317,8 @@ class Main(appkit.App):
 
     def present(self, screen):
         """Show the pane on the screen, shaken while a game shakes."""
+        if self.external:
+            return
         s = self.kit.shake
         if self.mode == "play" and (s.x or s.y):
             screen.fill(0)
@@ -318,11 +349,11 @@ class Main(appkit.App):
                 s[0] = uniform(0, W)
             b = int(60 + s[2] * 2)
             fb.rect(int(s[0]), int(s[1]), 2, 2, (b << 16) | (b << 8) | min(255, b + 50))
-        # title, its colour drifting through the three games' accents
+        # title, its colour drifting between two of the games' accents
         k = (math.sin(t * 0.8) + 1) / 2
         col = mix(0xFF2B8A, 0x22E1FF, k)
         neon_text(fb, "ARCADE", 64, col, 11)
-        text_center(fb, "THREE GAMES - ONE FINGER", 168, DIM, 2)
+        text_center(fb, "%s GAMES IN YOUR POCKET" % ("FOUR" if len(GAMES) == 4 else len(GAMES)), 168, DIM, 2)
         for i, mod in enumerate(GAMES):
             self.draw_card(fb, i, mod, t)
 

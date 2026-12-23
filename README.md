@@ -219,13 +219,17 @@ The apps:
   microphone levels, background recording to `/data/var/recordings`,
   playback.
 - **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
-  Neon Drive (racer), with best scores on `/data`. Neon Drive has to be
-  steered: in a bend the car runs wide of your finger, more the faster it
-  goes, and the tightest bends want the brake. A running game takes the
-  whole screen; Home pauses it.
+  Neon Drive (racer), Lost Pyramid (3D labyrinth), with best scores on
+  `/data`. Neon Drive has to be steered: in a bend the car runs wide of your
+  finger, more the faster it goes, and the tightest bends want the brake. A
+  running game takes the whole screen; Home pauses it.
+  - Lost Pyramid is drawn on the phone's GPU by a program of its own. It
+    needs `pyramid/push.sh` once (it then stays on `/data`); see
+    `pyramid/README.md`.
   - Music: synthwave for the racer, a tranquil loop for the breakout, a
     driving one for the shooter that turns darker while a boss is on the
-    screen.
+    screen, a darbuka, claps and an oud for the pyramid, a thumb piano and a
+    flute for every second one.
   - Effects follow the game: the breakout's bricks ring up the music's
     scale with every brick since the paddle; the racer's engine follows
     revs and gears, its tyres squeal by how far they slide, the police
@@ -397,6 +401,7 @@ Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 | `app/` | The shell, its apps (`apps/`) and the hardware libraries |
 | `micropython/` | Builds MicroPython (`VERSION`) with the C modules in `modules/`, the aarch64 native emitter in `patches/` (upstream PR #19697), host tests in `tests/` |
 | `kernel/` | Patches on Orchard's kernel |
+| `pyramid/` | Lost Pyramid: the 3D labyrinth's program, and the making of its world |
 | `modem/` | Modem firmware loading, Apple TSS signing, QMI, GPS daemon |
 | `payload/` | `/init` and the system scripts (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`) |
 | `tools/` | Build, boot, deploy and test scripts |
