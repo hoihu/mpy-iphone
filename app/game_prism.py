@@ -1,6 +1,9 @@
 # PRISM BREAK: a neon breakout for the arcade page (games.py).
 #
-# Slide the paddle with your finger, tap to launch. Six hand-made levels
+# Slide the paddle with your finger, tap to launch. The paddle is elastic: it
+# hangs on a spring from the finger (it lags, overshoots and wobbles) and its
+# band dents where the ball lands. Move it as the ball hits and the ball takes
+# spin: it curves in the air and kicks off the walls. Six hand-made levels
 # (then they loop, faster): plain bricks, tough bricks that crack, steel that
 # never breaks, bombs that blow up their neighbours (and chain), and rainbow
 # prisms that always drop a capsule. Capsules: M multi-ball, W wide paddle,
@@ -28,6 +31,17 @@ ROW = BH + 8
 WALL_L, WALL_R, WALL_T = 18, W - 18, 150
 PAD_Y = 1150
 BALL_R = 12
+# the elastic paddle: a spring from the finger (about 6 Hz, a little overshoot),
+# and a band on it that dents where the ball lands and rings out
+PAD_K, PAD_DAMP = 1500.0, 34.0
+BAND_K, BAND_DAMP = 1900.0, 10.0
+# spin, in radians a second that the ball's path turns (a curve ball)
+SPIN_MAX = 1.3
+SPIN_PAD = 0.0011       # per px/s that the paddle slides under the ball
+SPIN_DECAY = 0.6        # a second, as the air slows it
+SPIN_GRIP = 140.0       # px/s of kick off a wall per radian a second of spin
+FLING = 0.22            # of the paddle's speed that it gives the ball
+MIN_RISE = 0.36         # the ball never flies flatter than about 21 degrees
 AUR_W, AUR_H, AUR_Y = W // 4 + 1, 112, WALL_T    # the aurora's buffer, and where it goes
 
 PAL = {
@@ -213,6 +227,8 @@ class Game:
         self.frame = 0
         self.text = Floaters()
         self.pad_x = W / 2
+        self.pad_to = W / 2   # where the finger pulls it
+        self.pad_v = 0.0
         self.pad_w = 170.0
         self.powers = {}      # name -> seconds left
         self.start_level()
@@ -263,7 +279,11 @@ class Game:
         self.banner = 2.0
         self.clear_t = 0.0
         self.laser_cd = 0.0
-        self.wall_flash = [0.0, 0.0, 0.0]
+        self.top_flash = 0.0
+        self.flash_x = W / 2
+        self.dent = 0.0       # the band's dent, px down, where the ball last landed
+        self.dent_v = 0.0
+        self.dent_x = 0.0
         self.powers = {}
         self.new_ball()
 
@@ -274,7 +294,8 @@ class Game:
         return min(s, 1150)
 
     def new_ball(self):
-        self.balls = [[self.pad_x, PAD_Y - BALL_R - 2, 0.0, 0.0, []]]
+        # x, y, vx, vy, trail, spin (rad/s the path turns), the spin's angle (drawn)
+        self.balls = [[self.pad_x, PAD_Y - BALL_R - 2, 0.0, 0.0, [], 0.0, 0.0]]
         self.held = True
 
     # ---------------------------------------------------------------- update
@@ -285,7 +306,7 @@ class Game:
         self.sparks.tick(dt)
         self.text.tick(dt)
         self.banner = max(0.0, self.banner - dt)
-        self.wall_flash = [max(0.0, f - dt * 4) for f in self.wall_flash]
+        self.top_flash = max(0.0, self.top_flash - dt * 4)
         self.floor_pulse = max(0.0, self.floor_pulse - dt * 2.5)
         for b in self.bokeh:
             b[1] -= b[3] * dt
@@ -300,9 +321,11 @@ class Game:
         want_w = 260.0 if "W" in self.powers else 170.0
         self.pad_w += (want_w - self.pad_w) * min(1.0, dt * 8)
 
+        lo, hi = WALL_L + self.pad_w / 2, WALL_R - self.pad_w / 2
         if touch.down:
-            tx = clamp(touch.x, WALL_L + self.pad_w / 2, WALL_R - self.pad_w / 2)
-            self.pad_x += (tx - self.pad_x) * min(1.0, dt * 26)
+            self.pad_to = touch.x
+        self.pad_to = clamp(self.pad_to, lo, hi)
+        self.spring(dt, lo, hi)
         if self.held:
             b = self.balls[0]
             b[0] = self.pad_x + 18
@@ -311,6 +334,8 @@ class Game:
                 self.held = False
                 sp = self.speed()
                 b[2], b[3] = sp * 0.34, -sp * 0.94
+                # a flick as you let go sends it off spinning
+                b[5] = clamp(-SPIN_PAD * self.pad_v, -SPIN_MAX, SPIN_MAX)
                 self.kit.buzz.pulse(15, 0.5)
                 self.kit.fx("wall", 0.4, 5)
 
@@ -356,6 +381,14 @@ class Game:
                 v = math.sqrt(b[2] * b[2] + b[3] * b[3]) or 1.0
                 b[2] *= sp / v
                 b[3] *= sp / v
+                s = b[5]
+                if s:
+                    # the spin bends the path, and the air slowly takes it
+                    ca, sa = math.cos(s * dt), math.sin(s * dt)
+                    b[2], b[3] = b[2] * ca - b[3] * sa, b[2] * sa + b[3] * ca
+                    b[5] = s * math.exp(-SPIN_DECAY * dt)
+                    b[6] += s * 14 * dt
+                self.keep_rising(b)
                 n = int(sp * dt / 7) + 1
                 for _ in range(n):
                     self.move(b, dt / n, fire)
@@ -381,6 +414,44 @@ class Game:
                 keep.append(c)
         self.caps = keep
 
+    def spring(self, dt, lo, hi):
+        """The paddle on its spring from the finger, and the band's dent."""
+        n = 4                   # small steps: a stiff spring and a long frame
+        h = dt / n
+        for _ in range(n):
+            self.pad_v += (PAD_K * (self.pad_to - self.pad_x) - PAD_DAMP * self.pad_v) * h
+            self.pad_x += self.pad_v * h
+            self.dent_v -= (BAND_K * self.dent + BAND_DAMP * self.dent_v) * h
+            self.dent += self.dent_v * h
+        if self.pad_x < lo:
+            self.pad_x = lo
+            self.pad_v = abs(self.pad_v) * 0.3
+        elif self.pad_x > hi:
+            self.pad_x = hi
+            self.pad_v = -abs(self.pad_v) * 0.3
+        if abs(self.dent) < 0.3 and abs(self.dent_v) < 15:
+            self.dent = self.dent_v = 0.0
+
+    def keep_rising(self, b):
+        """No ball flies (nearly) flat: it would cross the screen for ever."""
+        sp = math.sqrt(b[2] * b[2] + b[3] * b[3]) or 1.0
+        m = sp * MIN_RISE
+        if abs(b[3]) < m:
+            b[3] = m if b[3] > 0 else -m
+            b[2] = math.sqrt(sp * sp - m * m) * (1 if b[2] >= 0 else -1)
+            b[5] *= 0.5         # and the spin that turned it so gives up
+
+    def grip(self, b, rx, ry, k=1.0):
+        """A spinning ball that strikes a surface (towards rx, ry from its
+        centre) grips it: it kicks off sideways along it, and loses spin."""
+        s = b[5]
+        if s:
+            g = SPIN_GRIP * s * k
+            b[2] += g * ry
+            b[3] -= g * rx
+            b[5] = s * (1 - 0.45 * k)
+            self.keep_rising(b)
+
     def move(self, b, dt, fire):
         r = BALL_R
         # x axis
@@ -388,12 +459,12 @@ class Game:
         if b[0] < WALL_L + r:
             b[0] = WALL_L + r
             b[2] = abs(b[2])
-            self.wall_flash[0] = 1.0
+            self.grip(b, -1, 0)
             self.kit.fx("wall", 0.25)
         elif b[0] > WALL_R - r:
             b[0] = WALL_R - r
             b[2] = -abs(b[2])
-            self.wall_flash[1] = 1.0
+            self.grip(b, 1, 0)
             self.kit.fx("wall", 0.25)
         hit = self.overlap(b[0], b[1])
         if hit is not None:
@@ -401,13 +472,16 @@ class Game:
             if not fire or self.grid[rr][cc][0] == "S":
                 b[0] -= b[2] * dt
                 b[2] = -b[2]
+                self.grip(b, -1 if b[2] > 0 else 1, 0, 0.6)
             self.hit(rr, cc, b[0], b[1], fire)
         # y axis
         b[1] += b[3] * dt
         if b[1] < WALL_T + r:
             b[1] = WALL_T + r
             b[3] = abs(b[3])
-            self.wall_flash[2] = 1.0
+            self.grip(b, 0, -1)
+            self.top_flash = 1.0
+            self.flash_x = b[0]
             self.kit.fx("wall", 0.25, 2)
         hit = self.overlap(b[0], b[1])
         if hit is not None:
@@ -415,6 +489,7 @@ class Game:
             if not fire or self.grid[rr][cc][0] == "S":
                 b[1] -= b[3] * dt
                 b[3] = -b[3]
+                self.grip(b, 0, -1 if b[3] > 0 else 1, 0.6)
             self.hit(rr, cc, b[0], b[1], fire)
         # paddle
         hw = self.pad_w / 2
@@ -422,9 +497,26 @@ class Game:
             rel = clamp((b[0] - self.pad_x) / hw, -1.0, 1.0)
             ang = rel * 1.05
             sp = math.sqrt(b[2] * b[2] + b[3] * b[3])
-            b[2] = math.sin(ang) * sp
+            vx_in, vy_in = b[2], b[3]
+            pv = self.pad_v
+            # where it lands aims it; a paddle on the move flings it along
+            b[2] = math.sin(ang) * sp + clamp(FLING * pv, -350.0, 350.0)
             b[3] = -math.cos(ang) * sp
+            # the spin it brings grips the paddle, then the paddle sliding
+            # under it (or it sliding over the paddle) spins it anew
+            self.grip(b, 0, 1)
+            spin = b[5] * 0.3 + SPIN_PAD * (0.5 * vx_in - pv)
+            b[5] = clamp(spin, -SPIN_MAX, SPIN_MAX)
+            v = math.sqrt(b[2] * b[2] + b[3] * b[3]) or 1.0
+            b[2] *= sp / v
+            b[3] *= sp / v
+            self.keep_rising(b)
             b[1] = PAD_Y - r
+            # the band gives under it, and rings
+            self.dent_x = b[0] - self.pad_x
+            self.dent_v += vy_in * 0.9
+            if abs(b[5]) > 0.75:
+                self.text.add(b[0], PAD_Y - 60, "CURVE", 0x22E1FF, 2, 0.6)
             if self.combo >= 4:
                 self.text.add(self.pad_x, PAD_Y - 70, "COMBO x%d" % self.combo, 0xFFD23F, 3)
             self.combo = 0
@@ -547,13 +639,15 @@ class Game:
             for b in self.balls[:3]:
                 for a in (-0.5, 0.5):
                     ca, sa = math.cos(a), math.sin(a)
-                    extra.append([b[0], b[1], b[2] * ca - b[3] * sa, b[2] * sa + b[3] * ca, []])
+                    extra.append([b[0], b[1], b[2] * ca - b[3] * sa, b[2] * sa + b[3] * ca, [], b[5], b[6]])
             if self.held:
                 self.held = False
                 sp = self.speed()
                 self.balls[0][2], self.balls[0][3] = sp * 0.34, -sp * 0.94
-                extra = [[self.balls[0][0], self.balls[0][1], -sp * 0.5, -sp * 0.86, []],
-                         [self.balls[0][0], self.balls[0][1], sp * 0.1, -sp * 0.99, []]]
+                extra = [[self.balls[0][0], self.balls[0][1], -sp * 0.5, -sp * 0.86, [], 0.0, 0.0],
+                         [self.balls[0][0], self.balls[0][1], sp * 0.1, -sp * 0.99, [], 0.0, 0.0]]
+            for b in extra:
+                self.keep_rising(b)     # turned by half a radian, one could fly flat
             self.balls += extra
         elif k == "+":
             self.lives = min(6, self.lives + 1)
@@ -589,16 +683,13 @@ class Game:
         fb.blit(self.bg, 0, 0)
         t = self.t
         self.draw_backdrop(fb, t)
-        # neon walls that flash on impact
-        for i, (x, y, w, h) in enumerate(((WALL_L - 6, WALL_T, 6, PAD_Y + 80 - WALL_T),
-                                          (WALL_R, WALL_T, 6, PAD_Y + 80 - WALL_T),
-                                          (WALL_L - 6, WALL_T - 6, WALL_R - WALL_L + 12, 6))):
-            f = self.wall_flash[i]
-            fb.rect(x, y, w, h, mix(0x3A1A6A, 0xFFFFFF, f))
-            if f > 0:
-                fb.glow(x + w // 2 if w < 20 else self.balls[0][0] if self.balls else W // 2,
-                        y + h // 2 if h < 20 else (self.balls[0][1] if self.balls else H // 2),
-                        int(70 * f) + 20, 0x8A4BFF, int(255 * f))
+        # neon walls; the top one flashes where the ball strikes it
+        fb.rect(WALL_L - 6, WALL_T, 6, PAD_Y + 80 - WALL_T, 0x3A1A6A)
+        fb.rect(WALL_R, WALL_T, 6, PAD_Y + 80 - WALL_T, 0x3A1A6A)
+        f = self.top_flash
+        fb.rect(WALL_L - 6, WALL_T - 6, WALL_R - WALL_L + 12, 6, mix(0x3A1A6A, 0xFFFFFF, f))
+        if f > 0:
+            fb.glow(self.flash_x, WALL_T - 3, int(70 * f) + 20, 0x8A4BFF, int(255 * f))
 
         # bricks
         g = self.grid
@@ -645,9 +736,12 @@ class Game:
         px, hw = self.pad_x, self.pad_w / 2
         fb.glow(px - hw + 10, PAD_Y + 12, 50, 0x0A70A0, 200)
         fb.glow(px + hw - 10, PAD_Y + 12, 50, 0x0A70A0, 200)
-        fb.rrect(int(px - hw), PAD_Y, int(self.pad_w), 26, 13, 0x1C2A6A)
-        fb.rrect(int(px - hw) + 3, PAD_Y + 3, int(self.pad_w) - 6, 9, 5, 0x6A8CFF)
-        fb.rect(int(px - hw) + 16, PAD_Y + 22, int(self.pad_w) - 32, 3, 0x22E1FF)
+        if self.dent == 0.0:
+            fb.rrect(int(px - hw), PAD_Y, int(self.pad_w), 26, 13, 0x1C2A6A)
+            fb.rrect(int(px - hw) + 3, PAD_Y + 3, int(self.pad_w) - 6, 9, 5, 0x6A8CFF)
+            fb.rect(int(px - hw) + 16, PAD_Y + 22, int(self.pad_w) - 32, 3, 0x22E1FF)
+        else:
+            self.draw_band(fb, px, hw)
         if "L" in self.powers:
             for dx in (-hw + 14, hw - 14):
                 fb.rect(int(px + dx) - 5, PAD_Y - 14, 10, 18, 0xFF2B5A)
@@ -666,11 +760,41 @@ class Game:
                 fb.glow(tx, ty, int(8 + 16 * f), core, int(40 + 120 * f))
             fb.glow(b[0], b[1], 40, core, 230)
             fb.disc(b[0], b[1], BALL_R, 0xFFFFFF)
+            # its spin, seen: a stripe that turns, and sparks that whirl round
+            ca, sa = math.cos(b[6]), math.sin(b[6])
+            fb.line(b[0] - ca * 8, b[1] - sa * 8, b[0] + ca * 8, b[1] + sa * 8, core, 3)
+            k = abs(b[5]) / SPIN_MAX
+            if k > 0.15:
+                for j in (0.0, 2.094, 4.189):
+                    fb.glow(b[0] + math.cos(b[6] + j) * 21, b[1] + math.sin(b[6] + j) * 21,
+                            9, core, int(220 * k))
             if fire:
                 fb.glow(b[0], b[1] + 4, 26, 0xFF3000, 200)
 
         self.text.draw(fb)
         self.draw_hud(fb)
+
+    def draw_band(self, fb, px, hw):
+        """The paddle with its band dented: a bump where the ball landed,
+        the ends held stiffer."""
+        d, dx = self.dent, self.dent_x
+        w = self.pad_w * 0.35
+        x0, span = px - hw + 13, self.pad_w - 26
+        pts = []
+        for i in range(9):
+            x = x0 + span * i / 8
+            u = (x - px - dx) / w
+            e = (x - px) / hw
+            pts.append((x, PAD_Y + 13 + d * math.exp(-u * u) * (1 - 0.7 * e * e)))
+        for width, col, dy in ((26, 0x1C2A6A, 0), (9, 0x6A8CFF, -5.5)):
+            r = width / 2
+            for i in range(9):
+                x, y = pts[i]
+                fb.disc(x, y + dy, r, col)
+                if i:
+                    fb.line(pts[i - 1][0], pts[i - 1][1] + dy, x, y + dy, col, width)
+        for i in range(1, 7):
+            fb.line(pts[i][0], pts[i][1] + 10.5, pts[i + 1][0], pts[i + 1][1] + 10.5, 0x22E1FF, 3)
 
     def draw_backdrop(self, fb, t):
         hue = self.hue
@@ -724,6 +848,9 @@ class Game:
         if self.held and self.banner <= 0:
             a = 0.5 + 0.5 * math.sin(self.t * 5)
             text_center(fb, "LIFT TO LAUNCH", PAD_Y + 90, scale(0x22E1FF, 0.4 + 0.6 * a), 3)
+            if self.level == 0 and self.loop == 0:
+                text_center(fb, "SWING THE PADDLE AS IT HITS: THE BALL CURVES", PAD_Y + 140,
+                            0x6A8CFF, 2)
         if self.banner > 0:
             a = min(1.0, self.banner * 2, (2.0 - self.banner) * 4)
             neon_text(fb, "LEVEL %d" % (self.level + 1), 820, scale(0xFF2B8A, a), 7, glow=a > 0.5)

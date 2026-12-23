@@ -3,7 +3,7 @@
 #
 #   NEBULA STRIKE  sci-fi shooter    (game_nebula.py)
 #   PRISM BREAK    neon breakout     (game_prism.py)
-#   NEON DRIVE     synthwave racer   (game_neon.py)
+#   HIGH ROAD      mountain driving  (game_drive.py)
 #   LOST PYRAMID   3D labyrinth      (game_pyramid.py)
 #
 # LOST PYRAMID is a program of its own that draws on the screen by itself
@@ -27,10 +27,10 @@ from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
 
 import game_nebula
 import game_prism
-import game_neon
+import game_drive
 import game_pyramid
 
-GAMES = (game_nebula, game_prism, game_neon, game_pyramid)
+GAMES = (game_nebula, game_prism, game_drive, game_pyramid)
 
 BG0, BG1 = 0x05030F, 0x120626
 FG = 0xF0F4FA
@@ -56,6 +56,7 @@ PULSE_S = 8                 # for this long
 class Kit:
     def __init__(self):
         self.touch = gamekit.Touch()
+        self.points = {}                # every finger on the glass: {slot: [x, y]}
         self.buzz = gamekit.Buzz()
         self.shake = gamekit.Shake()
         self.fx = soundtrack.fx         # fx(name, loud, pitch): an effect now
@@ -122,6 +123,7 @@ class Main(appkit.App):
     def on_touch(self, touch):
         # all fingers on the glass: the game follows the one that plays
         self.kit.touch.follow(touch.points)
+        self.kit.points = touch.points      # ... or all of them, for two thumbs
         self.poke()
         return False
 
