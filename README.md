@@ -168,7 +168,7 @@ torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
 haptic.click(); haptic.buzz(ms=150, strength=0.7)
 als.lux()                            # ambient light
 mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
-import soundtrack; soundtrack.play("prism")   # the arcade's music: neon, prism, nebula, boss;
+import soundtrack; soundtrack.play("prism")   # the arcade's music: neon, prism, nebula, boss, orchard;
                                               # again every 2 s, or it fades out
 soundtrack.fx("chime", 0.6, 7)                # over it, an effect: loudness, semitones up
 gps.position()                       # (lat, lon, alt) once there is a fix
@@ -219,18 +219,33 @@ The apps:
   microphone levels, background recording to `/data/var/recordings`,
   playback.
 - **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
-  Neon Drive (racer), with best scores on `/data`. Neon Drive has to be
-  steered: in a bend the car runs wide of your finger, more the faster it
-  goes, and the tightest bends want the brake. A running game takes the
-  whole screen; Home pauses it.
+  Neon Drive (racer), Fruit Munch (orchard), with best scores on `/data`.
+  Neon Drive has to be steered: in a bend the car runs wide of your
+  finger, more the faster it goes, and the tightest bends want the brake.
+  A running game takes the whole screen; Home pauses it.
+  - Fruit Munch: trees and bushes (nine kinds) come up from below; a
+    tapped fruit drops into the mouth at the bottom. Each round the same
+    orchard comes again, with one tree more and a little faster. A fruit
+    left on its tree is rotten next time round; eaten, a rotten one makes
+    the mouth hawk and spit: a gob knocks a good fruit off its tree, more
+    spittle sticks to the tree and to the glass (a swipe wipes it off). A
+    rotten one left again goes mouldy and costs one of three hearts.
+  - The trees grow wild shoots every round, and too wild they bear no
+    fruit. Shears hang in one of them: tapped, they make the next round one
+    for pruning, the shoots cut with a swipe.
+  - A crow steals fruit (tap it and it drops it), golden fruit count five
+    times, a chilli makes the mouth breathe fire that burns what is rotten,
+    ten good ones in a row end in a burp. A round with nothing left on the
+    trees, or an orchard pruned into shape, gives a heart back.
   - Music: synthwave for the racer, a tranquil loop for the breakout, a
     driving one for the shooter that turns darker while a boss is on the
-    screen.
+    screen, a cheerful marimba tune for the orchard.
   - Effects follow the game: the breakout's bricks ring up the music's
     scale with every brick since the paddle; the racer's engine follows
     revs and gears, its tyres squeal by how far they slide, the police
     siren grows as the car closes in; the shooter has guns, hits and
-    explosions by size.
+    explosions by size; in the orchard fruit plop off their twigs, the
+    mouth munches, hawks, spits and burps, the shears snip.
   - Both play at the system volume: ten steps of 3 dB, down to off.
 - **Fractals** (`fractals`): six fractals (Mandelbrot, Burning Ship,
   Tricorn, Celtic, Cubic, Newton) and their Julia sets, computed in

@@ -52,7 +52,8 @@ SLOTS = 3                         # ... and sounds that go on
 # The effects, by number (music.SOUNDS makes them)
 FX = ("bip", "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "clear",
       "pew", "hit", "pop", "blast", "kaboom", "hurt", "nova", "missile", "alarm", "warp",
-      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren")
+      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren",
+      "plop", "chomp", "spit", "splat", "hawk", "snip", "caw", "burp", "fire")
 _IDS = {}
 for _i, _n in enumerate(FX):
     _IDS[_n] = _i

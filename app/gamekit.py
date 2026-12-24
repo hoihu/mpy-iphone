@@ -71,6 +71,8 @@ class Touch:
         self._act = None        # follow(): the slot of the finger that plays,
         self._ref = {}          # where each finger was when last looked at,
         self._moved = 0         # and when the playing one last moved
+        self.landed = []        # follow(): [x, y, ticks_ms] of every finger that
+                                # landed, whichever plays; the game empties it
 
     def follow(self, points):
         """Take the finger that plays out of all on the glass ({slot: [x,
@@ -99,6 +101,8 @@ class Touch:
             if q is None:
                 ref[s] = q = [p[0], p[1]]
                 new = True
+                if len(self.landed) < 8:
+                    self.landed.append([p[0], p[1], now])
             else:
                 new = abs(p[0] - q[0]) + abs(p[1] - q[1]) >= 16
             if new and idle:
