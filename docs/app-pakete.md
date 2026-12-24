@@ -134,8 +134,8 @@ Systemabbild steckt.
 - `tools/app.sh release pyramid` packt das Paket und legt es als
   GitHub-Release ab; `install pyramid@1.1.0` holt es von dort. Wer nur spielen
   will, muss dann keine Spielwelt berechnen (Blender, podman).
-- Das Repository ist öffentlich und hat noch keine eigene Lizenz: vorher
-  festlegen. High Roads Auto (CC BY 4.0) verlangt die Nennung der Urheber, sie
+- Lizenz: MIT (`LICENSE`).
+  High Roads Auto (CC BY 4.0) verlangt die Nennung der Urheber, sie
   muss ins Paket.
 
 **Fertig, wenn** sich ein Spiel aus einem frischen Checkout ohne Backen

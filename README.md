@@ -532,3 +532,16 @@ Measuring:
 ```sh
 boot/m1n1/build n61 --extra-patch /path/to/vendor/m1n1/revert-ec086bf1.diff
 ```
+
+## Licence
+
+MIT (`LICENSE`), except for what is not ours to license:
+
+- `kernel/patches/`: GPL-2.0, as the kernel. `0001` to `0005` are Tom
+  Ballard's.
+- `modem/n61-sahara.c`, `modem/n61-qmi-probe.c` and `modem/n61-baseband-boot`
+  come unchanged from tcballard/omarchy-a, whose licence applies.
+- `micropython/patches/`: MicroPython's MIT licence.
+- `micropython/modules/fbdev/fonts_data.h` holds glyphs drawn from Apple's
+  Avenir Next and Menlo.
+- What the games show and use from elsewhere is listed in their READMEs.
