@@ -13,6 +13,7 @@ typedef struct {
 
 int scene_load(void);                      // materials, meshes; 0 if all is there
 void scene_level(World *w);                // a new pyramid (the old one goes)
+int scene_warm(void);                             // load the next picture; 0: none is left
 void scene_begin(const Cam *c);            // the frame's constants, the walls
 void scene_static(void);                   // columns, statues, vases ...
 void scene_lights(void);                   // last: sunbeams, flames, dust

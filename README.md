@@ -330,8 +330,8 @@ tools/shell.sh 'echo "shell open camera" > /run/bus'
 ### Writing an app
 
 For an app that installs by itself see `docs/games.md`. One that belongs to
-the system is a module in `system/apps/` with a manifest line and a class `Main`; it shows up
-in the launcher after `shell reload` (or a deploy).
+the system is a module in `system/apps/` with a manifest line and a class
+`Main`; it shows up in the launcher after `shell reload` (or a deploy).
 
 ```python
 # system/apps/hello.py
@@ -379,6 +379,7 @@ tools/deploy.sh            # push the system to the running phone, restart it (4
 tools/app.sh               # apps and games: install, list, remove, release
 tools/deploy.sh --rootfs   # also MicroPython and the system scripts
 tools/install-boot.sh      # write kernel, initrd and device tree to flash
+tools/flash-system.sh      # only the system, into the image in flash (`undo` takes it back)
 tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
 tools/screenshot.sh        # the phone's screen to build/phone-screen.png
 tools/sim.sh               # render the app without a phone: build/screen.png

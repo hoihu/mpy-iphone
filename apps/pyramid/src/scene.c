@@ -56,6 +56,17 @@ int scene_load(void) {
     return 0;
 }
 
+// The walls' and floors' pictures are most of the pack and take seconds to
+// load: one at a call, while the title and the card show. 0: all are there.
+int scene_warm(void) {
+    static int next;
+    if (next >= M_COUNT * 2) return 0;
+    char a[32];
+    snprintf(a, 32, "%s_%c", mat_names[next / 2], next & 1 ? 'n' : 'c');
+    r_tex(a);
+    return ++next < M_COUNT * 2;
+}
+
 void scene_level(World *w) {
     r_finish();
     for (int i = 0; i < M_COUNT; i++) r_set_free(mat_set[i]);

@@ -16,6 +16,7 @@
 # The music plays at the system volume.
 APP = {"title": "Arcade", "color": 0xFF2B8A}
 
+import gc
 import math
 import sys
 import time
@@ -70,6 +71,7 @@ class Main(appkit.App):
         self.mods = {}              # name: its module, once loaded
         self.failed = {}            # name: what went wrong
         self.current = None         # the package being played
+        self.played = None          # the last one started: its module is full of art
         self.t = 0.0
         self.last = time.ticks_ms()
         self.new_best = False
@@ -148,6 +150,16 @@ class Main(appkit.App):
                 self.fail(p, e)
         return mod
 
+    def spare(self):
+        if self.game is None and self.played:
+            self.let_go(self.played)
+            self.played = None
+
+    def let_go(self, name):
+        self.mods.pop(name, None)
+        packages.forget(name)
+        gc.collect()
+
     def fail(self, p, e):
         print("game %s failed:" % p.name)
         sys.print_exception(e)
@@ -161,6 +173,8 @@ class Main(appkit.App):
     def close(self):
         self.leave()
         self.end_game()
+        for name in list(self.mods):
+            self.let_go(name)
         for name in ("backdrop", "stage"):
             fb = getattr(self, name)
             if fb is not None:
@@ -267,6 +281,9 @@ class Main(appkit.App):
             self.screen.blit(self.fb, 0, 0)
             self.screen.show()
         self.end_game()
+        if self.played not in (None, p.name):
+            self.let_go(self.played)    # its art takes megabytes of the heap
+        self.played = p.name
         self.failed.pop(p.name, None)
         mod = self.module(p)
         if mod is None:
@@ -309,6 +326,7 @@ class Main(appkit.App):
             self.pause()
         self.kit.buzz.stop()
         self.music()
+        self.spare()
 
     def to_menu(self):
         self.mode = "menu"

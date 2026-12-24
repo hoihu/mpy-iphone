@@ -351,16 +351,31 @@ class Shell:
         try:
             if name not in self.installed:
                 raise OSError("no such app: %s" % name)
-            p = self.info(name).get("package")
-            mod = packages.load(p) if p else __import__("apps." + name, None, None, ("Main",))
-            app = mod.Main(ctx)
-            self.apps[name] = app
-            app.open()
+            try:
+                self.begin(name, ctx)
+            except MemoryError:
+                # the heap is full or in pieces: the apps nobody sees go, the
+                # others let go of what they can make again
+                print("no memory for", name)
+                ctx.drop()
+                self.apps.pop(name, None)
+                for n in self.idle():
+                    self.unload(n)
+                for n in list(self.apps):
+                    self.call(n, "spare")
+                gc.collect()
+                self.begin(name, ctx)
         except Exception as e:
             self.apps[name] = None
             self.crash(name, e)
         print("loaded %s in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
         return self.apps[name]
+
+    def begin(self, name, ctx):
+        p = self.info(name).get("package")
+        mod = packages.load(p) if p else __import__("apps." + name, None, None, ("Main",))
+        self.apps[name] = app = mod.Main(ctx)
+        app.open()
 
     def unload(self, name):
         app = self.apps.get(name)
@@ -461,13 +476,18 @@ class Shell:
         self.fresh = False
         self.due = None
 
-    def trim(self):
-        """Unload the apps longest out of sight, down to the layout's
-        "loaded". Edge panes stay, and so does an app that asks to (keep)."""
+    def idle(self):
+        """The apps that may be unloaded, those longest out of sight first."""
         edges = (self.layout["top"], self.layout["bottom"])
         idle = [n for n in self.apps if n != self.front and n != self.base and n not in edges]
         idle = [n for n in idle if not self.flag(n, "keep")]
         idle.sort(key=lambda n: time.ticks_diff(self.used.get(n, 0), time.ticks_ms()))
+        return idle
+
+    def trim(self):
+        """Unload the apps longest out of sight, down to the layout's
+        "loaded". Edge panes stay, and so does an app that asks to (keep)."""
+        idle = self.idle()
         while len(idle) > self.layout["loaded"]:
             self.unload(idle.pop(0))
 

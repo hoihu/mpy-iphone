@@ -72,6 +72,9 @@ class App:
     def close(self):
         pass
 
+    def spare(self):
+        """Memory is short: let go of what can be made again."""
+
     # --- frames -------------------------------------------------------------
     def tick(self):
         """Advance and draw into self.fb. True if the pane changed. This one

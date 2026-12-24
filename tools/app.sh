@@ -65,11 +65,12 @@ send() {        # send NAME: build/apps/NAME to the phone
     phone_run "grep -q ' /data ' /proc/mounts || { echo 'the phone has no /data'; exit 1; }
 n=$n; mkdir -p $APPS && cd $APPS && rm -rf \".new-\${n:?}\" \".part-\${n:?}\" && mkdir \".new-\$n\" \".part-\$n\""
     for f in "$t"/part.*; do phone_push "$f" "$APPS/.part-$n/${f##*/}"; done
+    echo >>"$t/same"            # (an empty file cannot be sent over serial)
     phone_push "$t/same" "$APPS/.part-$n/same"
     rm -rf "${t:?}"
     phone_run "set -e
 n=$n; cd $APPS
-while read -r f; do mkdir -p \".new-\$n/\${f%/*}\"; ln \"\$n/\$f\" \".new-\$n/\$f\"; done <.part-\$n/same
+while read -r f; do [ -n \"\$f\" ] || continue; mkdir -p \".new-\$n/\${f%/*}\"; ln \"\$n/\$f\" \".new-\$n/\$f\"; done <.part-\$n/same
 cat .part-\$n/part.* | tar -xf - -C .new-\$n
 rm -rf \".part-\${n:?}\"
 if ! (cd .new-\$n && md5sum -c files.md5 >/dev/null 2>&1); then echo \"\$n: damaged on the way\"; rm -rf \".new-\${n:?}\"; exit 1; fi

@@ -376,6 +376,7 @@ int main(int argc, char **argv) {
         p.fade = fade;
         if (state == ST_TITLE) {
             char b[64];
+            if (st > .4f && !in.n) scene_warm();             // what is loaded now need not be waited for later
             empty_frame();
             backdrop(0, 1.06f + .02f * sinf(T * .13f), 1);
             ui_rect(0, 0, SW, 196, veil);
@@ -400,7 +401,9 @@ int main(int argc, char **argv) {
             char b[96];
             static int want;                                 // asked to go in: 1 to be shown, 2 shown
             if (st <= dt) want = 0;
-            int go = built && want == 2;
+            static int cold;
+            cold = scene_warm();
+            int go = built && !cold && want == 2;
             // a tap anywhere will do, even before all is ready
             for (int k = 0; k < 10; k++) if (tap_[k].down && st > .5f && T - tap_[k].t < st - .4f) in.enter = 1;
             if (in.enter && !want) { want = 1; plat_fx("tick", .6f, 0); }
@@ -416,14 +419,14 @@ int main(int argc, char **argv) {
             snprintf(b, sizeof b, "%d DIAMONDS", mini(2 + level, 12));
             ui_text(SW - 60 - ui_width(b, 0, 40), SH - 180, b, 0, 40, PALE, 0);
             // one button, which fills while the pyramid is built
-            float x = SW - 390, y = SH - 136, w = 330, h = 92, full = built ? 1 : minf(progress, .98f);
+            float x = SW - 390, y = SH - 136, w = 330, h = 92, full = built && !cold ? 1 : minf(progress, .98f);
             float rim[4] = {1, .78f, .42f, .9f}, bk[4] = {.04f, .025f, .015f, 1}, gold[4] = {.52f, .25f, .06f, .9f};
             if (want) { gold[0] = .86f; gold[1] = .52f; gold[2] = .16f; }
             ui_rect(x - 2, y - 2, w + 4, h + 4, rim);
             ui_rect(x, y, w, h, bk);
             ui_rect(x, y, w * full, h, gold);
-            const char *say = want ? "OPENING ..." : built ? "GO IN" : "BUILDING ...";
-            ui_text(x + w / 2, y + h / 2 + 14, say, 0, want || !built ? 38 : 44, PALE, 1);
+            const char *say = want ? "OPENING ..." : built && !cold ? "GO IN" : "BUILDING ...";
+            ui_text(x + w / 2, y + h / 2 + 14, say, 0, want || !built || cold ? 38 : 44, PALE, 1);
             finish(&p);
             if (want) want = 2;
             if (go) {
