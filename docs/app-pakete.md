@@ -1,6 +1,6 @@
 # Plan: Apps und Spiele als Pakete
 
-Vom 23.12.2026; Schritte 0 bis 3 sind umgesetzt. Wie es heute ist, steht in
+Vom 23.12.2026; Schritte 0 bis 4 sind umgesetzt. Wie es heute ist, steht in
 `docs/games.md`.
 
 ## Ziel
