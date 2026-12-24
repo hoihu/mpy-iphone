@@ -31,7 +31,9 @@
 #
 # Two tracks of the same length are in step (the shooter's and its bosses'):
 # the player fades from one into the other at the same place in the loop.
-# Otherwise the one fades out before the other starts.
+# Otherwise the one fades out before the other starts: the breakout's
+# levels each have their own ("prism.heart"), loaded as its level begins;
+# the game's effects stay.
 import os
 import sys
 import time
@@ -52,7 +54,11 @@ SLOTS = 3                         # ... and sounds that go on
 # The effects, by number (music.SOUNDS makes them)
 FX = ("bip", "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "clear",
       "pew", "hit", "pop", "blast", "kaboom", "hurt", "nova", "missile", "alarm", "warp",
-      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren")
+      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren",
+      "glass", "marimba", "pluck", "vibe", "musicbox", "blip", "drop", "crack", "zap", "bumper",
+      "coin", "gems", "portal", "shield", "bad", "shatter", "oneup",
+      "comm", "charge", "beam", "flame", "dive", "arm", "rock", "shot", "roar", "shieldup", "sos",
+      "rescue", "launch", "mult", "fanfare")
 _IDS = {}
 for _i, _n in enumerate(FX):
     _IDS[_n] = _i
@@ -241,8 +247,10 @@ def _track(music, name):
     buf = music.render(name, lambda: _touch(ALIVE))
     print("soundtrack: %s rendered in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
     try:
+        # in memory (no /data) only one of a game's levels is kept
+        level = "soundtrack-%s." % name.split(".")[0] if d == "/run" else stem
         for old in os.listdir(d):
-            if old.startswith(stem):
+            if old.startswith(stem) or old.startswith(level):
                 os.remove(d + "/" + old)      # an earlier version of it
         with open(path + ".part", "wb") as f:
             f.write(buf)
@@ -295,6 +303,7 @@ def _run():
     l_to = [0] * SLOTS
     l_at = [0] * SLOTS
     tracks = {}                       # name: samples, of the tracks loaded
+    kit = None                        # the game whose effects are made
     cur = None                        # the one playing
     nxt = None                        # the one fading in over it
     xf = 0                            # ... and how far, in chunks
@@ -329,27 +338,31 @@ def _run():
             else:
                 if name not in tracks:
                     tracks = None
-                    for i in range(ns):
-                        sounds[i] = None
-                    for i in range(VOICES):
-                        v_pos[i] = -1
-                    for i in range(SLOTS):
-                        l_id[i] = -1
-                        l_gain[i] = 0
+                    game = music.kit(name)
+                    if game != kit:               # another game: other effects
+                        for i in range(ns):
+                            sounds[i] = None
+                        for i in range(VOICES):
+                            v_pos[i] = -1
+                        for i in range(SLOTS):
+                            l_id[i] = -1
+                            l_gain[i] = 0
                     gc.collect()
                     tracks = {}
-                    group = music.TRACKS[name][4]
-                    for t in group:
+                    for t in music.TRACKS[name][4]:
                         tracks[t] = memoryview(_track(music, t))
                         _touch(ALIVE)
                         gc.collect()
-                    t0 = time.ticks_ms()
-                    for s in music.KITS[group[0]]:
-                        i = _IDS[s]
-                        sounds[i] = music.sound(s)
-                        slens[i] = len(sounds[i]) // 2
-                    gc.collect()
-                    print("soundtrack: %s, its effects made in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
+                    if game != kit:
+                        kit = game
+                        t0 = time.ticks_ms()
+                        for s in music.KITS[game]:
+                            i = _IDS[s]
+                            sounds[i] = music.sound(s)
+                            slens[i] = len(sounds[i]) // 2
+                        gc.collect()
+                        print("soundtrack: %s, its effects made in %d ms"
+                              % (name, time.ticks_diff(time.ticks_ms(), t0)))
                     while fxf.readinto(ev):
                         pass          # asked for meanwhile: too late now
                 cur = name
