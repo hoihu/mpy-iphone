@@ -60,7 +60,8 @@ FX = ("bip", "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "cl
       "glass", "marimba", "pluck", "vibe", "musicbox", "blip", "drop", "crack", "zap", "bumper",
       "coin", "gems", "portal", "shield", "bad", "shatter", "oneup",
       "comm", "charge", "beam", "flame", "dive", "arm", "rock", "shot", "roar", "shieldup", "sos",
-      "rescue", "launch", "mult", "fanfare")
+      "rescue", "launch", "mult", "fanfare",
+      "plop", "chomp", "spit", "splat", "hawk", "snip", "caw", "burp", "fire")
 _IDS = {}
 for _i, _n in enumerate(FX):
     _IDS[_n] = _i

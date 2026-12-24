@@ -5,6 +5,7 @@
 #   PRISM BREAK    neon breakout     (game_prism.py)
 #   HIGH ROAD      mountain driving  (game_drive.py)
 #   LOST PYRAMID   3D labyrinth      (game_pyramid.py)
+#   FRUIT MUNCH    orchard picking   (game_orchard.py)
 #
 # LOST PYRAMID is a program of its own that draws on the screen by itself
 # (`external`): while it plays, this app draws nothing and only talks to it.
@@ -29,8 +30,9 @@ import game_nebula
 import game_prism
 import game_drive
 import game_pyramid
+import game_orchard
 
-GAMES = (game_nebula, game_prism, game_drive, game_pyramid)
+GAMES = (game_nebula, game_prism, game_drive, game_pyramid, game_orchard)
 
 BG0, BG1 = 0x05030F, 0x120626
 FG = 0xF0F4FA
@@ -254,6 +256,8 @@ class Main(appkit.App):
             if (x - px) ** 2 + (y - py) ** 2 <= (r + 26) ** 2:
                 self.pause()
                 self.kit.buzz.stop()
+            elif hasattr(self.game, "tap"):
+                self.game.tap(x, y)     # a game that is played by tapping
         else:
             for bx, by, bw, bh, act in self.buttons:
                 if bx <= x <= bx + bw and by <= y <= by + bh:
@@ -355,7 +359,7 @@ class Main(appkit.App):
         k = (math.sin(t * 0.8) + 1) / 2
         col = mix(0xFF2B8A, 0x22E1FF, k)
         neon_text(fb, "ARCADE", 64, col, 11)
-        text_center(fb, "%s GAMES IN YOUR POCKET" % ("FOUR" if len(GAMES) == 4 else len(GAMES)), 168, DIM, 2)
+        text_center(fb, "%d GAMES IN YOUR POCKET" % len(GAMES), 168, DIM, 2)
         for i, mod in enumerate(GAMES):
             self.draw_card(fb, i, mod, t)
 
@@ -371,12 +375,12 @@ class Main(appkit.App):
         mod.preview(fb, px, py, pw, ph, t + i * 1.7)
         fb.frame(px, py, pw, ph, scale(acc, 0.6), 2)
         # name, tagline, best score, play pill
-        fb.text(mod.NAME, x + 26, y + PREV_H + 34, FG, 4)
-        fb.text(mod.TAG.upper(), x + 28, y + PREV_H + 78, scale(acc, 0.9), 2)
+        fb.text(mod.NAME, x + 26, y + PREV_H + 26, FG, 4)
+        fb.text(mod.TAG.upper(), x + 28, y + PREV_H + 68, scale(acc, 0.9), 2)
         best = self.best.get(mod.NAME)
         if best:
-            fb.text("BEST %d" % best, x + 28, y + PREV_H + 102, DIM, 2)
-        bx, by = x + w - 150, y + PREV_H + 40
+            fb.text("BEST %d" % best, x + 28, y + PREV_H + 90, DIM, 2)
+        bx, by = x + w - 150, y + PREV_H + 32
         fb.rrect(bx, by, 124, 58, 29, acc)
         fb.rrect(bx + 3, by + 3, 118, 52, 26, mix(acc, 0x000000, 0.25))
         fb.tri(bx + 50, by + 15, bx + 50, by + 43, bx + 76, by + 29, FG)

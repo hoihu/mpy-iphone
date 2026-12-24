@@ -19,7 +19,7 @@ import math
 from array import array
 
 from gamekit import mix, scale
-from neon_car import Model          # the racer's builder of meshes: faces and anchors
+from mesh import Model
 
 D = 900.0
 CAM = array("f", [D, 0.0, 0.0, 10.0])               # focal length, centre x and y, near plane
