@@ -9,7 +9,7 @@ import mathutils
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-WORK = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "build", "drive")
+WORK = os.path.abspath(__file__ + "/../../../../build/highroad")
 kind = lambda name: int(name.split(".")[0]) if name[:1].isdigit() else 1      # a material's number in the game
 place = lambda p: np.array(p)                       # from Blender's frame to the game's
 turn = lambda n: np.array(n)

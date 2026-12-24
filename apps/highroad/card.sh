@@ -1,10 +1,10 @@
 #!/bin/sh
 # card.sh [SPEC]: the picture on the game's card in the arcade menu, made by
-# the game itself: build/drive/card.raw (width, height, pixels). push.sh
+# the game itself: build/highroad/card.raw (width, height, pixels). package.sh
 # puts it on the phone.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=$(dirname "$here")/build/drive
+out=$(cd "$here/../.." && pwd)/build/highroad
 mkdir -p "$out/card"
 podman run --rm --platform linux/arm64 -v "$out:/out" drive-build /out/drive-card /out/drive.pak --shots /out/card "${1:-3.4:orbit:at=60}"
 python3 - "$out/card/00.ppm" "$out/card.raw" <<'EOT'

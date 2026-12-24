@@ -1,6 +1,7 @@
 #!/bin/sh
-# Hot deploy: copy app/ to the running phone and restart the app. No reboot,
-# no DFU. With --rootfs it also syncs payload/rootfs (MicroPython binary,
+# Hot deploy: copy the system (system/ and sdk/) to the running phone and
+# restart it. No reboot, no DFU. Apps and games are packages of their own:
+# tools/app.sh. With --rootfs it also syncs payload/rootfs (MicroPython binary,
 # system scripts) into the running RAM system first.
 set -eu
 . "$(dirname "$0")/env.sh"
@@ -21,7 +22,8 @@ done
 rm -rf /run/rootfs.new /run/rootfs.tgz
 echo "rootfs synced"'
 fi
-(cd "$repo/app" && tar -czf "$repo/build/app.tgz" $(ls))
+"$repo/tools/system.sh" "$repo/build/system"
+(cd "$repo/build/system" && COPYFILE_DISABLE=1 tar -czf "$repo/build/app.tgz" $(ls))
 phone_push "$repo/build/app.tgz" /run/app.tgz
 phone_run 'set -e
 rm -rf /run/app.new; mkdir /run/app.new

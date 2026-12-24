@@ -163,29 +163,25 @@ pcm.tone(440, 200, 0.25)             # 440 Hz for 200 ms on the speaker
 pin = gpio.Pin(76, out=True, value=1)  # a line of /dev/gpiochip0
 bus = i2c.I2C(1); bus.scan()         # /dev/i2c-1
 
-import torch, haptic, als, mic, gps, buttons, pmu   # libraries in app/
+import torch, haptic, als, mic, gps, buttons, pmu   # libraries in system/
 torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
 haptic.click(); haptic.buzz(ms=150, strength=0.7)
 als.lux()                            # ambient light
 mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
-import soundtrack; soundtrack.play("prism")   # the arcade's music: neon, prism, nebula, boss,
-                                              # prism.heart and the breakout's other levels, orchard;
-                                              # again every 2 s, or it fades out
-soundtrack.fx("chime", 0.6, 7)                # over it, an effect: loudness, semitones up
 gps.position()                       # (lat, lon, alt) once there is a fix
 for name, pressed, code in buttons.Buttons().read(): ...
 pmu.adc()                            # PMU voltages and temperatures
 ```
 
 - Each module's source starts with its full API (`micropython/modules/*/*.c`,
-  `app/*.py`).
+  `system/*.py`).
 - One camera runs at a time. While one runs, and for two seconds after, the
   rear LED cannot be switched: they share I2C pads.
 - Rear camera: 3264x2448, 1920x1080 and smaller, 30 fps. Front: up to
   1280x960. Exposure, white balance and rear autofocus are the firmware's,
   on its default tuning.
 
-## The app (`app/`)
+## The system (`system/`)
 
 A shell and its apps. `main.py` only starts the shell.
 
@@ -193,6 +189,7 @@ A shell and its apps. `main.py` only starts the shell.
 |---|---|
 | `shell.py` | The one loop: screen, touch, buttons, sleep; decides which app is in front |
 | `appkit.py` | What an app is: the `App` class every app follows |
+| `packages.py` | The installed apps and games, in `/data/apps` |
 | `bus.py` | Messages between apps and services |
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
@@ -219,64 +216,11 @@ The apps:
 - **Sound** (`sound`): synth pads, chord, melody, waveform scope;
   microphone levels, background recording to `/data/var/recordings`,
   playback.
-- **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
-  High Road (driving), Lost Pyramid (3D labyrinth), Fruit Munch (orchard),
-  with best scores on `/data`. A running game takes the whole screen; Home pauses it.
-  - Nebula Strike tells a story over four sectors of five waves each: the
-    flagship Aurora went silent, and command and a rescued pilot talk you
-    through the swarm that took her (a radio panel under the score). Every
-    ship, saucer, asteroid and boss is a low-poly 3D model drawn by
-    `fbdev`'s mesh renderer (`nebula_art.py`); each sector's nebula, stars
-    and planets (an earth with clouds and city lights, a ringed giant, a
-    lava world, an ice giant, their moons) are computed on the phone in
-    `@micropython.viper` (`nebula_sky.py`, `vfx.py`), the next sector's
-    during the boss fight. Escape pods drift through some waves: every
-    fourth one picked up is an extra life, and all of them count at the
-    end. Carriers launch saucers until sunk; a warp jump has a trail of
-    sparks to fly through; the fourth boss is the Aurora herself.
-  - Prism Break has sixteen levels, and a game starts at any of them that
-    was reached before. Besides plain, tough and steel bricks there are
-    bombs, gold that bursts into gems to catch, lightning that clears a row
-    or a column, phantoms that come and go, bumpers, a key that shatters
-    the steel, and a wormhole; in some levels the bricks march, sway or
-    sink. Capsules: multi-ball, wide paddle, lasers, fireball, slow motion,
-    a shield under the paddle, blast, double score, an extra life, and two
-    dark ones to leave alone.
-  - Fruit Munch: trees and bushes (nine kinds) come up from below; a
-    tapped fruit drops into the mouth at the bottom. Each round the same
-    orchard comes again, with one tree more and a little faster. A fruit
-    left on its tree is rotten next time round; eaten, a rotten one makes
-    the mouth hawk and spit: a gob knocks a good fruit off its tree, more
-    spittle sticks to the tree and to the glass (a swipe wipes it off). A
-    rotten one left again goes mouldy and costs one of three hearts.
-    The trees grow wild shoots every round, and too wild they bear no
-    fruit. Shears hang in one of them: tapped, they make the next round one
-    for pruning, the shoots cut with a swipe.
-    A crow steals fruit (tap it and it drops it), golden fruit count five
-    times, a chilli makes the mouth breathe fire that burns what is rotten,
-    ten good ones in a row end in a burp. A round with nothing left on the
-    trees, or an orchard pruned into shape, gives a heart back.
-  - High Road is drawn in 3D on the phone's GPU by a program of its own, with
-    a physical model of the car. It needs `drive/push.sh` once (it then stays
-    on `/data`); see `drive/README.md`. Left thumb: slide to steer. Right
-    thumb: gas and brake; both together are the handbrake.
-  - Lost Pyramid is drawn on the phone's GPU by a program of its own. It
-    needs `pyramid/push.sh` once (it then stays on `/data`); see
-    `pyramid/README.md`.
-  - Music: synthwave for the racer, a tranquil loop for each of the
-    breakout's levels (its own tune, key and instruments), a driving one
-    for the shooter that turns darker while a boss is on the screen, a
-    darbuka, claps and an oud for the pyramid, a thumb piano and a flute for
-    every second one, a cheerful marimba tune for the orchard.
-  - Effects follow the game: the breakout's bricks ring up the music's
-    scale with every brick since the paddle, in each level's key and with a
-    sound of its own (bells, glass, wood, a string, a music box, drops of
-    water); the racer's engine follows revs and gears, its tyres squeal by
-    how far they slide, the police siren grows as the car closes in; the
-    shooter has guns, hits and explosions by size, a radio's chirps, a beam
-    that whines as it gathers, the serpent's breath, pods' beacons.
-  - Both play at the system volume: ten steps of 3 dB, down to off.
-- **Fractals** (`fractals`): six fractals (Mandelbrot, Burning Ship,
+- **Arcade** (`arcade`): the installed games, with live previews and best
+  scores (kept on `/data`). A running game takes the whole screen; Home
+  pauses it. Music and effects play at the system volume: ten steps of 3 dB,
+  down to off. The games are packages, see below.
+- **Fractals** (`fractals`, a package): six fractals (Mandelbrot, Burning Ship,
   Tricorn, Celtic, Cubic, Newton) and their Julia sets, computed in
   `@micropython.viper` machine code. On the picture one finger moves, two
   zoom and turn, a held finger dives in. Swipes to other panes start above
@@ -307,6 +251,29 @@ default:
   modem off. Home or Power wakes it. Wi-Fi and SSH are down while it sleeps.
 - `echo always|never|auto > /run/sleep-mode` forces or forbids the suspend.
 - The rear LED and a running recording keep the phone from suspending.
+
+### Packages
+
+Apps and games that are not part of the system are directories in `apps/`.
+Each installs by itself into `/data/apps` on the phone, where it survives
+restarts and system updates, and has its own version and releases.
+
+```sh
+tools/app.sh list                  # versions, here and on the phone
+tools/app.sh install prism         # build and install one (or: all)
+tools/app.sh install pyramid@1.0.0   # a release: nothing to build
+```
+
+| Package | |
+|---|---|
+| `pyramid` | Lost Pyramid: a labyrinth in 3D, on the GPU |
+| `highroad` | High Road: mountain driving in 3D, on the GPU |
+| `nebula` | Nebula Strike: a shooter with a story |
+| `prism` | Prism Break: a breakout, sixteen levels |
+| `orchard` | Fruit Munch: pick fruit, feed the mouth |
+| `fractals` | Fractals, to dive into |
+
+`docs/games.md` says how to make one; `tools/app.sh new NAME "TITLE"` starts it.
 
 ### Layout
 
@@ -362,11 +329,12 @@ tools/shell.sh 'echo "shell open camera" > /run/bus'
 
 ### Writing an app
 
-A module in `app/apps/` with a manifest line and a class `Main`; it shows up
+For an app that installs by itself see `docs/games.md`. One that belongs to
+the system is a module in `system/apps/` with a manifest line and a class `Main`; it shows up
 in the launcher after `shell reload` (or a deploy).
 
 ```python
-# app/apps/hello.py
+# system/apps/hello.py
 APP = {"title": "Hello", "color": 0x4FB3FF}
 import appkit
 
@@ -407,7 +375,8 @@ class Main(appkit.App):
 ```sh
 tools/launch.sh            # cold boot from DFU, system from flash (13 s)
 tools/boot.sh              # cold boot from DFU, build and upload a RAM image (20 s)
-tools/deploy.sh            # push app/ to the running phone, restart the app (4 s)
+tools/deploy.sh            # push the system to the running phone, restart it (4 s)
+tools/app.sh               # apps and games: install, list, remove, release
 tools/deploy.sh --rootfs   # also MicroPython and the system scripts
 tools/install-boot.sh      # write kernel, initrd and device tree to flash
 tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
@@ -438,11 +407,11 @@ Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 
 | Path | What |
 |---|---|
-| `app/` | The shell, its apps (`apps/`) and the hardware libraries |
+| `system/` | The shell, its apps (`apps/`) and the hardware libraries |
+| `sdk/` | What apps and games share: `gamekit`, `vfx`, `mesh`, the synthesizer (`music`) and its player (`soundtrack`), the GPU's driver (`gpu/`), a game to start from (`template/`) |
+| `apps/` | Apps and games, a package each |
 | `micropython/` | Builds MicroPython (`VERSION`) with the C modules in `modules/`, the aarch64 native emitter in `patches/` (upstream PR #19697), host tests in `tests/` |
 | `kernel/` | Patches on Orchard's kernel |
-| `drive/` | The driving game's engine: 3D on the GPU, car physics, and the baking of its world |
-| `pyramid/` | Lost Pyramid: the 3D labyrinth's program, and the making of its world |
 | `modem/` | Modem firmware loading, Apple TSS signing, QMI, GPS daemon |
 | `payload/` | `/init` and the system scripts (`mpy-app`, `storage-up`, `wifi-up`, `modem-up`, `phone-sleep`) |
 | `tools/` | Build, boot, deploy and test scripts |

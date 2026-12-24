@@ -1,4 +1,5 @@
-# What an app is. An app is one module in apps/ with a manifest line and a
+# What an app is. An app is one module in apps/ with a manifest line, or a
+# package (packages.py) whose main.py has it all but that line, and a
 # class Main(appkit.App); the shell (shell.py) loads it when it is first
 # shown, gives it a pane (a 750x1334 buffer) and calls the methods below.
 #
@@ -38,6 +39,7 @@
 import os
 
 import bus
+import packages
 
 W, H = 750, 1334
 
@@ -218,8 +220,12 @@ def manifest(path):
 
 
 def installed():
-    """{name: manifest} of the modules in apps/ that have a manifest."""
+    """{name: manifest} of the modules in apps/ that have a manifest, and of
+    the packages that are apps. The system's own come first."""
     out = {}
+    packages.scan()
+    for p in packages.installed("app"):
+        out[p.name] = {"title": p.title, "color": p.color, "package": p}
     d = app_dir()
     try:
         names = sorted(os.listdir(d))

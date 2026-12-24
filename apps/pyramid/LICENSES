@@ -1,0 +1,49 @@
+LOST PYRAMID
+
+The game: MIT, Copyright (c) 2026 Martin Fischer.
+
+What it shows:
+
+- Stone, plaster, sand, cat, lion, vases, pot, chest, rubble, skies: Poly
+  Haven (https://polyhaven.com), CC0
+- Hieroglyphs drawn with Noto Sans Egyptian Hieroglyphs, SIL Open Font
+  License 1.1, Copyright 2022 The Noto Project Authors
+  (https://github.com/notofonts/egyptian-hieroglyphs)
+- Letters drawn with Cinzel, SIL Open Font License 1.1, Copyright 2020 The
+  Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
+- Everything else is made for the game
+
+bin/lib/ holds unchanged libraries of Alpine Linux 3.22 and one driver:
+
+- libvulkan_powervr_mesa.so: Mesa, Orchard's fork
+  (https://github.com/OrchardLinux/mesa, 73b2de939592), MIT, its authors
+- ld-musl-aarch64.so.1: musl, MIT, Copyright (c) 2005-2020 Rich Felker, et al.
+- libdrm.so.2: MIT, its authors
+- libz.so.1: zlib licence, (C) 1995-2024 Jean-loup Gailly and Mark Adler
+- libzstd.so.1: BSD 3-clause, Copyright (c) Meta Platforms, Inc. and affiliates
+  (https://github.com/facebook/zstd/blob/dev/LICENSE)
+- libvulkan.so.1, libSPIRV-Tools.so: Apache License 2.0, The Khronos Group Inc.
+  (https://www.apache.org/licenses/LICENSE-2.0)
+- libstdc++.so.6, libgcc_s.so.1: GPL 3 with the GCC Runtime Library Exception,
+  Free Software Foundation (https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html;
+  source: https://gcc.gnu.org)
+
+MIT:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

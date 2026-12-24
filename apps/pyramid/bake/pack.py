@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as nd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-B = HERE + "/../../build/pyramid"
+B = HERE + "/../../../build/pyramid"
 HIERO = "/System/Library/Fonts/Supplemental/NotoSansEgyptianHieroglyphs-Regular.ttf"
 entries = []
 

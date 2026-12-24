@@ -2,8 +2,8 @@
 # a good map, but it does not say where you are; every diamond found opens the
 # way to a larger pyramid.
 #
-# The game itself is a program of its own (pyramid/, in C), because it draws
-# with the phone's GPU: it lies on /data (pyramid/push.sh puts it there), and
+# The game itself is a program of its own (src/, in C), because it draws
+# with the phone's GPU: it is part of the package (bin/, data/), and
 # shows its pictures on the screen and reads the fingers directly. This module
 # is its stand-in at the arcade: it starts it, tells it when to pause, plays
 # its vibrations, and keeps the score.
@@ -20,11 +20,8 @@ import fbdev
 import soundtrack
 from gamekit import W, H, text_center, neon_text
 
-NAME = "LOST PYRAMID"
-TAG = "3D labyrinth"
-ACCENT = 0xFFB43C
 MUSIC = "tomb"
-DIR = "/data/pyramid"
+DIR = __file__.rsplit("/", 1)[0]
 CTL = "/run/pyramid.ctl"
 OUT = "/run/pyramid.out"
 LOG = "/run/pyramid.log"
@@ -49,7 +46,7 @@ class Game:
         self.level = 0
         self.over = False
         self.gone = False        # the program has ended: back to the menu
-        self.missing = not _there(DIR + "/run.sh")
+        self.missing = not _there(DIR + "/bin/run.sh")
         self.state = "play"
         self.sent = None
         self.sent_at = 0
@@ -62,9 +59,8 @@ class Game:
             os.remove(OUT)
         except OSError:
             pass
-        os.system("PYRAMID_FX=%s setsid %s/run.sh -pak %s/pyramid.pak >%s 2>&1 </dev/null &"
-                  % (",".join(n[4:] if n.startswith("pyr_") else "-" if "pyr_" + n in soundtrack.FX else n
-                              for n in soundtrack.FX), DIR, DIR, LOG))
+        os.system("PYRAMID_FX=%s setsid %s/bin/run.sh -pak %s/data/pyramid.pak >%s 2>&1 </dev/null &"
+                  % (",".join(soundtrack.names()), DIR, DIR, LOG))
         self.started = time.ticks_ms()
 
     def say(self, state):
@@ -138,9 +134,9 @@ class Game:
         preview(fb, 0, 0, W, H, 0.0)
         if self.missing:
             fb.blend(0, 0, W, H, 0x05030F, 150)
-            neon_text(fb, NAME, 420, ACCENT, 7)
-            text_center(fb, "THE GAME IS NOT ON THIS PHONE YET", 540, 0xF0F4FA, 2)
-            text_center(fb, "PYRAMID/PUSH.SH PUTS IT THERE", 580, 0xF0F4FA, 2)
+            neon_text(fb, "LOST PYRAMID", 420, 0xFFB43C, 7)
+            text_center(fb, "ITS PROGRAM IS NOT IN THE PACKAGE", 540, 0xF0F4FA, 2)
+            text_center(fb, "TOOLS/APP.SH INSTALL PYRAMID", 580, 0xF0F4FA, 2)
 
 
 # a game left running by an app that is no more: it may go

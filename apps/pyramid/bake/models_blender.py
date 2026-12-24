@@ -3,8 +3,8 @@
 import bpy, os, numpy as np, mathutils
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-A = HERE + "/../../build/pyramid/assets/models"
-OUT = HERE + "/../../build/pyramid/baked"
+A = HERE + "/../../../build/pyramid/assets/models"
+OUT = HERE + "/../../../build/pyramid/baked"
 # name in the game, model, triangles, height in metres (0: as it is)
 LIST = [("cat", "concrete_cat_statue", 2800, 0.95), ("lion", "lion_head", 1500, 0.34), ("vase1", "brass_vase_01", 1200, 0.42),
         ("vase3", "brass_vase_03", 1300, 0.40), ("pot", "planter_pot_clay", 800, 0.26),

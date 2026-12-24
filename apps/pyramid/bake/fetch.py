@@ -3,7 +3,7 @@
 font (Cinzel, OFL) into build/pyramid/assets."""
 import json, os, sys, urllib.request
 
-OUT = os.path.join(os.path.dirname(__file__), "../../build/pyramid/assets")
+OUT = os.path.join(os.path.dirname(__file__), "../../../build/pyramid/assets")
 UA = {"User-Agent": "asset-fetch/1.0"}
 TEX = {  # name: resolution
     "sandstone_cracks": "2k", "sandstone_blocks_04": "2k", "worn_rock_natural_01": "2k", "dense_sand": "2k",

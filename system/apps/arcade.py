@@ -1,13 +1,12 @@
-# The Arcade app: a menu of the games with live previews, and the frame loop,
-# pause and game-over screens around whichever game runs.
+# The Arcade app: a menu of the installed games with live previews, and the
+# frame loop, pause and game-over screens around whichever game runs.
 #
-#   NEBULA STRIKE  sci-fi shooter    (game_nebula.py)
-#   PRISM BREAK    neon breakout     (game_prism.py)
-#   HIGH ROAD      mountain driving  (game_drive.py)
-#   LOST PYRAMID   3D labyrinth      (game_pyramid.py)
-#   FRUIT MUNCH    orchard picking   (game_orchard.py)
+# The games are packages (packages.py, kind "game"): what is in /data/apps is
+# in the menu. docs/games.md says what a game has to have. One that fails, in
+# its preview or in play, loses its own card and nothing else: the card says
+# what happened, and a tap on it tries again.
 #
-# LOST PYRAMID is a program of its own that draws on the screen by itself
+# A game may be a program of its own that draws on the screen by itself
 # (`external`): while it plays, this app draws nothing and only talks to it.
 #
 # While a game runs, the app is fullscreen: every touch is the game's (no
@@ -18,30 +17,24 @@
 APP = {"title": "Arcade", "color": 0xFF2B8A}
 
 import math
+import sys
 import time
 
 import appkit
 import fbdev
 import gamekit
+import packages
 import soundtrack
 from gamekit import W, H, clamp, mix, scale, neon_text, text_center, uniform
-
-import game_nebula
-import game_prism
-import game_drive
-import game_pyramid
-import game_orchard
-
-GAMES = (game_nebula, game_prism, game_drive, game_pyramid, game_orchard)
 
 BG0, BG1 = 0x05030F, 0x120626
 FG = 0xF0F4FA
 DIM = 0x8A84A8
 
 CARD_X, CARD_W = 32, W - 64
-CARD_Y0, CARD_GAP = 206, 16
-CARD_H = min(318, (H - CARD_Y0 - 14) // len(GAMES) - CARD_GAP)
-PREV_H = CARD_H - 122
+CARD_Y0, CARD_H, CARD_GAP = 206, 296, 18
+PREV_W, PREV_H = CARD_W - 28, 174
+FOOT = 60                   # below the last card: the page dots
 PAUSE = (W - 62, 62, 40)    # pause button: centre and radius
 
 # Frames cost power: a core that is busy two thirds of the time runs at its
@@ -50,6 +43,7 @@ PAUSE = (W - 62, 62, 40)    # pause button: centre and radius
 # a buffer of its own, stops moving when nobody has touched it for a while,
 # and the pause and game-over screens are drawn once.
 MENU_MS = 33                # menu frame interval (30 fps)
+SCROLL_MS = 16              # ... while it scrolls
 MENU_IDLE_S = 20            # the menu stands still after this long untouched
 PULSE_MS = 150              # game over with a new best: the line pulses,
 PULSE_S = 8                 # for this long
@@ -72,16 +66,22 @@ class Main(appkit.App):
         self.best = self.kit.best = gamekit.Best()      # the games may keep more than a score in it
         self.mode = "menu"          # menu, play, pause, over
         self.game = None
-        self.idx = 0
+        self.games = []             # the packages, a card each
+        self.mods = {}              # name: its module, once loaded
+        self.failed = {}            # name: what went wrong
+        self.current = None         # the package being played
         self.t = 0.0
         self.last = time.ticks_ms()
         self.new_best = False
-        self.loading = None         # game index being started
         self.screen = ctx.screen    # the real screen: shows the loading frame
         self.stars = [[uniform(0, W), uniform(0, H), uniform(10, 60)] for _ in range(70)]
         self.buttons = []
-        self.cards = [(CARD_X, CARD_Y0 + i * (CARD_H + CARD_GAP), CARD_W, CARD_H) for i in range(len(GAMES))]
+        self.scroll = 0.0           # how far down the menu is
+        self.speed = 0.0            # ... and how fast it runs on, px/s
+        self.scrolled = time.ticks_add(time.ticks_ms(), -10000)     # when it last moved
+        self.grab = None            # a finger on the menu: [y, the scroll then, it scrolls, last y, when]
         self.backdrop = None        # the menu's sky and lights, drawn once
+        self.stage = None           # a preview is drawn here, then put on its card
         self.drawn = None           # the mode of the frame in the buffer
         self.final = False          # ... and whether that frame is the last one
         self.over_at = 0            # ticks_ms when the game ended
@@ -105,18 +105,67 @@ class Main(appkit.App):
         return self.game is not None    # a game in progress is not unloaded
 
     def open(self):
+        self.look()
         self.subscribe("volume", self.on_volume)
+        self.subscribe("packages", self.on_packages)
+
+    # ------------------------------------------------------------ the games
+    def look(self):
+        """The games there are now."""
+        games = sorted(packages.installed("game"), key=lambda p: p.title)
+        if games == self.games:
+            return
+        for p in self.games:
+            if p not in games:          # gone, or installed anew
+                self.mods.pop(p.name, None)
+                self.failed.pop(p.name, None)
+        self.games = games
+        self.scroll = min(self.scroll, self.depth)
+        if self.backdrop is not None:
+            self.backdrop.close()
+            self.backdrop = None
+        self.poke()
+
+    def on_packages(self, n):
+        if self.game is None:
+            self.look()                 # else when the game is over
+
+    @property
+    def depth(self):
+        """How far the menu can scroll."""
+        return max(0, CARD_Y0 + len(self.games) * (CARD_H + CARD_GAP) + FOOT - H)
+
+    def card_y(self, i):
+        return CARD_Y0 + i * (CARD_H + CARD_GAP) - int(self.scroll)
+
+    def module(self, p):
+        """A game's module, or None if it does not load."""
+        mod = self.mods.get(p.name)
+        if mod is None and p.name not in self.failed and not p.error:
+            try:
+                mod = self.mods[p.name] = packages.load(p)
+            except Exception as e:
+                self.fail(p, e)
+        return mod
+
+    def fail(self, p, e):
+        print("game %s failed:" % p.name)
+        sys.print_exception(e)
+        self.failed[p.name] = ("%s: %s" % (type(e).__name__, e)).upper()
+        self.mods.pop(p.name, None)
+        packages.forget(p.name)         # the next try reads it again
 
     def enter(self):
         self.poke()
 
     def close(self):
         self.leave()
-        if hasattr(self.game, "close"):
-            self.game.close()
-        if self.backdrop is not None:
-            self.backdrop.close()
-            self.backdrop = None
+        self.end_game()
+        for name in ("backdrop", "stage"):
+            fb = getattr(self, name)
+            if fb is not None:
+                fb.close()
+                setattr(self, name, None)
 
     def wait_ms(self):
         every = self.interval()
@@ -127,7 +176,41 @@ class Main(appkit.App):
         self.kit.touch.follow(touch.points)
         self.kit.points = touch.points      # ... or all of them, for two thumbs
         self.poke()
-        return False
+        return self.mode == "menu" and self.drag(touch)
+
+    def drag(self, touch):
+        """A finger on the menu. True once it scrolls: the swipe is ours."""
+        now = time.ticks_ms()
+        g = self.grab
+        if not touch.down or touch.y is None:
+            self.grab = None
+            if g is None or not g[2]:
+                return False
+            if time.ticks_diff(now, g[4]) > 80:
+                self.speed = 0.0        # it rested before it left
+            return True
+        y = touch.y
+        if g is None:
+            self.grab = [y, self.scroll, False, y, now, touch.x]
+            self.speed = 0.0
+            return False
+        dy = y - g[0]
+        if not g[2]:
+            # the edges' panes keep their swipes: from the very top and
+            # bottom, and where the menu has no way to go
+            if abs(dy) < 12 or abs(dy) <= abs(touch.x - g[5]) or not CARD_Y0 - 60 < g[0] < H - 70:
+                return False
+            end = (dy > 0 and g[1] <= 0) or (dy < 0 and g[1] >= self.depth)
+            if end and time.ticks_diff(now, self.scrolled) > 700:
+                return False                # (but a hurried scroll that is at its end opens nothing)
+            g[2] = True
+        dt = time.ticks_diff(now, g[4])
+        if dt > 0 and y != g[3]:
+            self.speed = 0.6 * self.speed + 0.4 * (g[3] - y) * 1000 / dt
+            g[3], g[4] = y, now
+        self.scroll = clamp(g[1] - dy, 0, self.depth)
+        self.scrolled = now
+        return True
 
     def on_button(self, name, kind):
         if name == "home" and self.mode == "play":
@@ -169,29 +252,46 @@ class Main(appkit.App):
         if self.mode == "play":
             return 25 if self.external else 16
         if self.mode == "menu":
-            return MENU_MS
+            return SCROLL_MS if self.speed or (self.grab and self.grab[2]) else MENU_MS
         return PULSE_MS if self.drawn == self.mode else 1
 
     def poke(self):
         """Somebody is here (a touch, the pane came into view): the menu moves."""
         self.touched = time.ticks_ms()
 
-    def start(self, i):
-        self.idx = i
-        mod = GAMES[i]
+    def start(self, p):
+        self.current = p
         # the first start renders the game's art: show a frame that says so
-        self.loading = i
         self.draw_loading()
         if self.screen is not None:
             self.screen.blit(self.fb, 0, 0)
             self.screen.show()
-        self.game = mod.Game(self.fb, self.kit)
-        self.loading = None
+        self.end_game()
+        self.failed.pop(p.name, None)
+        mod = self.module(p)
+        if mod is None:
+            self.to_menu()
+            return
+        soundtrack.use(p.name, p.info.get("sounds", ()))
+        try:
+            self.game = mod.Game(self.fb, self.kit)
+        except Exception as e:
+            self.fail(p, e)
+            self.to_menu()
+            return
         self.mode = "play"
         self.new_best = False
         self.kit.touch = gamekit.Touch()
         self.kit.shake = gamekit.Shake()
         self.last = time.ticks_ms()
+
+    def end_game(self):
+        g, self.game = self.game, None
+        if hasattr(g, "close"):
+            try:
+                g.close()
+            except Exception as e:
+                sys.print_exception(e)
 
     @property
     def external(self):
@@ -213,13 +313,12 @@ class Main(appkit.App):
     def to_menu(self):
         self.mode = "menu"
         if getattr(self.game, "external", False):
-            self.best.submit(GAMES[self.idx].NAME, self.game.score)    # it has no game-over screen here
-        if hasattr(self.game, "close"):
-            self.game.close()
-        self.game = None
+            self.best.submit(self.current.title, self.game.score)    # it has no game-over screen here
+        self.end_game()
         self.kit.buzz.stop()
         self.kit.shake = gamekit.Shake()
         self.music()
+        self.look()
 
     def music(self):
         """The soundtrack plays while a game is being played, and stops with
@@ -229,7 +328,7 @@ class Main(appkit.App):
         now = time.ticks_ms()
         if self.mode == "play":
             g = self.game
-            track = g.music() if hasattr(g, "music") else getattr(GAMES[self.idx], "MUSIC", None)
+            track = g.music() if hasattr(g, "music") else getattr(self.mods.get(self.current.name), "MUSIC", None)
         elif self.mode == "over" and time.ticks_diff(now, self.over_at) < 1200:
             track = self.music_on         # the last sounds ring out
         if track:
@@ -245,9 +344,9 @@ class Main(appkit.App):
         if x is None or y is None:
             return
         if self.mode == "menu":
-            for i, (cx, cy, cw, ch) in enumerate(self.cards):
-                if cx <= x <= cx + cw and cy <= y <= cy + ch:
-                    self.start(i)
+            for i, p in enumerate(self.games):
+                if CARD_X <= x <= CARD_X + CARD_W and 0 <= y - self.card_y(i) <= CARD_H and not p.error:
+                    self.start(p)
                     return
         elif self.external:
             return                      # its fingers are its own
@@ -257,7 +356,11 @@ class Main(appkit.App):
                 self.pause()
                 self.kit.buzz.stop()
             elif hasattr(self.game, "tap"):
-                self.game.tap(x, y)     # a game that is played by tapping
+                try:
+                    self.game.tap(x, y)     # a game that is played by tapping
+                except Exception as e:
+                    self.fail(self.current, e)
+                    self.to_menu()
         else:
             for bx, by, bw, bh, act in self.buttons:
                 if bx <= x <= bx + bw and by <= y <= by + bh:
@@ -265,7 +368,7 @@ class Main(appkit.App):
                         self.mode = "play"
                         self.last = time.ticks_ms()
                     elif act == "retry":
-                        self.start(self.idx)
+                        self.start(self.current)
                     else:
                         self.to_menu()
                     return
@@ -274,6 +377,16 @@ class Main(appkit.App):
     def tick(self):
         """Advance and draw one frame. Returns False if the buffer already
         holds what there is to see (see `still`)."""
+        try:
+            return self.frame()
+        except Exception as e:
+            if self.game is None:
+                raise                   # not a game's doing
+            self.fail(self.current, e)
+            self.to_menu()
+            return False
+
+    def frame(self):
         now = time.ticks_ms()
         kit = self.kit
         kit.buzz.tick()
@@ -307,7 +420,7 @@ class Main(appkit.App):
                 self.over_at = now
                 if hasattr(g, "banner"):
                     g.banner = 0.0
-                self.new_best = self.best.submit(GAMES[self.idx].NAME, g.score)
+                self.new_best = self.best.submit(self.current.title, g.score)
                 kit.buzz.stop()
         else:
             kit.shake = gamekit.Shake()
@@ -334,20 +447,31 @@ class Main(appkit.App):
 
     # ----------------------------------------------------------------- menu
     def draw_backdrop(self):
-        bg = fbdev.FB(None, W, H)
-        bg.gradient(0, 0, W, H, BG0, BG1)
+        """As high as the menu is long: it scrolls with the cards."""
+        h = H + self.depth
+        bg = fbdev.FB(None, W, h)
+        bg.gradient(0, 0, W, h, BG0, BG1)
         bg.glow(W // 2, 120, 330, 0x3A0A50, 130)
         # each card's light, which shows around the card and between the cards
-        for (x, y, w, h), mod in zip(self.cards, GAMES):
-            bg.glow(x + w // 2, y + h // 2, int(w * 0.42), scale(mod.ACCENT, 0.3), 85)
+        for i, p in enumerate(self.games):
+            y = CARD_Y0 + i * (CARD_H + CARD_GAP)
+            bg.glow(CARD_X + CARD_W // 2, y + CARD_H // 2, int(CARD_W * 0.42), scale(p.color, 0.3), 85)
         return bg
 
     def draw_menu(self, dt):
         fb = self.fb
         t = self.t
+        if self.speed and not self.grab:
+            self.scroll = clamp(self.scroll + self.speed * dt, 0, self.depth)
+            self.scrolled = time.ticks_ms()
+            self.speed *= math.exp(-3.5 * dt)
+            if abs(self.speed) < 20 or self.scroll in (0, self.depth):
+                self.speed = 0.0
         if self.backdrop is None:
             self.backdrop = self.draw_backdrop()
-        fb.blit(self.backdrop, 0, 0)
+            self.stage = self.stage or fbdev.FB(None, PREV_W, PREV_H)
+        top = int(self.scroll)
+        fb.blit(self.backdrop, 0, 0, 0, 0, top, W, H)
         for s in self.stars:
             s[1] += s[2] * dt
             if s[1] > H:
@@ -355,32 +479,60 @@ class Main(appkit.App):
                 s[0] = uniform(0, W)
             b = int(60 + s[2] * 2)
             fb.rect(int(s[0]), int(s[1]), 2, 2, (b << 16) | (b << 8) | min(255, b + 50))
-        # title, its colour drifting between two of the games' accents
-        k = (math.sin(t * 0.8) + 1) / 2
-        col = mix(0xFF2B8A, 0x22E1FF, k)
-        neon_text(fb, "ARCADE", 64, col, 11)
-        text_center(fb, "%d GAMES IN YOUR POCKET" % len(GAMES), 168, DIM, 2)
-        for i, mod in enumerate(GAMES):
-            self.draw_card(fb, i, mod, t)
+        if top < 200:
+            # title, its colour drifting between two of the games' accents
+            k = (math.sin(t * 0.8) + 1) / 2
+            col = mix(0xFF2B8A, 0x22E1FF, k)
+            neon_text(fb, "ARCADE", 64 - top, col, 11)
+            n = len(self.games)
+            text_center(fb, "%d GAMES IN YOUR POCKET" % n if n > 1 else "ONE GAME IN YOUR POCKET" if n else
+                        "NO GAMES YET", 168 - top, DIM, 2)
+        if not self.games:
+            text_center(fb, "TOOLS/APP.SH INSTALL PUTS THEM HERE", 620, DIM, 2)
+        room = True                     # one module a frame: the first frame is up at once
+        for i, p in enumerate(self.games):
+            y = self.card_y(i)
+            if y > H or y + CARD_H < 0:
+                continue
+            if room and p.name not in self.mods and p.name not in self.failed and not p.error:
+                room = False
+                self.module(p)
+            self.draw_card(fb, i, p, y, t)
 
-    def draw_card(self, fb, i, mod, t):
-        x, y, w, h = self.cards[i]
-        acc = mod.ACCENT
+    def draw_card(self, fb, i, p, y, t):
+        x, w, h = CARD_X, CARD_W, CARD_H
+        acc = p.color
+        wrong = p.error or self.failed.get(p.name)
+        mod = self.mods.get(p.name)
         # the card's rim breathes (its light behind is part of the backdrop)
         pulse = 0.5 + 0.5 * math.sin(t * 2 + i * 2.1)
         fb.rrect(x, y, w, h, 30, mix(acc, 0x000000, 0.7 - 0.3 * pulse))
         fb.rrect(x + 3, y + 3, w - 6, h - 6, 27, 0x0C0A1C)
         # live preview, inset
-        px, py, pw, ph = x + 14, y + 14, w - 28, PREV_H
-        mod.preview(fb, px, py, pw, ph, t + i * 1.7)
-        fb.frame(px, py, pw, ph, scale(acc, 0.6), 2)
+        px, py = x + 14, y + 14
+        stage = self.stage
+        stage.fill(0x05030F)
+        if mod is not None and not wrong:
+            try:
+                mod.preview(stage, 0, 0, PREV_W, PREV_H, t + i * 1.7)
+            except Exception as e:
+                self.fail(p, e)
+        elif wrong:
+            text_center(stage, "THIS GAME IS BROKEN" if not p.error else "THIS GAME CANNOT RUN HERE",
+                        PREV_H // 2 - 40, 0xFF5A6E, 3, PREV_W // 2)
+            for k in range(2):
+                text_center(stage, wrong[k * 40:k * 40 + 40], PREV_H // 2 + 6 + k * 26, DIM, 2, PREV_W // 2)
+        fb.blit(stage, px, py)
+        fb.frame(px, py, PREV_W, PREV_H, scale(acc, 0.6), 2)
         # name, tagline, best score, play pill
-        fb.text(mod.NAME, x + 26, y + PREV_H + 26, FG, 4)
-        fb.text(mod.TAG.upper(), x + 28, y + PREV_H + 68, scale(acc, 0.9), 2)
-        best = self.best.get(mod.NAME)
+        fb.text(p.title, x + 26, y + PREV_H + 32, FG, 4)
+        fb.text(p.info.get("tag", "").upper(), x + 28, y + PREV_H + 74, scale(acc, 0.9), 2)
+        best = self.best.get(p.title)
         if best:
-            fb.text("BEST %d" % best, x + 28, y + PREV_H + 90, DIM, 2)
-        bx, by = x + w - 150, y + PREV_H + 32
+            fb.text("BEST %d" % best, x + 28, y + PREV_H + 96, DIM, 2)
+        if p.error:
+            return
+        bx, by = x + w - 150, y + PREV_H + 36
         fb.rrect(bx, by, 124, 58, 29, acc)
         fb.rrect(bx + 3, by + 3, 118, 52, 26, mix(acc, 0x000000, 0.25))
         fb.tri(bx + 50, by + 15, bx + 50, by + 43, bx + 76, by + 29, FG)
@@ -406,7 +558,7 @@ class Main(appkit.App):
     def draw_pause(self):
         fb = self.fb
         fb.blend(0, 0, W, H, 0x05030F, 175)
-        acc = GAMES[self.idx].ACCENT
+        acc = self.current.color
         neon_text(fb, "PAUSED", 430, acc, 9)
         text_center(fb, "SCORE %d" % self.game.score, 540, DIM, 3)
         self.buttons = []
@@ -416,22 +568,22 @@ class Main(appkit.App):
     def draw_over(self):
         fb = self.fb
         fb.blend(0, 0, W, H, 0x05030F, 190)
-        mod = GAMES[self.idx]
+        p = self.current
         neon_text(fb, "GAME OVER", 330, 0xFF2B5A, 8)
-        text_center(fb, mod.NAME, 430, DIM, 3)
+        text_center(fb, p.title, 430, DIM, 3)
         neon_text(fb, "%d" % self.game.score, 500, FG, 8, glow=False)
         if self.new_best:
             k = 0.6 + 0.4 * math.sin(self.t * 6) if self.pulsing else 1.0
             neon_text(fb, "NEW BEST!", 600, scale(0xFFD23F, k), 5)
         else:
-            text_center(fb, "BEST %d" % self.best.get(mod.NAME), 610, DIM, 3)
+            text_center(fb, "BEST %d" % self.best.get(p.title), 610, DIM, 3)
         self.buttons = []
-        self.button("PLAY AGAIN", 720, mod.ACCENT, "retry")
+        self.button("PLAY AGAIN", 720, p.color, "retry")
         self.button("MENU", 860, 0x5A5470, "menu")
 
     def draw_loading(self):
         fb = self.fb
-        mod = GAMES[self.loading]
+        p = self.current
         fb.gradient(0, 0, W, H, BG0, BG1)
-        neon_text(fb, mod.NAME, H // 2 - 60, mod.ACCENT, 5)
+        neon_text(fb, p.title, H // 2 - 60, p.color, 5)
         text_center(fb, "LOADING", H // 2 + 20, DIM, 3)

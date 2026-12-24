@@ -22,21 +22,19 @@
 #   drops     S spread, R rapid, H shield, M homing missiles, D wingmen,
 #             B an extra bomb
 #
-# Everything that flies is a 3D model (nebula_art.py); space, its nebulae
-# and planets are made by nebula_sky.py.
+# Everything that flies is a 3D model (art.py); space, its nebulae
+# and planets are made by sky.py.
 import math
 
 from array import array
 import gamekit
-import nebula_art as art
-import nebula_sky
 from gamekit import (W, H, Particles, Sparks, Floaters, clamp, hsv, mix, rnd, scale,
                      text_center, uniform, neon_text)
 
-NAME = "NEBULA STRIKE"
-TAG = "Sci-fi shooter"
-ACCENT = 0x22E1FF
-MUSIC = "nebula"     # the arcade plays this track (music.py), see Game.music
+from . import art
+from . import sky as sky_
+
+MUSIC = "nebula"     # the arcade plays this track (sound.py), see Game.music
 
 CYAN = 0x22E1FF
 PINK = 0xFF2BD6
@@ -62,7 +60,7 @@ WARP_T = 5.2                    # seconds a jump takes; the sector changes in th
 ORBS = 24                       # sparks along a jump's way
 STEPS = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)     # ... and the notes they ring, one after the other
 
-SECTORS = [s[0] for s in nebula_sky.SECTORS]
+SECTORS = [s[0] for s in sky_.SECTORS]
 BOSSES = ("LEVIATHAN", "HYDRA", "OVERMIND", "AURORA")
 # per comeback, the bosses change colour: (main, glow, accent)
 BOSS_TINTS = ((0xFF2BA0, 0x400828, CYAN), (0x22E1FF, 0x083048, GOLD), (0xFFD23F, 0x403008, PINK),
@@ -131,7 +129,7 @@ class Game:
         self.fb = fb
         self.kit = kit
         if _sky[0] is None:
-            _sky[0] = nebula_sky.Sky()
+            _sky[0] = sky_.Sky()
         self.sky = _sky[0]
         self.reset()
 
@@ -141,7 +139,7 @@ class Game:
         if sky.sector != 0:
             sky.begin(0)
             sky.show()
-        for b, spec in zip(sky.bodies, nebula_sky.SECTORS[0][2]):
+        for b, spec in zip(sky.bodies, sky_.SECTORS[0][2]):
             b[1], b[2] = spec["x"] * W, float(spec["y"])
         self.px, self.py = W / 2, H - 300.0
         self.pvx = 0.0

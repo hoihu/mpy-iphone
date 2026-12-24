@@ -1,0 +1,15 @@
+{
+  "name": "nebula",
+  "title": "NEBULA STRIKE",
+  "tag": "Sci-fi shooter",
+  "kind": "game",
+  "version": "1.0.0",
+  "api": 1,
+  "color": "22E1FF",
+  "sounds": [
+    "pew", "hit", "pop", "blast", "kaboom", "hurt", "nova", "missile", "alarm", "warp", "power",
+    "lost", "boom", "tink", "comm", "charge", "beam", "flame", "dive", "arm", "rock", "shot",
+    "roar", "shieldup", "sos", "rescue", "launch", "mult", "fanfare", "coin", "oneup", "shatter",
+    "zap", "gems", "bip"
+  ]
+}

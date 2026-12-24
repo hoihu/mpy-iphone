@@ -1,9 +1,11 @@
-# The arcade's sound: the loops and the effects of music.py, mixed and played
-# by a process of its own, so that a game's frames never wait for the sound
-# and the sound never stutters with them.
+# The games' sound: the music and the effects of a package (its sound.py),
+# mixed and played by a process of its own, so that a game's frames never
+# wait for the sound and the sound never stutters with them.
 #
 #   import soundtrack
-#   soundtrack.play("neon")       # start the music, or keep it going: call this
+#   soundtrack.use("nebula", names)       # whose sounds, and which effects: the
+#                                 # "sounds" of its app.json (the arcade does this)
+#   soundtrack.play("nebula")     # start the music, or keep it going: call this
 #                                 # at least every two seconds while it should play
 #   soundtrack.play("boss")       # another track: the one playing fades into it
 #   soundtrack.fx("chime", 0.6, 7)        # an effect now: how loud (0..1), and
@@ -19,11 +21,11 @@
 # Effects sound only while the music plays: they are the player's too.
 #
 # The player (this file run as a script) renders the track, those that go
-# with it and the game's effects (music.TRACKS, music.KITS); the tracks are
-# kept as 48 kHz mono samples under /data/var/cache. It writes to the
-# speaker through alsa, 10 ms at a time, and follows two files:
-#   CTL  the volume and the track to play, rewritten by play() as a sign of
-#        life. Two seconds old, it means the game is gone (paused, left,
+# with it and the game's effects; the tracks are kept as 48 kHz mono samples
+# under /data/var/cache. It writes to the speaker through alsa, 10 ms at a
+# time, and follows two files:
+#   CTL  the volume, the package and the track to play, rewritten by play() as
+#        a sign of life. Two seconds old, it means the game is gone (paused, left,
 #        crashed): the player fades out and ends, which also frees the
 #        speaker for the Sound page.
 #   FXF  the effects asked for, four bytes each, appended by fx() and loop()
@@ -39,7 +41,7 @@ import sys
 import time
 
 RATE = 48000
-CTL = "/run/soundtrack.ctl"       # "volume track"; its age is the game's pulse
+CTL = "/run/soundtrack.ctl"       # "volume package track"; its age is the game's pulse
 FXF = "/run/soundtrack.fx"        # effects: (sound, loudness, pitch, slot) each
 ALIVE = "/run/soundtrack.alive"   # touched by the player while it runs
 LOG = "/run/soundtrack.log"
@@ -51,20 +53,12 @@ XFADE = 40                        # chunks from one track into the next
 RAMP = 100                        # the volume's way per chunk (4096ths): 0.4 s for all of it
 VOICES = 12                       # effects at a time
 SLOTS = 3                         # ... and sounds that go on
-# The effects, by number (music.SOUNDS makes them)
-FX = ("bip", "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "clear",
-      "pew", "hit", "pop", "blast", "kaboom", "hurt", "nova", "missile", "alarm", "warp",
-      "crash", "bump", "gate", "whoosh", "thunder", "engine", "skid", "siren",
-      "tick", "paper", "cloth", "slide", "hop", "land", "step", "splash", "click", "bow", "thunk", "spikes",
-      "swing", "chop", "pyr_flame", "rumble", "roll", "hiss", "skitter", "bite", "squish", "ouch", "dead", "gem", "eye", "won", "crackle", "pyr_coin",
-      "glass", "marimba", "pluck", "vibe", "musicbox", "blip", "drop", "crack", "zap", "bumper",
-      "coin", "gems", "portal", "shield", "bad", "shatter", "oneup",
-      "comm", "charge", "beam", "flame", "dive", "arm", "rock", "shot", "roar", "shieldup", "sos",
-      "rescue", "launch", "mult", "fanfare",
-      "plop", "chomp", "spit", "splat", "hawk", "snip", "caw", "burp", "fire")
-_IDS = {}
-for _i, _n in enumerate(FX):
-    _IDS[_n] = _i
+
+
+def numbered(names):
+    """The effects of a game in the order of their numbers: its app.json's
+    "sounds", and the volume's beep in any case."""
+    return list(names) + ([] if "bip" in names else ["bip"])
 
 
 # --- for the game ------------------------------------------------------------
@@ -88,6 +82,8 @@ def _age(path):
 _step = None                      # the volume: 0 (off) .. 10
 _spawned = -1e9
 _on = False                       # the music is asked for: effects go out
+_game = None                      # whose sounds: a package's name,
+_ids = {}                         # ... and its effects' numbers
 _fxf = None
 _rec = bytearray(4)
 _sent = [None] * (SLOTS + 1)      # per slot: what loop() said last, and when
@@ -138,13 +134,28 @@ def playing():
     return a is not None and a < 3
 
 
-def play(track="neon"):
+def use(game, names):
+    """From now on play(), fx() and loop() mean this package's sounds; names
+    are the effects it uses."""
+    global _game
+    _game = game
+    _ids.clear()
+    for i, n in enumerate(numbered(names)):
+        _ids[n] = i
+
+
+def names():
+    """The effects by number, for a program that writes to FXF itself."""
+    return sorted(_ids, key=lambda n: _ids[n])
+
+
+def play(track):
     """Start the music, keep it going (call at least every two seconds), or
     change the track."""
     global _spawned, _on
     g = gain()
     with open(CTL, "w") as f:
-        f.write("%d %s\n" % (g, track))
+        f.write("%d %s %s\n" % (g, _game, track))
     _on = g > 0
     now = time.time()
     if g <= 0 or playing() or now - _spawned < 2:
@@ -194,8 +205,8 @@ def _send(i, loud, pitch, slot):
 def fx(name, loud=1.0, pitch=0.0):
     """Play an effect now: loud 0..1, pitch in semitones from its own (up
     to 32 either way, in quarters)."""
-    if _on:
-        _send(_IDS[name], loud, pitch, 0)
+    if _on and name in _ids:
+        _send(_ids[name], loud, pitch, 0)
 
 
 def loop(slot, name, loud, pitch=0.0):
@@ -205,7 +216,9 @@ def loop(slot, name, loud, pitch=0.0):
     sound fades."""
     if not _on:
         return
-    key = _IDS[name] << 16
+    if name not in _ids:
+        return
+    key = _ids[name] << 16
     g = int(loud * 255)
     if g > 0:
         key |= (min(255, g) << 8) | min(255, max(0, 128 + round(pitch * 4)))
@@ -213,7 +226,7 @@ def loop(slot, name, loud, pitch=0.0):
     if key != _sent[slot] or time.ticks_diff(now, _sent_at[slot]) >= 200:
         _sent[slot] = key
         _sent_at[slot] = now
-        _send(_IDS[name], loud, pitch, slot)
+        _send(_ids[name], loud, pitch, slot)
 
 
 # --- the player --------------------------------------------------------------
@@ -232,12 +245,29 @@ def _cache_dir():
     return d
 
 
-def _track(music, name):
+class _Bank:
+    """What a package plays: its tracks, and its effects by number."""
+
+    def __init__(self, music, game):
+        import packages
+        self.game = game
+        self.tracks = {}
+        self.specs = []
+        p = packages.scan().get(game)
+        if p is None:
+            return
+        mod = packages.load(p, "sound")
+        self.tracks = mod.TRACKS
+        for n in numbered(p.info.get("sounds", ())):
+            self.specs.append(mod.SOUNDS.get(n) or music.SOUNDS[n])
+
+
+def _track(music, bank, name):
     """A track's samples: from the cache, or rendered and kept there."""
-    n = music.length(name)
+    n = music.length(bank.tracks[name])
     d = _cache_dir()
-    stem = "soundtrack-%s-" % name
-    path = "%s/%s%d.s16" % (d, stem, music.TRACKS[name][3])
+    stem = "soundtrack-%s.%s-" % (bank.game, name)
+    path = "%s/%s%d.s16" % (d, stem, bank.tracks[name][3])
     try:
         if os.stat(path)[6] == 2 * n:
             with open(path, "rb") as f:
@@ -247,11 +277,11 @@ def _track(music, name):
     except OSError:
         pass
     t0 = time.ticks_ms()
-    buf = music.render(name, lambda: _touch(ALIVE))
+    buf = music.render(bank.tracks[name], lambda: _touch(ALIVE))
     print("soundtrack: %s rendered in %d ms" % (name, time.ticks_diff(time.ticks_ms(), t0)))
     try:
         # in memory (no /data) only one of a game's levels is kept
-        level = "soundtrack-%s." % name.split(".")[0] if d == "/run" else stem
+        level = "soundtrack-%s.%s" % (bank.game, name.split(".")[0] + ".") if d == "/run" else stem
         for old in os.listdir(d):
             if old.startswith(stem) or old.startswith(level):
                 os.remove(d + "/" + old)      # an earlier version of it
@@ -264,14 +294,14 @@ def _track(music, name):
 
 
 def _wanted():
-    """(volume in 4096ths, track) as asked for, (0, None) if nobody asks
+    """(volume in 4096ths, (package, track)) as asked for, (0, None) if nobody asks
     any more, None if the file is just being written."""
     a = _age(CTL)
     if a is None or a >= 2.5:
         return 0, None
     try:
-        v, name = _read(CTL).split()
-        return int(v), name
+        v, game, name = _read(CTL).split()
+        return int(v), (game, name)
     except (AttributeError, ValueError):
         return None
 
@@ -291,9 +321,11 @@ def _run():
     out = bytearray(2 * CHUNK)        # ... and as it leaves
     one = 1.0
     steps = [int(4096 * 2 ** ((p - 128) / 48)) for p in range(256)]    # pitch byte to strike()'s step
-    ns = len(FX)
-    sounds = [None] * ns              # the effects of the game being played
-    slens = [0] * ns
+    bank = None                       # the package whose sounds are loaded
+    broken = None                     # ... and one whose are not to be had
+    ns = 0
+    sounds = []                       # its effects
+    slens = []
     v_id = [0] * VOICES               # effects sounding: which, where in it (-1: free),
     v_pos = [-1] * VOICES             # its pitch, loudness and when it began
     v_step = [0] * VOICES
@@ -305,8 +337,7 @@ def _run():
     l_gain = [0] * SLOTS
     l_to = [0] * SLOTS
     l_at = [0] * SLOTS
-    tracks = {}                       # name: samples, of the tracks loaded
-    kit = None                        # the game whose effects are made
+    tracks = {}                       # (package, track): samples, of those loaded
     cur = None                        # the one playing
     nxt = None                        # the one fading in over it
     xf = 0                            # ... and how far, in chunks
@@ -322,8 +353,12 @@ def _run():
             w = _wanted()
             if w is not None:
                 want, name = w
-            if name not in music.TRACKS:
+            if name is None:
                 want = 0
+            elif name == broken:
+                _touch(ALIVE)             # nothing to play, but no reason to be started again
+                time.sleep_ms(300)
+                continue
             now = int(time.time())
             if now != mark:
                 mark = now
@@ -341,10 +376,11 @@ def _run():
             else:
                 if name not in tracks:
                     tracks = None
-                    game = music.kit(name)
-                    if game != kit:               # another game: other effects
-                        for i in range(ns):
-                            sounds[i] = None
+                    fresh = bank is None or bank.game != name[0]
+                    if fresh:                     # another game: other effects
+                        bank = None
+                        ns = 0
+                        sounds = slens = None
                         for i in range(VOICES):
                             v_pos[i] = -1
                         for i in range(SLOTS):
@@ -352,20 +388,29 @@ def _run():
                             l_gain[i] = 0
                     gc.collect()
                     tracks = {}
-                    for t in music.TRACKS[name][4]:
-                        tracks[t] = memoryview(_track(music, t))
-                        _touch(ALIVE)
-                        gc.collect()
-                    if game != kit:
-                        kit = game
+                    try:
+                        if fresh:
+                            bank = _Bank(music, name[0])
+                            _touch(ALIVE)
+                        for t in bank.tracks[name[1]][4]:
+                            tracks[(name[0], t)] = memoryview(_track(music, bank, t))
+                            _touch(ALIVE)
+                            gc.collect()
+                    except Exception as e:        # a package that is broken stays silent
+                        sys.print_exception(e)
+                        broken = name
+                        bank = None
+                        cur = None
+                        tick = 0
+                        continue
+                    if fresh:
                         t0 = time.ticks_ms()
-                        for s in music.KITS[game]:
-                            i = _IDS[s]
-                            sounds[i] = music.sound(s)
-                            slens[i] = len(sounds[i]) // 2
+                        sounds = [music.sound(x) for x in bank.specs]
+                        slens = [len(x) // 2 for x in sounds]
+                        ns = len(sounds)
                         gc.collect()
                         print("soundtrack: %s, its effects made in %d ms"
-                              % (name, time.ticks_diff(time.ticks_ms(), t0)))
+                              % (name[0], time.ticks_diff(time.ticks_ms(), t0)))
                     while fxf.readinto(ev):
                         pass          # asked for meanwhile: too late now
                 cur = name
@@ -408,7 +453,7 @@ def _run():
             st = steps[ev[j + 2]]
             slot = ev[j + 3]
             j += 4
-            if i >= ns or sounds[i] is None:
+            if i >= ns or (name and name[0] != bank.game):
                 continue
             if slot == 0:
                 # a voice that is free, or else the one longest at it

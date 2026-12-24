@@ -5,7 +5,7 @@ but it does not say where you are. Find every diamond and a new, larger
 pyramid opens.
 
 The game is a program of its own, in C, drawn by the phone's GPU through
-Vulkan. `app/game_pyramid.py` starts it from the arcade.
+Vulkan. `main.py` starts it from the arcade.
 
 - 750x1334, held sideways, at about 41 frames a second on an iPhone 6.
 - Every pyramid is made up when you enter it: plan, traps, and its light,
@@ -55,15 +55,13 @@ gives one back. After the fifth you try another pyramid of the same size.
 ## Make and install
 
 ```sh
-pyramid/driver.sh        # once: the Vulkan driver (Orchard's Mesa)
-pyramid/bake.sh          # once: what the game shows, one 370 MB file
-pyramid/build-phone.sh   # the program, for the phone
-pyramid/push.sh          # all of it to /data/pyramid on the phone, where it stays
-tools/deploy.sh          # the arcade's side, with the rest of the app
+sdk/gpu/driver.sh              # once: the Vulkan driver (Orchard's Mesa)
+apps/pyramid/bake.sh           # once: what the game shows, one 370 MB file
+tools/app.sh install pyramid   # the program and all the rest, to the phone
 ```
 
 Needs podman, Blender and uv. To play on the Mac: `brew install molten-vk
-sdl2`, `pyramid/bake/sounds.sh` for the sound, then `pyramid/play-mac.sh`.
+sdl2`, `apps/pyramid/bake/sounds.sh` for the sound, then `apps/pyramid/play-mac.sh`.
 
 ## Testing without a phone
 
@@ -73,11 +71,11 @@ sdl2`, `pyramid/bake/sounds.sh` for the sound, then `pyramid/play-mac.sh`.
 | `tests/touch.sh tests/tour.txt` | scripted fingers through every screen, no window |
 | `tests/touch.sh tests/next.txt` | on to the next pyramid with a thumb still resting on the glass |
 | `build/pyramid/pyramid-mac -pak ... -bot 600` | the machine plays; says how far it got and what it cost |
-| `tests/a8.sh` | the shaders on the A8's own compiler (`driver.sh check` first) |
+| `tests/a8.sh` | the shaders on the A8's own compiler (`sdk/gpu/driver.sh check` first) |
 | `tests/maze_test.c` | 1350 pyramids: is everything in reach? |
 
-On the phone, with the app stopped, `/data/pyramid/run.sh -pak
-/data/pyramid/pyramid.pak -demo 60` plays by itself and logs the frame rate.
+On the phone, with the app stopped, `cd /data/apps/pyramid; bin/run.sh -pak
+data/pyramid.pak -demo 60` plays by itself and logs the frame rate.
 
 ## How it works
 

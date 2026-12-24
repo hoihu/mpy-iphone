@@ -19,8 +19,8 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as nd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-A = HERE + "/../../build/pyramid/assets"
-OUT = HERE + "/../../build/pyramid/baked"
+A = HERE + "/../../../build/pyramid/assets"
+OUT = HERE + "/../../../build/pyramid/baked"
 FONT = "/System/Library/Fonts/Supplemental/NotoSansEgyptianHieroglyphs-Regular.ttf"
 W, H = 1024, 1280
 PPM = W / 2.4                    # pixels a metre

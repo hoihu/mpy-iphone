@@ -1,6 +1,6 @@
 # High Road: the engine
 
-The arcade's driving game. `app/game_drive.py` is the game (controls, clock,
+The arcade's driving game. `main.py` is the game (controls, clock,
 weather, points, sound); this directory is the program it starts, which draws
 the picture on the phone's GPU and works out the car.
 
@@ -10,17 +10,15 @@ the picture on the phone's GPU and works out the car.
 ## Make and install
 
 ```sh
-drive/mesa.sh       # once: the Vulkan driver (Orchard's Mesa)
-drive/bake.sh       # the world: downloads, path-traced light, one 78 MB file
-drive/build.sh      # the program, for the phone
-drive/card.sh       # the picture for the arcade's menu
-drive/push.sh       # all of it to /data/drive on the phone, where it stays
-tools/deploy.sh     # the game itself, with the rest of the app
+sdk/gpu/driver.sh               # once: the Vulkan driver (Orchard's Mesa)
+apps/highroad/bake.sh           # once: the world: downloads, path-traced light, one 79 MB file
+apps/highroad/card.sh           # once: the picture for the arcade's menu
+tools/app.sh install highroad   # the program and all the rest, to the phone
 ```
 
-- `drive/shots.sh 12:at=1080 9:at=2150:snow` draws pictures on this computer
+- `shots.sh 12:at=1080 9:at=2150:snow` draws pictures on this computer
   (a software Vulkan; no phone): seconds driven, where from, weather.
-- `drive/test.sh` tests the physics without pictures; `drive/test.sh people`
+- `test.sh` tests the physics without pictures; `test.sh people`
   lets simulated people drive (late, shaky, not always looking) and counts
   their crashes and how far they get on the clock. Use it after every change
   to the steering.

@@ -1,4 +1,4 @@
-# Per-pixel kernels for the Fractals page (fractals.py), compiled to aarch64
+# Per-pixel kernels for the Fractals page (main.py), compiled to aarch64
 # machine code by @micropython.viper.
 #
 # Importing this module raises SyntaxError on a MicroPython build without the

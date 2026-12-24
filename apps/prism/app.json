@@ -1,0 +1,14 @@
+{
+  "name": "prism",
+  "title": "PRISM BREAK",
+  "tag": "Neon breakout",
+  "kind": "game",
+  "version": "1.0.0",
+  "api": 1,
+  "color": "FF2B8A",
+  "sounds": [
+    "chime", "tink", "pad", "wall", "pip", "boom", "power", "lost", "clear", "glass", "marimba",
+    "pluck", "vibe", "musicbox", "blip", "drop", "crack", "zap", "bumper", "coin", "gems", "portal",
+    "shield", "bad", "shatter", "oneup", "bip"
+  ]
+}

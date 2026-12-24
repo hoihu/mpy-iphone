@@ -11,8 +11,8 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import gaussian_filter1d
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-WORK = os.path.join(ROOT, "build", "drive")
+ROOT = os.path.abspath(__file__ + "/../../../..")
+WORK = os.path.join(ROOT, "build", "highroad")
 ASSETS = os.path.join(WORK, "assets")
 BAKED = os.path.join(WORK, "baked")
 os.makedirs(BAKED, exist_ok=True)

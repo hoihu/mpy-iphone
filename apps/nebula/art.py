@@ -3,7 +3,7 @@
 # shows its flank when it banks, a saucer its rim when it tilts, and rocks
 # and mines tumble.
 #
-#   import nebula_art as art
+#   from . import art
 #   ship = art.get("fighter")                 # built once, then kept
 #   ship.put(0, art.rot(0.0, 0.1, bank))      # where its (first) part points
 #   ship.draw(fb, x, y)                       # its origin at a point of the screen

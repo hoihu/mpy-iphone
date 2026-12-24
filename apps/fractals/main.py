@@ -1,5 +1,5 @@
 # The Fractals app: an explorer for six fractals, computed pixel by pixel in
-# @micropython.viper machine code (fractal_kernels.py).
+# @micropython.viper machine code (kernels.py).
 #
 #   On the picture   one finger moves it, two zoom and turn it, a finger held
 #                    still dives in, a double tap zooms in; a tap on the
@@ -21,7 +21,6 @@
 # While something moves, the picture is drawn in blocks of 2 to 8 pixels,
 # whatever fits a frame; left alone it sharpens in bands, first to blocks of
 # 2 and then to every pixel of the screen.
-APP = {"title": "Fractals", "color": 0x3DDC84}
 
 import array
 import cmath
@@ -32,7 +31,7 @@ import appkit
 import fbdev
 
 try:
-    import fractal_kernels as fk
+    from . import kernels as fk
 except SyntaxError:  # a MicroPython build without the native emitter
     fk = None
 

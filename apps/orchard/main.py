@@ -25,10 +25,7 @@ import fbdev
 from gamekit import (W, H, Particles, Sparks, Floaters, clamp, mix, rnd, scale, text_center,
                      uniform, neon_text)
 
-NAME = "FRUIT MUNCH"
-TAG = "Pick fruit, feed the mouth"
-ACCENT = 0x7CD84A
-MUSIC = "orchard"    # the arcade plays this track (music.py) with it
+MUSIC = "orchard"    # the arcade plays this track (sound.py) with it
 
 GRASS, GRASS2 = 0xA6D86A, 0x9CD062     # the meadow's mown stripes
 SHADOW = 0x7DAE4E

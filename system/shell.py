@@ -43,6 +43,7 @@ import appkit
 import bus
 import fbdev
 import hw
+import packages
 import recorder
 import services
 import sysinfo
@@ -193,6 +194,7 @@ class Shell:
         self.armed = set()      # buttons pressed while awake: their release counts
         self.longed = set()     # buttons whose long press has been reported
         self.taken = set()      # buttons whose press the app took
+        self.scans = 0          # how often reload() has looked for apps
         self.touch = None
         self.touch_tried = -100000
         self.buttons = None
@@ -242,7 +244,7 @@ class Shell:
             bus.unsubscribe(self.storage_sub)
             self.volume = _saved_volume(self.volume)
             bus.publish("volume", self.volume)
-            self.load_layout()
+            self.reload()       # the packages are on /data too
 
     # --- the layout ------------------------------------------------------------
     def load_layout(self):
@@ -306,7 +308,20 @@ class Shell:
     def reload(self):
         """Look again at which apps are installed and what the layout file says."""
         self.installed = appkit.installed()
+        for name in list(self.apps):
+            old = self.ctxs[name].info.get("package")
+            new = self.info(name).get("package")
+            if old is new:
+                continue
+            if new is not None:
+                self.restart(name)      # it was installed anew
+            elif name == self.guest:
+                self.set_active(None)
+                self.guest = None       # it is gone
+                self.unload(name)
         self.load_layout()
+        self.scans += 1
+        bus.publish("packages", self.scans)
 
     # --- apps: loading, entering, failing ------------------------------------------
     @property
@@ -335,8 +350,9 @@ class Shell:
         self.ctxs[name] = ctx
         try:
             if name not in self.installed:
-                raise OSError("no such app: apps/%s.py" % name)
-            mod = __import__("apps." + name, None, None, ("Main",))
+                raise OSError("no such app: %s" % name)
+            p = self.info(name).get("package")
+            mod = packages.load(p) if p else __import__("apps." + name, None, None, ("Main",))
             app = mod.Main(ctx)
             self.apps[name] = app
             app.open()
@@ -372,9 +388,9 @@ class Shell:
         """Start an app afresh (its error pane was tapped)."""
         was_active = self.active == name
         self.unload(name)
-        mod = "apps." + name
-        if mod in sys.modules:
-            del sys.modules[mod]    # its source may have been replaced
+        packages.forget("apps." + name)     # its source may have been replaced
+        if self.info(name).get("package"):
+            packages.forget(name)
         if was_active or self.front == name:
             self.set_active(name)
 

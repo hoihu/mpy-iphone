@@ -12,7 +12,7 @@ import fast_simplification
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-B = HERE + "/../../build/pyramid"
+B = HERE + "/../../../build/pyramid"
 OUT = B + "/baked"
 GOLD, BRONZE, BLACK, BLUE, RED, WHITE, STONE, TURQ = [np.float32(c) for c in (
     (.98, .72, .30), (.62, .40, .20), (.035, .033, .038), (.03, .10, .42), (.50, .06, .03), (.80, .74, .62), (.62, .47, .31), (.04, .42, .42))]

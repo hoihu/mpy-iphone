@@ -11,8 +11,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from species import SPECIES, TURN
 
-ROOT = os.path.dirname(os.path.dirname(HERE))
-WORK = os.path.join(ROOT, "build", "drive")
+ROOT = os.path.abspath(HERE + "/../../..")
+WORK = os.path.join(ROOT, "build", "highroad")
 OUT = os.path.join(WORK, "baked", "foliage")
 os.makedirs(OUT, exist_ok=True)
 only = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []

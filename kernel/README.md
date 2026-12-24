@@ -8,7 +8,7 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   MDM9625M (Mav10) power/reset driver, device tree for EHCI2 + baseband,
   QMI WWAN support.
 - `0006` and `0007`, the cameras, ours on top of Orchard's `t8010_isp`
-  driver (Paul Scalise and others): the flashlight (`app/torch.py`)
+  driver (Paul Scalise and others): the flashlight (`system/torch.py`)
   bit-bangs the LED driver on the ISP's I2C pads as GPIOs, so the ISP takes
   them back whenever the cameras power up; and the iPhone 6 gets the 6
   Plus's camera modes, whose sensors it shares (with the table Orchard gives
@@ -22,7 +22,7 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   amplifier, with a receive side (`0009`); and the iPhone 6's sound card on
   that bus (`0010`).
 - `0011`: Orchard's drivers for the vibrator and the ambient light sensor
-  stay off on the iPhone 6. `app/haptic.py` and `app/als.py` drive the two
+  stay off on the iPhone 6. `system/haptic.py` and `system/als.py` drive the two
   chips from userspace and need the vibrator's enable line and the light
   sensor's I2C pads as GPIOs.
 - `0012`: Orchard's defconfig without the netfilter TCPMSS target. Its
@@ -49,7 +49,7 @@ Speaker", card 0, playback device 0 and an eight-slot capture device with
 the microphones in slots 4 (bottom), 5 (front) and 6 (back). Both codec
 drivers are built; the device tree picks ours by its compatible,
 `cirrus,cs42l67-xsp-mics`. Dropping `0008` to `0010` gives Orchard's audio,
-and then `app/mic.py`, the sound page and the recorder need rewriting for
+and then `system/mic.py`, the sound page and the recorder need rewriting for
 one microphone, and the speaker is no longer sure to be card 0, device 0.
 
 ## History

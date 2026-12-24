@@ -2,7 +2,7 @@
 # stars, and the planets and moons that drift past, all made on the phone by
 # the viper kernels of vfx.py (clouds, starfield, sphere, rings).
 #
-#   sky = nebula_sky.Sky()
+#   sky = sky.Sky()
 #   sky.begin(0); sky.finish(); sky.show()    # the first sector, at once
 #   sky.begin(1)                              # the next one, meanwhile:
 #   sky.work()                                # ... a few rows a frame,

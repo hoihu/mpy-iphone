@@ -1,10 +1,10 @@
 #!/bin/sh
-# bake.sh: make the racer's world from scratch: build/drive/drive.pak. Needs
+# bake.sh: make the racer's world from scratch: build/highroad/drive.pak. Needs
 # uv, Blender (path tracing on the GPU helps) and about 700 MB of downloads,
 # which are kept. Some ten minutes, most of it for the trees.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=$(dirname "$here")/build/drive
+out=$(cd "$here/../.." && pwd)/build/highroad
 cd "$here/bake"
 python3 fetch.py get "$out/assets"
 ./run.sh sky.py land.py

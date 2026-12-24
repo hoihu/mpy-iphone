@@ -4,7 +4,7 @@ import bpy, math, os, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-B = HERE + "/../../build/pyramid"
+B = HERE + "/../../../build/pyramid"
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 quick = "-quick" in args
 want = [a for a in args if a[0] != "-"] or ["title", "far", "near"]

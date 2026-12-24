@@ -1,0 +1,101 @@
+# Apps and games as packages
+
+Every app and game is a directory in `apps/` and installs by itself. On the
+phone it lies in `/data/apps`, stays there through restarts and system
+updates, and has its own version.
+
+```sh
+tools/app.sh new comet "COMET CHASE"   # apps/comet, a small game that runs
+tools/sim.sh SCRIPT                    # the arcade without a phone, apps/ as it stands
+tools/app.sh check comet               # is it fit to be a package?
+tools/app.sh install comet             # to the phone; nothing else is touched
+tools/app.sh list                      # versions here and on the phone
+tools/app.sh remove comet              # scores stay
+tools/app.sh release comet             # tag and publish: comet-v0.1.0
+tools/app.sh install comet@0.1.0       # from there, nothing to build
+```
+
+## What is in it
+
+| File | |
+|---|---|
+| `app.json` | what it is, see below |
+| `__init__.py` | empty |
+| `main.py` | `class Game` and `preview()`, or for an app `class Main` |
+| `sound.py` | its own music and effects: `TRACKS`, `SOUNDS` (optional) |
+| other `.py` | its own modules: `from . import art` |
+| `package.sh DIR` | puts what has to be built into the package: programs, assets (optional) |
+| `LICENSES` | whose work is in it (goes into the package) |
+| everything else | stays in the repository: sources, bake scripts, tests |
+
+`app.json`:
+
+| Key | |
+|---|---|
+| `name` | the directory's name: small letters, not a module of the system |
+| `title`, `tag`, `color` | for its card or icon; scores are kept by `title` |
+| `kind` | `game`: in the Arcade. `app`: in the launcher |
+| `version` | three numbers; raise it before a release |
+| `api` | what it was written for: `API` in `system/packages.py` |
+| `sounds` | every effect it uses, its own and those of `sdk/music.py` |
+
+## A game
+
+```python
+MUSIC = "main"                      # the track to play, from sound.py
+
+class Game:
+    def __init__(self, fb, kit): ...
+    def step(self, dt, touch): ...  # dt in seconds
+    def draw(self): ...             # all of fb, 750 x 1334
+    score = 0
+    over = False                    # True: the arcade shows the score
+
+def preview(fb, x, y, w, h, t): ... # on its card
+```
+
+It may also have `music()` (the track right now, instead of `MUSIC`),
+`tap(x, y)`, `pause()` and `close()` (let go of files and processes).
+
+| `kit.` | |
+|---|---|
+| `touch` | the finger that plays: `down`, `x`, `y`, `pressed`, `released` |
+| `points` | every finger on the glass, `{slot: [x, y]}` |
+| `fx(name, loud, pitch)` | an effect now; pitch in semitones |
+| `loop(slot, name, loud, pitch)` | a sound that goes on, slot 1 to 3; say it every frame |
+| `buzz.pulse(ms, strength)`, `shake` | the vibrator, the picture |
+| `best` | `get(name)`, `submit(name, score)`: kept on `/data` |
+
+`gamekit`, `vfx`, `mesh` and `music` in `sdk/` have the rest: particles, text,
+clouds and planets, 3D models, the synthesizer.
+
+A game that raises an exception, in its preview or in play, loses its card
+and nothing else. The card says what happened.
+
+## A program of its own
+
+Python draws some 750x1334 at 60 frames a second as long as `fbdev` does the
+work. For 3D, High Road and Lost Pyramid bring a program in C that uses the
+GPU through Vulkan. `sdk/gpu/driver.sh` builds the driver once for all;
+`package.sh` puts program, libraries and driver into `bin/`. Two ways to join
+it to the arcade:
+
+- High Road's program draws into a file, and `main.py` shows it and draws the
+  dials on top.
+- Lost Pyramid sets `external = True` and draws on the screen itself. `main.py`
+  starts it, says every second that it is still there, and closes it.
+
+What the A8's GPU bears is in their READMEs.
+
+A package finds its own files by `__file__.rsplit("/", 1)[0]`.
+
+## An app
+
+`class Main(appkit.App)`, as in `system/apps`, without the `APP = ` line: that
+is in `app.json`. `apps/fractals` is one.
+
+## When the system changes
+
+A change to what packages use (`appkit`, `gamekit`, `music`, the arcade's
+calls) that breaks them raises `API` in `system/packages.py`; `OLDEST` is the
+oldest it still serves. A package that does not fit says so on its card.

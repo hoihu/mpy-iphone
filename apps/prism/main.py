@@ -28,12 +28,9 @@ import gamekit
 from gamekit import (W, H, Particles, Sparks, Floaters, SINT, clamp, hsv, mix, rnd, scale,
                      text_center, uniform, neon_text)
 
-NAME = "PRISM BREAK"
-TAG = "Neon breakout"
-ACCENT = 0xFF2B8A
-MUSIC = "prism"      # the first level's track (music.py); the others' are "prism.heart" and so on
+MUSIC = "prism"      # the first level's track (sound.py); the others' are "prism.heart" and so on
 SCALE = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)     # semitones: a major pentatonic, on the level's key
-REACHED = NAME + " level"       # the best scores' entry for the furthest level seen
+REACHED = "PRISM BREAK level"       # the best scores' entry for the furthest level seen
 
 COLS = 10
 BW, BH = 64, 30

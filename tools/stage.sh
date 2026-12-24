@@ -8,9 +8,7 @@ root=$repo/payload/rootfs
 mkdir -p "$root/usr/bin" "$root/usr/libexec"
 install -m 755 "$repo/build/micropython" "$root/usr/bin/micropython"
 rm -rf "$root/usr/share/mpy-app"
-mkdir -p "$root/usr/share/mpy-app/apps"
-cp "$repo"/app/*.py "$root/usr/share/mpy-app/"
-cp "$repo"/app/apps/*.py "$root/usr/share/mpy-app/apps/"
+"$repo/tools/system.sh" "$root/usr/share/mpy-app"      # apps and games are packages: tools/app.sh
 # Modem: tcballard's Sahara loader and QMI probe (static builds), the boot
 # script and our MicroPython tools. The firmware is NOT baked in: it would push
 # the image past the size m1n1 takes in one upload (the proxy upload hangs on

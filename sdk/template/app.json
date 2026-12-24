@@ -1,0 +1,12 @@
+{
+  "name": "@NAME@",
+  "title": "@TITLE@",
+  "tag": "One line about it",
+  "kind": "game",
+  "version": "0.1.0",
+  "api": 1,
+  "color": "4FB3FF",
+  "sounds": [
+    "power", "lost", "coin", "bip"
+  ]
+}

@@ -1,4 +1,4 @@
-"""Everything the game loads, in one file: build/drive/drive.pak. Textures come
+"""Everything the game loads, in one file: build/highroad/drive.pak. Textures come
 with their mip levels (averaged as light, not as numbers); each entry is
 compressed with zstd.
 

@@ -1,7 +1,7 @@
 # HIGH ROAD: a mountain road at speed, for the arcade page (games.py).
 #
 # The picture and the car are not made here. They are the work of a program
-# of their own (drive/, in C): it draws the landscape in 3D on the phone's
+# of their own (src/, in C): it draws the landscape in 3D on the phone's
 # GPU and works out the car tyre by tyre. This file is the game around it:
 # two thumbs, the clock and its checkpoints, the weather, points, damage,
 # the dials, the sounds and the passenger.
@@ -26,13 +26,11 @@ import time
 import fbdev
 from gamekit import W, H, Floaters, clamp, mix, rnd, scale, text_center, text_center_font
 
-NAME = "HIGH ROAD"
-TAG = "Mountain driving"
-ACCENT = 0xE8432E
-MUSIC = "neon"       # the arcade plays this track (music.py) with it
+MUSIC = "neon"       # the arcade plays this track (sound.py) with it
 
-ENGINE = ("/data/drive/engine/run", "/data/drive/drive.pak")     # tools: drive/push.sh
-CARD = "/data/drive/card.raw"
+HERE = __file__.rsplit("/", 1)[0]
+ENGINE = (HERE + "/bin/run", HERE + "/data/drive.pak")
+CARD = HERE + "/card.raw"
 RUN = "/run/drive"
 BOT = "/run/drive.bot"       # for tests: with a number in it (85) the engine drives itself, that well,
                              # and the frame rate goes to the log
@@ -62,7 +60,7 @@ SKY = ((SUN, SUN, SUN, SUN, RAIN, RAIN, DAMP, SUN),
 # far across the road; it brakes a little for a bend taken too fast, and in
 # time for what stands in the way. NORMAL: some of the first, none of the
 # second, the last only just. PRO: nothing, and half as many points again.
-# (Test drivers, drive/test.sh people: half of them get to gate 8, 6 and 2.)
+# (Test drivers, test.sh people: half of them get to gate 8, 6 and 2.)
 HELP = ("PRO", "NORMAL", "EASY")
 AID = (0.0, 0.6, 1.0)
 POINTS = (1.5, 1.0, 0.7)
@@ -588,7 +586,7 @@ class Game:
             fb.gradient(0, 0, W, H, 0x10151C, 0x2A3440)
             text_center_font(fb, self.engine.why, 560, FG, "sans_lg")
             if self.engine.why == "NOT INSTALLED":
-                text_center_font(fb, "Run drive/push.sh on the computer", 640, DIM)
+                text_center_font(fb, "Run tools/app.sh install highroad", 640, DIM)
             text_center_font(fb, "Tap to go back", 720, DIM)
             return
         self.engine.picture(fb)

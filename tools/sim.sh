@@ -3,15 +3,19 @@
 # container): a preview, or a test, without the phone.
 #   tools/sim.sh           the first pane, as build/screen.png
 #   tools/sim.sh SCRIPT    play a script of taps, swipes and buttons (the
-#                          steps are listed in app/sim.py); every `shot NAME`
+#                          steps are listed in system/sim.py); every `shot NAME`
 #                          in it becomes build/sim/NAME.png
+# The packages are apps/ as it stands; MPY_PACKAGES=build/apps takes the ones
+# built by tools/app.sh instead.
 # The app's output (what it prints, and any traceback) goes to the terminal.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 [ -x "$repo/build/micropython" ] || "$repo/micropython/build.sh"
+"$repo/tools/system.sh" "$repo/build/system"
 run() {
     podman run --rm --platform linux/arm64 \
-        -v "$repo/app:/app:ro" -v "$repo/build:/out" -w /app \
+        -v "$repo/build/system:/app:ro" -v "$repo/build:/out" -w /app \
+        -v "$(cd "$repo/${MPY_PACKAGES:-apps}" && pwd):/apps:ro" -e MPY_APPS=/apps \
         -e TZ="${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}" "$@" \
         docker.io/library/alpine:3.22 /out/micropython -X heapsize="${MPY_HEAP:-16M}" main.py
 }

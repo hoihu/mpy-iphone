@@ -16,7 +16,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import carlib
-WORK = os.path.join(os.path.dirname(os.path.dirname(HERE)), "build", "drive")
+WORK = os.path.abspath(HERE + "/../../../build/highroad")
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=os.path.join(WORK, "assets", "car", "CarConcept.glb"))
 

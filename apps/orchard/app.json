@@ -1,0 +1,13 @@
+{
+  "name": "orchard",
+  "title": "FRUIT MUNCH",
+  "tag": "Pick fruit, feed the mouth",
+  "kind": "game",
+  "version": "1.0.0",
+  "api": 1,
+  "color": "7CD84A",
+  "sounds": [
+    "plop", "chomp", "spit", "splat", "power", "lost", "clear", "whoosh", "hawk", "snip", "caw",
+    "burp", "fire", "bip"
+  ]
+}

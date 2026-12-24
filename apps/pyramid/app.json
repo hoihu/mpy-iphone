@@ -1,0 +1,14 @@
+{
+  "name": "pyramid",
+  "title": "LOST PYRAMID",
+  "tag": "3D labyrinth",
+  "kind": "game",
+  "version": "1.0.0",
+  "api": 1,
+  "color": "FFB43C",
+  "sounds": [
+    "tick", "paper", "cloth", "slide", "hop", "land", "step", "splash", "click", "bow", "thunk",
+    "spikes", "swing", "chop", "flame", "rumble", "roll", "hiss", "skitter", "bite", "squish",
+    "ouch", "dead", "gem", "eye", "won", "crackle", "crash", "coin", "bip"
+  ]
+}
