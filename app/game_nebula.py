@@ -1,24 +1,35 @@
 # NEBULA STRIKE: a vertical sci-fi shooter for the arcade page (games.py).
 #
 # Your fighter flies just above your finger and fires on its own; tap the
-# bomb button (bottom left) for a screen-clearing nova. The war runs through
-# three sectors of space, each with its own nebula and planets, and a warp
-# jump after every boss:
+# bomb button (bottom left) for a screen-clearing nova.
+#
+# The story: the flagship AURORA went silent four sectors out. You fly the
+# interceptor KESTREL after her, through the swarm that took the fleet;
+# VEGA at command and RIO, a pilot you pick up, talk you through it (STORY).
+# Each sector is four waves and a boss, then a warp jump with a trail of
+# sparks to collect; the fourth boss is the AURORA herself. After her the
+# war goes round again, harder.
 #
 #   enemies   saucer swarms, diving darts, turrets, laser sentries that
-#             charge a beam, space mines that blow up in chains, and
-#             asteroids that split when shot
-#   bosses    every fifth wave, in turn: LEVIATHAN (spinning arms, spirals),
-#             HYDRA (a serpent whose armoured body shields its head) and
-#             OVERMIND (a core behind six orbiting crystal shields); each
-#             comes back stronger and in new colours
-#   drops     S spread, R rapid, H shield, M homing missiles, D wing drones,
+#             charge a beam, space mines that blow up in chains, asteroids
+#             that split when shot, carriers that launch saucers until sunk
+#   bosses    LEVIATHAN (spinning arms, spirals), HYDRA (a serpent whose
+#             armoured body shields its head), OVERMIND (a core behind six
+#             orbiting crystal shields), AURORA (a dreadnought: her wing
+#             guns first, then the reactor that opens in her back)
+#   pods      escape pods of the lost fleet drift through some waves: fly
+#             into them; every fourth one saved is an extra life
+#   drops     S spread, R rapid, H shield, M homing missiles, D wingmen,
 #             B an extra bomb
+#
+# Everything that flies is a 3D model (nebula_art.py); space, its nebulae
+# and planets are made by nebula_sky.py.
 import math
 
-import fbdev
 from array import array
 import gamekit
+import nebula_art as art
+import nebula_sky
 from gamekit import (W, H, Particles, Sparks, Floaters, clamp, hsv, mix, rnd, scale,
                      text_center, uniform, neon_text)
 
@@ -40,118 +51,57 @@ POWER = {
     "R": (GOLD, "RAPID"),
     "H": (GREEN, "SHIELD"),
     "M": (ORANGE, "MISSILES"),
-    "D": (0x9A7BFF, "DRONES"),
+    "D": (0x9A7BFF, "WINGMEN"),
     "B": (PINK, "+1 BOMB"),
 }
+# the jingle of a drop caught is a chord going up: moved by these semitones it stays in the music's key
+JINGLE = {"S": 0, "R": 5, "M": -2, "D": -7, "B": 10}
 
 BOMB_BTN = (78, H - 92, 54)     # centre and radius of the bomb button
+WARP_T = 5.2                    # seconds a jump takes; the sector changes in the middle
+ORBS = 24                       # sparks along a jump's way
+STEPS = (0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24)     # ... and the notes they ring, one after the other
 
-# The three sectors: name, nebula colours, background gradient, planet look
-SECTORS = (
-    ("VIOLET EXPANSE", (0x5A1890, 0x16207A, 0x007C8A, 0x9C1060, 0x2A2E9A, 0x3C0A60),
-     (0x03030C, 0x0A0520), (0xC08AFF, 0x3A1470, 0xFFB0F0)),
-    ("EMERALD DRIFT", (0x0A6A50, 0x0A3A6A, 0x2A8A3A, 0x066A7A, 0x103050, 0x3A6A10),
-     (0x020A0A, 0x041A18), (0x7AF0C0, 0x0A4A3A, 0xC0FFE0)),
-    ("CRIMSON VOID", (0x8A1A10, 0x6A0A3A, 0xA04A0A, 0x4A0A2A, 0x7A2A0A, 0x3A0A0A),
-     (0x0A0204, 0x1A0408), (0xFFB070, 0x6A1A0A, 0xFFE0A0)),
-)
-
-BOSSES = ("LEVIATHAN", "HYDRA", "OVERMIND")
+SECTORS = [s[0] for s in nebula_sky.SECTORS]
+BOSSES = ("LEVIATHAN", "HYDRA", "OVERMIND", "AURORA")
 # per comeback, the bosses change colour: (main, glow, accent)
-BOSS_TINTS = ((0xFF2BA0, 0x400828, CYAN), (0x22E1FF, 0x083048, GOLD), (0xFFD23F, 0x403008, PINK))
+BOSS_TINTS = ((0xFF2BA0, 0x400828, CYAN), (0x22E1FF, 0x083048, GOLD), (0xFFD23F, 0x403008, PINK),
+              (0xFF2B5A, 0x400818, CYAN))
+# the saucers' colours, sector by sector: hull, dome, lamps
+SAUCERS = ((0x4A2478, 0xFF60F0, 0x22E1FF), (0x145A50, 0xB8FF5A, 0xFFD23F), (0x5A1A14, 0xFF9A30, 0xFFE9A0),
+           (0x2A3C6A, 0xE0F0FF, 0xFF2B8A))
 
-_neb = {}
-_planets = {}
+# What is said as a wave begins: (who, a line, another)
+VOICES = {"VEGA": CYAN, "RIO": GOLD, "OVERMIND": PINK, "AURORA": 0xFF8090}
+STORY = {
+    1: (("VEGA", "KESTREL, THE FLAGSHIP AURORA WENT SILENT", "FOUR SECTORS OUT. BRING HER HOME."),),
+    2: (("VEGA", "SWARM SCOUTS. THEY TOOK OUR FLEET.", "PICK UP ANY ESCAPE POD YOU SEE."),),
+    3: (("VEGA", "ASTEROIDS. THERE ARE PODS IN THE FIELD.", ""),),
+    4: (("VEGA", "SENTRIES. KEEP OUT OF THE RED LINE.", ""),),
+    5: (("VEGA", "SOMETHING BIG. GO FOR ITS EYE.", ""),),
+    6: (("RIO", "RIO HERE, FROM A POD YOU SAVED. THANKS!", "THE RINGS AHEAD ARE FULL OF MINES."),),
+    7: (("RIO", "THEIR GRID HOLDS STILL. HIT IT FIRST.", ""),),
+    8: (("VEGA", "MORE PODS ADRIFT IN THE ROCKS.", ""),),
+    9: (("VEGA", "A CARRIER. SINK IT BEFORE IT EMPTIES.", ""),),
+    10: (("RIO", "THE HYDRA! ITS BODY IS ARMOUR.", "ONLY THE HEAD CAN BE HURT."),),
+    11: (("VEGA", "CRIMSON VOID. THE HIVE MIND IS NEAR.", ""),),
+    12: (("OVERMIND", "LITTLE SHIP. YOUR FLAGSHIP SERVES US NOW.", ""),),
+    13: (("RIO", "DON'T LISTEN TO IT. KEEP FLYING.", ""),),
+    14: (("VEGA", "A CARRIER AND SENTRIES. USE YOUR BOMBS.", ""),),
+    15: (("OVERMIND", "I AM MANY. BREAK ONE, I REMAIN.", ""),
+         ("VEGA", "SHATTER ITS CRYSTALS, THEN THE CORE.", "")),
+    16: (("VEGA", "THE SILENT DEEP. THAT SIGNAL AHEAD...", "IT IS THE AURORA."),),
+    17: (("AURORA", "K E S T R E L . . .   H E L P", ""),),
+    18: (("RIO", "HER CREW IS IN THOSE PODS. GET THEM!", ""),),
+    19: (("VEGA", "SHE IS ARMING HER GUNS. ON US.", ""),),
+    20: (("VEGA", "TAKE OUT HER WING GUNS. THEN THE REACTOR", "OPENS. DO NOT MISS."),),
+}
+FREED = ("AURORA", "REACTOR OFFLINE. I AM MYSELF AGAIN.", "THANK YOU, KESTREL.")
+AGAIN = ("VEGA", "THE SWARM IS BACK, AND STRONGER.", "ONE MORE RUN, KESTREL.")
+# escape pods adrift, by the wave of a round of twenty
+PODS = {2: 1, 3: 2, 6: 1, 8: 2, 11: 1, 13: 2, 16: 1, 17: 2, 18: 3, 19: 1}
 
-
-def nebula(sector):
-    """A tileable nebula for a sector (top and bottom match), made once."""
-    fb = _neb.get(sector)
-    if fb is not None:
-        return fb
-    _, cols, (g0, g1), _ = SECTORS[sector]
-    fb = fbdev.FB(None, W, H)
-    fb.gradient(0, 0, W, H // 2, g0, g1)
-    fb.gradient(0, H // 2, W, H - H // 2, g1, g0)
-    for i in range(46):
-        x = uniform(-100, W + 100)
-        y = uniform(0, H)
-        r = int(uniform(110, 330))
-        c = cols[i % len(cols)]
-        st = int(uniform(45, 95))
-        for dy in (-H, 0, H):
-            if -r < y + dy < H + r:
-                fb.glow(x, y + dy, r, c, st)
-    # dark dust lanes: soft, winding bands that cut through the glow
-    for i in range(4):
-        x, y = uniform(-200, 0), uniform(0, H)
-        ang = uniform(-0.6, 0.6)
-        for j in range(48):
-            px = x + j * 22 * math.cos(ang)
-            py = y + j * 22 * math.sin(ang) + math.sin(j * 0.25 + i) * 70
-            for dy in (-H, 0, H):
-                if -120 < py + dy < H + 120:
-                    fb.disc(px, py + dy, 46 + 20 * math.sin(j * 0.4), g0, 14)
-    for i in range(30):
-        x, y = uniform(0, W), uniform(0, H)
-        for dy in (-H, 0, H):
-            if -60 < y + dy < H + 60:
-                fb.glow(x, y + dy, int(uniform(20, 60)), 0x8080C0, 40)
-    for i in range(420):
-        b = int(uniform(40, 150))
-        fb.rect(int(uniform(0, W)), int(uniform(0, H)), 1, 1, (b << 16) | (b << 8) | min(255, b + 40))
-    _neb[sector] = fb
-    return fb
-
-
-def planet(sector):
-    """A ringed planet sprite for a sector (black is transparent)."""
-    fb = _planets.get(sector)
-    if fb is not None:
-        return fb
-    light, dark, band = SECTORS[sector][3]
-    S, r = 440, 150
-    cx = cy = S // 2
-    fb = fbdev.FB(None, S, S)
-    tilt = -0.35
-
-    def ring(front):
-        # the ring is an ellipse; draw its back (upper) or front (lower) half
-        for k in range(48):
-            a0 = k * 6.2832 / 48
-            a1 = a0 + 6.2832 / 48
-            if (math.sin(a0) > 0) != front:
-                continue
-            for rr, c, wd in ((205, scale(band, 0.55), 10), (180, scale(band, 0.8), 14), (160, scale(band, 0.4), 6)):
-                x0, y0 = math.cos(a0) * rr, math.sin(a0) * rr * 0.28
-                x1, y1 = math.cos(a1) * rr, math.sin(a1) * rr * 0.28
-                ca, sa = math.cos(tilt), math.sin(tilt)
-                fb.line(cx + x0 * ca - y0 * sa, cy + x0 * sa + y0 * ca,
-                        cx + x1 * ca - y1 * sa, cy + x1 * sa + y1 * ca, c, wd)
-
-    ring(False)
-    # sphere: concentric discs drifting toward the light (upper left)
-    for k in range(32):
-        f = k / 31.0
-        rr = r * (1 - 0.92 * f)
-        fb.disc(cx - 48 * f, cy - 48 * f, rr, mix(scale(dark, 0.6), light, f ** 1.4))
-    # cloud bands, clipped to the disc row by row
-    for b in range(7):
-        y0 = cy - r + 20 + b * 40 + int(uniform(-6, 6))
-        hgt = int(uniform(8, 18))
-        for yy in range(y0, y0 + hgt):
-            dy = yy + 0.5 - cy
-            if dy * dy >= r * r:
-                continue
-            hw = math.sqrt(r * r - dy * dy)
-            fb.blend(int(cx - hw), yy, int(2 * hw), 1, band if b % 2 else dark, 55)
-    # terminator shadow on the lower right
-    for k in range(10):
-        f = k / 9.0
-        fb.disc(cx + 70 + 40 * f, cy + 70 + 40 * f, r * (0.9 - 0.4 * f), 0x000000, 26)
-    ring(True)
-    _planets[sector] = fb
-    return fb
+_sky = [None]       # space, kept from game to game: making it takes a moment
 
 
 class Enemy:
@@ -180,13 +130,19 @@ class Game:
     def __init__(self, fb, kit):
         self.fb = fb
         self.kit = kit
-        for s in range(len(SECTORS)):
-            nebula(s)
-            planet(s)
+        if _sky[0] is None:
+            _sky[0] = nebula_sky.Sky()
+        self.sky = _sky[0]
         self.reset()
 
     # ---------------------------------------------------------------- setup
     def reset(self):
+        sky = self.sky
+        if sky.sector != 0:
+            sky.begin(0)
+            sky.show()
+        for b, spec in zip(sky.bodies, nebula_sky.SECTORS[0][2]):
+            b[1], b[2] = spec["x"] * W, float(spec["y"])
         self.px, self.py = W / 2, H - 300.0
         self.pvx = 0.0
         self.bank = 0.0
@@ -201,7 +157,8 @@ class Game:
         self.drones = 0.0
         self.fire_cd = 0.0
         self.pew_t = 0.0        # when the guns were last heard
-        self.tick_t = 0.0       # ... and a shot landing
+        self.tick_t = 0.0       # ... a shot landing
+        self.shot_t = 0.0       # ... and theirs
         self.missile_cd = 0.0
         self.drone_cd = 0.0
         self.score = 0
@@ -212,11 +169,21 @@ class Game:
         self.banner = 0.0
         self.queue = []         # [time, kind, args]
         self.enemies = []
-        self.newborn = []       # enemies spawned mid-update (asteroid halves)
+        self.newborn = []       # enemies spawned mid-update (asteroid halves, a carrier's saucers)
         self.shots = []         # [x, y, vx, vy, damage]
         self.homing = []        # [x, y, vx, vy, life]
         self.bullets = []       # [x, y, vx, vy, r, color]
         self.drops = []         # [x, y, kind, t]
+        self.pods = []          # escape pods: [x, y, vy, t, phase]
+        self.saved = 0          # ... taken aboard
+        self.orbs = []          # the sparks of a jump: [x, y]
+        self.orb_n = 0          # ... caught in this one
+        self.comms = []         # what is still to be said: (who, line, line)
+        self.comm = None        # ... and what is being said, since comm_t
+        self.comm_t = 0.0
+        self.finale = 0.0       # seconds of the ending left
+        self.bonus = 0
+        self.loops = [False, False]     # the sounds that go on: a beam, a flame
         self.parts = Particles(520)
         self.sparks = Sparks(700)
         self.sparks.drag = 1.6
@@ -224,7 +191,6 @@ class Game:
         self.text = Floaters()
         self.flash = 0.0
         self.flash_col = WHITE
-        self.scroll = 0.0
         self.t = 0.0
         self.over = False
         self.dying = 0.0
@@ -232,17 +198,14 @@ class Game:
         self.bosses = 0         # bosses met so far
         self.sector = 0
         self.warp = 0.0         # seconds of warp jump left
-        self.planet_y = -460.0
-        self.planet_x = W * 0.72
-        self.planet_wait = 6.0
         self.stars = []
         self.vstars = None
         self.star_dt = 0.0
         self.star_boost = 1.0
         if gamekit.vfx:
             # viper moves and draws them (vfx.stars_step): so there can be
-            # many more, in three layers of depth
-            layers = ((170, 50, 1, 90), (110, 110, 1, 150), (60, 200, 2, 190), (20, 420, 3, 235))
+            # many, in layers of depth, over the stars the sky has of its own
+            layers = ((120, 50, 1, 90), (90, 110, 1, 150), (50, 200, 2, 190), (16, 420, 3, 235))
             n = sum(k[0] for k in layers)
             st = array("i", [0] * (n * 4))
             i = 0
@@ -261,7 +224,33 @@ class Game:
                 for _ in range(n):
                     self.stars.append([uniform(0, W), uniform(0, H), spd * uniform(0.8, 1.2), size, b])
         self.dust = [[uniform(0, W), uniform(0, H), uniform(900, 1400), uniform(30, 70)] for _ in range(5)]
+        self.prepare()
         self.next_wave()
+
+    def prepare(self, boss=False):
+        """Build the models that are about to be seen: a sector's, or the
+        coming boss's. A model is built when it is first asked for, and
+        that should not be in the middle of a fight."""
+        if not boss:
+            for name in ("fighter", "wingman", "dart", "turret", "mine", "sentry", "carrier", "pod"):
+                art.get(name)
+            for i in range(1, 5):
+                art.get("rock", i)
+            art.get("saucer", *SAUCERS[self.sector])
+            return
+        b = self.bosses % 4
+        tier = self.bosses // 4
+        c0, _, c1 = BOSS_TINTS[(b + tier) % 4]
+        if b == 0:
+            art.get("leviathan", 4 + min(2, tier), c0, c1)
+        elif b == 1:
+            art.get("hydra_seg", c0, c1)
+            art.get("hydra_head", c0, c1)
+        elif b == 2:
+            art.get("overmind", c0, c1)
+            art.get("crystal", c1)
+        else:
+            art.get("aurora", c0, c1)
 
     def music(self):
         """The track to play: the bosses have their own, from the warning
@@ -270,6 +259,9 @@ class Game:
             return "boss"
         return MUSIC
 
+    def say(self, who, a, b=""):
+        self.comms.append((who, a, b))
+
     # ---------------------------------------------------------------- waves
     def next_wave(self):
         self.wave += 1
@@ -277,9 +269,18 @@ class Game:
         self.banner = 2.2
         n = self.wave
         q = self.queue
+        if n <= 20:
+            for line in STORY.get(n, ()):
+                self.say(*line)
+        elif n % 20 == 1:
+            self.say(*AGAIN)
+        for i in range(PODS.get((n - 1) % 20 + 1, 0)):
+            q.append([2.5 + i * 3.5 + uniform(0, 1.5), "pod", (uniform(110, W - 110),)])
         if n % 5 == 0:
             q.append([1.6, "boss", ()])
             self.kit.fx("alarm", 0.4)
+            self.sky.begin(self.sector + 1)     # the next sector's space is made during the fight
+            self.prepare(True)
             return
         d = 1 + 0.12 * n
         pat = n % 5
@@ -304,24 +305,23 @@ class Game:
                 q.append([0.3 + i * 0.9, "rock", (uniform(80, W - 80), 3)])
             for i in range(4 + n // 3):
                 q.append([2.0 + i * 0.8, "dart", (uniform(90, W - 90),)])
-        elif pat == 4:
-            # laser sentries, turrets and a minefield
+        else:
+            # laser sentries, turrets and a minefield; from the second sector on, a carrier
             for i in range(1 + n // 5):
                 q.append([0.6 + i * 2.2, "sentry", (i % 2,)])
             for i in range(1 + n // 6):
                 q.append([1.2 + i * 1.6, "turret", (uniform(140, W - 140),)])
             for i in range(4 + n // 3):
                 q.append([1.0 + i * 0.7, "mine", (uniform(80, W - 80),)])
-        else:
-            # a big zig-zag swarm from both sides, and a turret
-            for i in range(14 + n):
-                side = i % 2
-                q.append([0.4 + i * 0.22, "drone", (90 if side else W - 90, -40, 260, 0.9, 260 * min(1.7, d))])
-            q.append([3.0, "turret", (W / 2,)])
-            q.append([4.0, "sentry", (0,)])
+            if n > 5:
+                q.append([3.0, "carrier", ()])
 
     def spawn(self, kind, args):
         n = self.wave
+        if kind == "pod":
+            self.pods.append([args[0], -40.0, uniform(70, 100), 0.0, rnd() * 6.28])
+            self.kit.fx("sos", 0.3)
+            return
         if kind == "drone":
             x, y, amp, w, vy = args
             e = Enemy("drone", x, y, 2 + n // 6, 100)
@@ -357,26 +357,46 @@ class Game:
             e = Enemy("sentry", -60 if side == 0 else W + 60, uniform(240, 380), 7 + n // 3, 350)
             e.r = 36
             e.fire = 1.4
+        elif kind == "carrier":
+            e = Enemy("carrier", W / 2, -130, 36 + 3 * n, 1500)
+            e.r = 62
+            e.fire = 2.0
+            e.sent = 0
         else:
-            btype = self.bosses % 3
-            tier = self.bosses // 3
+            btype = self.bosses % 4
+            tier = self.bosses // 4
             hp = 170 + 45 * self.bosses
             e = Enemy("boss", W / 2, -260, hp, 5000 * (1 + self.bosses))
             e.btype = btype
-            e.tint = BOSS_TINTS[(btype + tier) % 3]
+            e.tint = BOSS_TINTS[(btype + tier) % 4]
             e.tier = tier
             e.ang = 0.0
             e.fire = 1.0
             e.fire2 = 2.0
-            e.r = 120 if btype == 0 else (64 if btype == 1 else 80)
+            e.r = (120, 64, 80, 70)[btype]
             if btype == 1:
                 e.trail = [(W / 2, -260 - i * 4) for i in range(240)]
                 e.body = []
                 e.breath = 0.0
             elif btype == 2:
                 e.shields = [[i * 1.0472, 14 + 4 * tier] for i in range(6)]
+            elif btype == 3:
+                # the flagship: two wing guns, which are enemies of their own
+                e.y = -330
+                e.guns = []
+                e.open = 0.0        # how far the reactor has opened
+                e.beam = 0          # the bow's beam: 0 off, 1 gathering, 2 firing
+                e.beam_t = 5.0
+                for side in (-1, 1):
+                    g = Enemy("gun", e.x - side * 180, e.y - 118, 24 + 8 * tier + n // 2, 800)
+                    g.side = side
+                    g.r = 36
+                    g.fire = 2.0 + 0.5 * side
+                    e.guns.append(g)
+                    self.enemies.append(g)
             self.bosses += 1
             self.boss = e
+            self.kit.fx("roar", 0.6)
         self.enemies.append(e)
 
     def make_rock(self, x, y, size, vx, vy):
@@ -385,8 +405,9 @@ class Game:
         e.size = size
         e.r = r
         e.vx, e.vy = vx, vy
-        e.spin = uniform(-2.5, 2.5)
-        e.shape = [r * uniform(0.72, 1.08) for _ in range(9)]
+        e.spin = uniform(0, 6)
+        e.turn = uniform(-2.0, 2.0)
+        e.var = int(rnd() * 4)      # which of the boulders' shapes
         return e
 
     # ---------------------------------------------------------------- update
@@ -396,15 +417,22 @@ class Game:
         if warp > 0:
             self.warp = max(0.0, warp - dt)
             # switch sectors in the white flash at the middle of the jump
-            if warp > 1.6 >= self.warp:
+            if warp > WARP_T / 2 >= self.warp:
                 self.sector = (self.sector + 1) % len(SECTORS)
+                self.sky.show()
+                self.prepare()
                 self.flash = 1.0
                 self.flash_col = WHITE
-                self.planet_y = -460.0
-                self.planet_wait = 2.0
                 self.banner = 2.2
-        boost = 1.0 + 14.0 * min(1.0, self.warp, 3.2 - self.warp) if self.warp > 0 else 1.0
-        self.scroll = (self.scroll + 70 * boost * dt) % H
+            if self.warp <= 0:
+                if self.orb_n >= ORBS:
+                    self.bombs = min(5, self.bombs + 1)
+                    self.text.add(W / 2, H / 2 + 60, "PERFECT JUMP  +1 BOMB", GOLD, 3, 2.0)
+                    self.kit.fx("gems", 0.4, 2)
+                self.orbs = []
+        boost = 1.0 + 14.0 * min(1.0, self.warp, WARP_T - self.warp) if self.warp > 0 else 1.0
+        self.sky.step(dt, boost)
+        self.sky.work(1)
         self.star_dt += dt
         self.star_boost = boost
         for s in self.stars:
@@ -417,25 +445,27 @@ class Game:
             if d[1] > H + 100:
                 d[1] = -100
                 d[0] = uniform(0, W)
-        if self.planet_wait > 0:
-            self.planet_wait -= dt
-        else:
-            self.planet_y += 26 * boost * dt
-            if self.planet_y > H + 460:
-                self.planet_y = -460.0
-                self.planet_x = uniform(0.15, 0.85) * W
-                self.planet_wait = 20.0
         self.parts.tick(dt)
         self.sparks.tick(dt)
         self.text.tick(dt)
         self.flash = max(0.0, self.flash - dt * 2.5)
         self.banner = max(0.0, self.banner - dt)
+        # the radio: one message after the other
+        if self.comm is not None:
+            self.comm_t += dt
+            if self.comm_t > 4.6:
+                self.comm = None
+        if self.comm is None and self.comms and self.banner < 1.2:
+            self.comm = self.comms.pop(0)
+            self.comm_t = 0.0
+            self.kit.fx("comm", 0.3, 4 if self.comm[0] in ("OVERMIND", "AURORA") else 0)
 
         if self.dying > 0:
             self.dying -= dt
             if self.dying <= 0:
                 self.over = True
             self._move_world(dt)
+            self._sounds()
             return
 
         # the bomb button; a touch that starts on it does not move the ship
@@ -467,6 +497,11 @@ class Game:
         if self.warp <= 0:
             self._guns(dt)
 
+        if self.finale > 0:
+            # the ending: the flagship is free; then the jump home, and round again
+            self.finale -= dt
+            if self.finale <= 0:
+                self.jump()
         # spawn queue and wave progress
         self.wave_t += dt
         due = [q for q in self.queue if q[0] <= self.wave_t]
@@ -474,7 +509,8 @@ class Game:
             self.queue = [q for q in self.queue if q[0] > self.wave_t]
             for q in due:
                 self.spawn(q[1], q[2])
-        if not self.queue and not self.enemies and self.wave_t > 1.0 and self.warp <= 0:
+        if (not self.queue and not self.enemies and not self.pods and self.wave_t > 1.0 and self.warp <= 0
+                and self.finale <= 0):
             self.next_wave()
 
         self._move_world(dt)
@@ -482,6 +518,52 @@ class Game:
         if self.newborn:
             self.enemies += self.newborn
             self.newborn = []
+        self._sounds()
+
+    def jump(self):
+        """The warp to the next sector: a trail of sparks to fly through on the way."""
+        self.warp = WARP_T
+        self.kit.fx("warp", 0.5)
+        self.orb_n = 0
+        ph = rnd() * 6.28
+        self.orbs = [[W / 2 + math.sin(ph + i * 0.42) * 250, -80.0 - i * 78] for i in range(ORBS)]
+
+    def _sounds(self):
+        """The sounds that go on while something lasts: a beam gathering or firing, the Hydra's breath."""
+        charge = 0.0
+        beam = False
+        flame = False
+        for e in self.enemies:
+            if e.kind == "sentry":
+                if e.state == 2:
+                    charge = max(charge, 0.2 + e.fire)
+                elif e.state == 3:
+                    beam = True
+            elif e.kind == "boss":
+                if e.btype == 1 and e.breath > 0:
+                    flame = True
+                elif e.btype == 3:
+                    if e.beam == 1:
+                        charge = max(charge, 0.2 + (1.4 - e.beam_t) * 0.7)
+                    elif e.beam == 2:
+                        beam = True
+        loop = self.kit.loop
+        on = self.loops
+        if self.dying > 0:
+            beam = flame = False
+            charge = 0.0
+        if beam:
+            loop(1, "beam", 0.5, 0)
+        elif charge > 0:
+            loop(1, "charge", 0.32, min(14.0, charge * 13))
+        elif on[0]:
+            loop(1, "beam", 0.0)
+        on[0] = beam or charge > 0
+        if flame:
+            loop(2, "flame", 0.45, 0)
+        elif on[1]:
+            loop(2, "flame", 0.0)
+        on[1] = flame
 
     def _guns(self, dt):
         self.fire_cd -= dt
@@ -561,13 +643,15 @@ class Game:
             if -40 < b[0] < W + 40 and -40 < b[1] < H + 40:
                 keep.append(b)
         self.bullets = keep
+        px, py = self.px, self.py
+        alive = self.dying <= 0
         # drops drift down, and are pulled in when close
         keep = []
         for d in self.drops:
             d[3] += dt
-            dx, dy = self.px - d[0], self.py - d[1]
+            dx, dy = px - d[0], py - d[1]
             dist2 = dx * dx + dy * dy
-            if dist2 < 220 * 220 and self.dying <= 0:
+            if dist2 < 220 * 220 and alive:
                 k = 900 * dt / max(1.0, math.sqrt(dist2))
                 d[0] += dx * k
                 d[1] += dy * k
@@ -576,8 +660,44 @@ class Game:
             if d[1] < H + 40:
                 keep.append(d)
         self.drops = keep
+        # escape pods tumble down; flying into one takes it aboard
+        if self.pods:
+            keep = []
+            for q in self.pods:
+                q[3] += dt
+                dx, dy = px - q[0], py - q[1]
+                dist2 = dx * dx + dy * dy
+                if alive and dist2 < 72 * 72:
+                    self.rescue(q)
+                    continue
+                if alive and dist2 < 190 * 190:
+                    k = 420 * dt / max(1.0, math.sqrt(dist2))
+                    q[0] += dx * k
+                    q[1] += dy * k
+                else:
+                    q[1] += q[2] * dt
+                    q[0] = clamp(q[0] + math.sin(q[3] * 1.3 + q[4]) * 34 * dt, 40, W - 40)
+                if q[1] > H + 50:
+                    self.text.add(clamp(q[0], 90, W - 90), H - 150, "POD LOST", 0xFF8090, 2, 1.2)
+                    continue
+                keep.append(q)
+            self.pods = keep
+        # the sparks along a jump: they ring up a scale, one after the other
+        if self.orbs:
+            keep = []
+            for o in self.orbs:
+                o[1] += 640 * dt
+                if alive and (o[0] - px) ** 2 + (o[1] - py) ** 2 < 66 * 66:
+                    self.orb_n += 1
+                    self.score += 100 * self.mult
+                    self.parts.ring(o[0], o[1], GOLD, 70, 0.3, 4)
+                    self.kit.fx("coin", 0.35, 2 + STEPS[min(self.orb_n, len(STEPS)) - 1])
+                    self.kit.buzz.pulse(8, 0.4)
+                    continue
+                if o[1] < H + 40:
+                    keep.append(o)
+            self.orbs = keep
         # enemies
-        px, py = self.px, self.py
         keep = []
         for e in self.enemies:
             e.t += dt
@@ -613,6 +733,7 @@ class Game:
                         ang = math.atan2(py - e.y, px - e.x)
                         e.vx = math.cos(ang) * 80
                         e.vy = math.sin(ang) * 80
+                        self.kit.fx("dive", 0.22, uniform(-2, 2))
                 else:
                     sp = math.sqrt(e.vx * e.vx + e.vy * e.vy)
                     acc = 1900 * dt
@@ -636,10 +757,11 @@ class Game:
             elif k == "mine":
                 e.y += e.vy * dt
                 e.x += math.sin(e.t * 1.7 + e.ph) * 40 * dt
-                e.spin += dt * (2 + 8 * e.state)
+                e.spin += dt * (1.2 + 5 * e.state)
                 if e.state == 0 and (e.x - px) ** 2 + (e.y - py) ** 2 < 170 * 170:
                     e.state = 1      # armed: it goes off shortly
                     e.fire = 0.7
+                    self.kit.fx("arm", 0.4)
                 if e.state == 1:
                     e.fire -= dt
                     if e.fire <= 0:
@@ -649,11 +771,45 @@ class Game:
             elif k == "rock":
                 e.x += e.vx * dt
                 e.y += e.vy * dt
-                e.spin += dt
+                e.spin += e.turn * dt
                 if e.x < e.r and e.vx < 0 or e.x > W - e.r and e.vx > 0:
                     e.vx = -e.vx
             elif k == "sentry":
                 self._sentry(e, dt)
+            elif k == "carrier":
+                # it comes in, holds, and lets saucers go until it is sunk or has had enough
+                if e.t < 26:
+                    e.y += (250 - e.y) * min(1.0, dt * 1.2)
+                    e.x = W / 2 + math.sin(e.t * 0.5) * 190
+                    e.fire -= dt
+                    if e.fire <= 0 and e.y > 150:
+                        e.fire = max(1.1, 2.3 - 0.04 * self.wave)
+                        d = Enemy("drone", e.x, e.y + 60, 2 + self.wave // 6, 100)
+                        d.vy = 250
+                        d.amp = 120
+                        d.w = 1.4
+                        d.x0 = e.x
+                        self.newborn.append(d)
+                        e.sent += 1
+                        self.kit.fx("launch", 0.3)
+                else:
+                    e.y -= 150 * dt
+                    if e.y < -160:
+                        e.y = H + 999       # gone
+            elif k == "gun":
+                # a wing gun of the flagship: it rides along and fires bursts
+                b = self.boss
+                if b is None:
+                    e.hp = 0
+                    self.kill(e)
+                    continue
+                e.x = b.x - e.side * 180
+                e.y = b.y - 118
+                e.fire -= dt
+                if e.fire <= 0 and b.state == 1:
+                    e.fire = max(0.9, 1.7 - 0.2 * b.tier)
+                    for i in (-1, 0, 1):
+                        self.aimed(e.x, e.y + 20, 380 + 8 * self.wave, b.tint[2], i * 0.14)
             else:
                 self._boss(e, dt)
             if e.y > H + 120 or e.x < -220 or e.x > W + 220:
@@ -708,8 +864,69 @@ class Game:
             self._leviathan(e, dt)
         elif e.btype == 1:
             self._hydra(e, dt)
-        else:
+        elif e.btype == 2:
             self._overmind(e, dt)
+        else:
+            self._aurora(e, dt)
+
+    def _aurora(self, e, dt):
+        """The flagship. While a wing gun lives her hull takes everything;
+        then the reactor in her back opens, and she fights for her life."""
+        e.x = W / 2 + math.sin(e.t * 0.35) * 90
+        e.y = 240 + math.sin(e.t * 0.6) * 24
+        spd = 300 + 8 * self.wave
+        c0, _, c1 = e.tint
+        armed = False
+        for g in e.guns:
+            if not g.dead:
+                armed = True
+        bow = e.y + 214
+        e.fire -= dt
+        e.fire2 -= dt
+        if armed:
+            if e.fire <= 0:
+                # a broadside from the bow
+                e.fire = 2.6
+                for i in range(-4, 5):
+                    a = 1.5708 + i * 0.2
+                    self.bullets.append([e.x, bow - 30, math.cos(a) * spd * 0.8, math.sin(a) * spd * 0.8, 11, c0])
+                self.kit.fx("shot", 0.3, -9)
+            if e.fire2 <= 0:
+                e.fire2 = 6.0
+                for side in (-1, 1):
+                    self.queue.append([self.wave_t + 0.1, "dart", (clamp(e.x + side * 240, 60, W - 60),)])
+            return
+        if e.open < 1.0:
+            if e.open == 0.0:
+                self.say("VEGA", "HER REACTOR IS OPEN. NOW!")
+                self.kit.fx("shatter", 0.5)
+                self.kit.shake.kick(14)
+            e.open = min(1.0, e.open + dt * 0.8)
+        low = e.hp < e.max_hp * 0.35
+        e.ang += dt * (2.6 if low else 1.7)
+        if e.fire <= 0:
+            e.fire = 0.085 if low else 0.11
+            arms = (0, 2.094, 4.189) if low else (0, 3.1416)
+            for k in arms:
+                a = e.ang * 2.3 + k
+                self.bullets.append([e.x, e.y + 30, math.cos(a) * spd, math.sin(a) * spd, 10, c1])
+        if e.fire2 <= 0:
+            e.fire2 = 1.0 if low else 1.5
+            for i in (-1, 0, 1):
+                self.aimed(e.x, bow - 20, spd + 120, c0, i * 0.12)
+        # the bow's beam: it gathers (and shows where), then fires
+        e.beam_t -= dt
+        if e.beam_t <= 0:
+            if e.beam == 0:
+                e.beam = 1
+                e.beam_t = 1.4
+            elif e.beam == 1:
+                e.beam = 2
+                e.beam_t = 1.0
+                self.kit.shake.kick(8)
+            else:
+                e.beam = 0
+                e.beam_t = 4.5 if low else 6.0
 
     def _leviathan(self, e, dt):
         e.x = W / 2 + math.sin(e.t * 0.55) * 200
@@ -734,6 +951,7 @@ class Game:
                     self.aimed(e.x, e.y + 60, spd + 40, GOLD, i * 0.13)
             elif phase == 2:    # rings
                 e.fire = 1.3
+                self.kit.fx("zap", 0.22, -6)
                 n = 22
                 off = rnd()
                 for i in range(n):
@@ -827,10 +1045,14 @@ class Game:
     def aimed(self, x, y, speed, color, off=0.0):
         a = math.atan2(self.py - y, self.px - x) + off
         self.bullets.append([x, y, math.cos(a) * speed, math.sin(a) * speed, 10, color])
+        if self.t - self.shot_t >= 0.14:
+            self.shot_t = self.t
+            self.kit.fx("shot", 0.14, uniform(-3, 3))
 
     # ------------------------------------------------------------ collisions
     def _absorbed(self, x, y, dmg):
-        """Shots stopped by boss armour (Hydra's body, Overmind's shields)."""
+        """Shots stopped by boss armour (Hydra's body, Overmind's shields,
+        the flagship's hull while her guns live)."""
         b = self.boss
         if b is None or b.state == 0:
             return False
@@ -839,6 +1061,13 @@ class Game:
                 if (x - bx) ** 2 + (y - by) ** 2 < 34 * 34:
                     self.parts.add(x, y, uniform(-160, 160), uniform(40, 200), 0.2, b.tint[2], 2, 0)
                     return True
+        elif b.btype == 3:
+            if b.open <= 0 and abs(x - b.x) < 96 and -200 < y - b.y < 214:
+                self.parts.add(x, y, uniform(-160, 160), uniform(40, 200), 0.2, WHITE, 2, 0)
+                if self.t - self.tick_t >= 0.07:
+                    self.tick_t = self.t
+                    self.kit.fx("tink", 0.2)
+                return True
         elif b.btype == 2:
             for i, (sx, sy) in enumerate(self.shield_pos(b)):
                 if (x - sx) ** 2 + (y - sy) ** 2 < 40 * 40:
@@ -852,7 +1081,7 @@ class Game:
                         self.parts.add(sx, sy, 0, 0, 0.3, col, 90, 3)
                         self.kit.shake.kick(9)
                         self.kit.buzz.pulse(40, 0.8)
-                        self.kit.fx("pop", 0.5, -4)
+                        self.kit.fx("shatter", 0.45, uniform(-2, 2))
                         self.score += 500
                         self.text.add(sx, sy, "500", col, 2, 0.8)
                     else:
@@ -914,8 +1143,17 @@ class Game:
                 self.hurt()
                 return
             dx, dy = e.x - px, e.y - py
+            if e.kind == "boss" and e.btype == 3:
+                # the flagship: her beam, and a hull longer than it is wide
+                if e.beam == 2 and py > e.y + 200 and abs(px - e.x) < 46:
+                    self.hurt()
+                    return
+                if abs(dx) < 100 and -230 < dy < 200:
+                    self.hurt()
+                    return
+                continue
             if dx * dx + dy * dy < (e.r + 18) ** 2:
-                if e.kind != "boss":
+                if e.kind not in ("boss", "gun", "carrier"):
                     e.hp = 0
                     self.kill(e)
                     self.enemies = [q for q in self.enemies if not q.dead]
@@ -934,18 +1172,37 @@ class Game:
                 self.pickup(d[2])
                 return
 
+    def rescue(self, q):
+        """An escape pod is taken aboard."""
+        self.saved += 1
+        pts = 500 * self.mult
+        self.score += pts
+        self.parts.ring(q[0], q[1], GREEN, 110, 0.4, 5)
+        self.sparks.burst(q[0], q[1], 0xC0FFE0, 40, 420, 0.6)
+        self.kit.buzz.pulse(30, 0.6)
+        self.kit.fx("rescue", 0.45)
+        if self.saved % 4 == 0 and self.lives < 5:
+            self.lives += 1
+            self.text.add(self.px, self.py - 90, "CREW OF FOUR: EXTRA LIFE", GREEN, 3, 1.6)
+            self.kit.fx("oneup", 0.5, 2)
+        else:
+            self.text.add(self.px, self.py - 90, "SAVED  +%d" % pts, GREEN, 3, 1.0)
+
     def kill(self, e):
         if e.dead:
             return
         e.dead = True
         self.kills += 1
-        self.mult = 1 + min(7, self.kills // 10)
+        mult = 1 + min(7, self.kills // 10)
+        if mult > self.mult:
+            self.kit.fx("mult", 0.3, 2 * mult)
+        self.mult = mult
         pts = e.score * self.mult
         self.score += pts
         k = e.kind
-        big = k in ("turret", "boss", "sentry") or (k == "rock" and e.size == 3)
-        col = {"drone": PINK, "dart": ORANGE, "turret": GREEN, "boss": PINK, "mine": RED,
-               "rock": 0xB0A0C8, "sentry": GOLD}[k]
+        big = k in ("turret", "boss", "sentry", "carrier", "gun") or (k == "rock" and e.size == 3)
+        col = {"drone": SAUCERS[self.sector][1], "dart": ORANGE, "turret": GREEN, "boss": PINK, "mine": RED,
+               "rock": 0xB0A0C8, "sentry": GOLD, "carrier": 0x8AA0D0, "gun": CYAN}[k]
         if k == "boss":
             col = e.tint[0]
         p = self.parts
@@ -953,19 +1210,23 @@ class Game:
             self.sparks.burst(e.x, e.y, 0xC8B8E0, 20 + 15 * e.size, 420, 0.7)
             p.burst(e.x, e.y, 0x8A7FA0, 8 + 4 * e.size, 380, 1.0, 6 + 3 * e.size, 2)
             p.burst(e.x, e.y, 0xD0C8E8, 10, 300, 0.5, 2, 1)
+            p.burst(e.x, e.y, 0x4A4458, 2 + e.size, 90, 0.9, 10 + 6 * e.size, 5)
             if e.size > 1:
                 for side in (-1, 1):
                     self.newborn.append(self.make_rock(e.x + side * e.r * 0.4, e.y, e.size - 1,
                                                        e.vx + side * uniform(80, 160), e.vy * uniform(0.9, 1.2)))
             self.kit.buzz.pulse(12, 0.4)
-            self.kit.fx("pop", 0.3 + 0.1 * e.size, 4 - 4 * e.size)
+            self.kit.fx("rock", 0.3 + 0.1 * e.size, 6 - 4 * e.size)
         else:
             self.sparks.burst(e.x, e.y, mix(col, WHITE, 0.3), 160 if big else 70, 900 if big else 650, 0.9)
             p.burst(e.x, e.y, col, 20 if big else 10, 700 if big else 520, 0.8, 4, 0)
             p.burst(e.x, e.y, WHITE, 10, 300, 0.4, 3, 1)
             p.burst(e.x, e.y, scale(col, 0.7), 10 if big else 5, 380, 1.0, 12 if big else 8, 2)
-            p.add(e.x, e.y, 0, 0, 0.35, col, 110 if big else 70, 3)
+            p.add(e.x, e.y, 0, 0, 0.18, WHITE, 150 if big else 80, 3)      # the flash, then the fire
+            p.add(e.x, e.y, 0, 0, 0.4, col, 120 if big else 70, 3)
             p.ring(e.x, e.y, col, 160 if big else 90, 0.45, 8 if big else 5)
+            if big:
+                p.burst(e.x, e.y, 0x3A3440, 7, 120, 1.3, 30, 5)             # smoke
             self.kit.shake.kick(14 if big else 5)
             self.kit.buzz.pulse(45 if big else 18, 0.9 if big else 0.6)
             if k == "boss":
@@ -973,7 +1234,7 @@ class Game:
             elif k == "mine":
                 self.kit.fx("boom", 0.7)
             elif big:
-                self.kit.fx("blast", 0.7)
+                self.kit.fx("blast", 0.7, -3 if k == "carrier" else 0)
             else:
                 self.kit.fx("pop", 0.45, uniform(-2, 2))
         self.text.add(e.x, e.y - 30, str(pts), mix(col, WHITE, 0.4), 3 if big else 2, 0.8)
@@ -984,7 +1245,7 @@ class Game:
             p.add(e.x, e.y, 0, 0, 0.4, 0xFF6030, 170, 3)
             self.kit.shake.kick(16)
             for o in self.enemies:
-                if not o.dead and o.kind != "boss" and (o.x - e.x) ** 2 + (o.y - e.y) ** 2 < 190 * 190:
+                if not o.dead and o.kind not in ("boss", "gun") and (o.x - e.x) ** 2 + (o.y - e.y) ** 2 < 190 * 190:
                     o.hp -= 6
                     o.hit = 0.1
                     if o.hp <= 0:
@@ -1011,9 +1272,21 @@ class Game:
             self.kit.shake.kick(30)
             for k2 in "SRMDHB":
                 self.drops.append([e.x + uniform(-120, 120), e.y + uniform(-40, 40), k2, 0.0])
-            self.text.add(W / 2, H / 2, "SECTOR CLEAR", GOLD, 5, 2.4)
-            self.warp = 3.2
-            self.kit.fx("warp", 0.5)
+            if e.btype == 3:
+                # the flagship is free: the ending, and what the pods were worth
+                for g in e.guns:
+                    g.dead = True
+                self.finale = 8.0
+                self.bonus = 2000 * self.saved
+                self.score += self.bonus
+                self.say(*FREED)
+                self.kit.fx("fanfare", 0.7)
+            else:
+                self.text.add(W / 2, H / 2, "SECTOR CLEAR", GOLD, 5, 2.4)
+                self.jump()
+        elif k == "carrier" or k == "gun":
+            for kk in ("H", "SRMDB"[int(rnd() * 5)]):
+                self.drops.append([e.x + uniform(-50, 50), e.y, kk, 0.0])
         elif k != "rock" and rnd() < (0.35 if k in ("turret", "sentry") else 0.07):
             kk = "SRHMDB"[int(rnd() * 6)]
             self.drops.append([e.x, e.y, kk, 0.0])
@@ -1041,7 +1314,10 @@ class Game:
     def pickup(self, k):
         col, label = POWER[k]
         self.kit.buzz.pulse(25, 0.5)
-        self.kit.fx("power", 0.45)
+        if k == "H":
+            self.kit.fx("shieldup", 0.45)
+        else:
+            self.kit.fx("power", 0.45, JINGLE[k])
         self.parts.ring(self.px, self.py, col, 120, 0.4, 5)
         self.text.add(self.px, self.py - 80, label, col, 3, 1.0)
         self.score += 250
@@ -1064,8 +1340,9 @@ class Game:
             self.shield = False
             self.invul = 1.0
             p.ring(self.px, self.py, GREEN, 140, 0.5, 8)
+            self.sparks.burst(self.px, self.py, 0xA0FFD0, 60, 520, 0.6)
             self.kit.buzz.pulse(40, 0.7)
-            self.kit.fx("tink", 0.6, -9)
+            self.kit.fx("shatter", 0.4, 5)
             self.kit.shake.kick(8)
             return
         self.lives -= 1
@@ -1095,14 +1372,10 @@ class Game:
     # ---------------------------------------------------------------- draw
     def draw(self):
         fb = self.fb
-        off = int(self.scroll)
-        neb = nebula(self.sector)
-        fb.blit(neb, 0, off - H)
-        fb.blit(neb, 0, off)
-        self.draw_planet(fb)
+        self.sky.draw(fb)
         streak = 0
         if self.warp > 0:
-            streak = int(220 * min(1.0, self.warp, 3.2 - self.warp))
+            streak = int(220 * min(1.0, self.warp, WARP_T - self.warp))
         if self.vstars:
             gamekit.vfx.stars_step(self.nstars, 0, 0, self.vstars, fb, W, H, int(self.star_dt * 1000),
                                    int(self.star_boost * 256), streak * 2, self.star_rng)
@@ -1118,6 +1391,11 @@ class Game:
                 fb.rect(int(x), int(y), size, size, c)
 
         t = self.t
+        for o in self.orbs:
+            fb.glow(o[0], o[1], 30, 0xC08A10, 210)
+            fb.disc(o[0], o[1], 7, 0xFFF4C0)
+        for q in self.pods:
+            self.draw_pod(fb, q, t)
         for e in self.enemies:
             self.draw_enemy(fb, e, t)
         for d in self.drops:
@@ -1135,9 +1413,11 @@ class Game:
         if self.dying <= 0 and not (self.invul > 0 and int(self.t * 14) % 2):
             self.draw_ship(fb, self.px, self.py, self.bank, t)
             if self.drones > 0:
+                wm = art.get("wingman")
+                wm.put(0, art.rot(0.0, 0.0, -self.bank * 0.9))
                 for dx, dy in self.drone_pos():
-                    fb.glow(dx, dy, 26, 0x5A3AFF, 200)
-                    fb.quad(dx, dy - 14, dx + 10, dy, dx, dy + 12, dx - 10, dy, 0xC0B0FF)
+                    fb.glow(dx, dy + 16, 22, 0x5A3AFF, 200)
+                    wm.draw(fb, dx, dy)
         self.parts.draw(fb)
         self.sparks.draw(fb)
         for b in self.bullets:
@@ -1151,235 +1431,229 @@ class Game:
             fb.blend(0, 0, W, H, self.flash_col, int(120 * self.flash))
         self.draw_hud(fb)
 
-    def draw_planet(self, fb):
-        if self.planet_wait > 0:
-            return
-        sp = planet(self.sector)
-        x = int(self.planet_x) - sp.width // 2
-        y = int(self.planet_y) - sp.height // 2
-        light = SECTORS[self.sector][3][0]
-        fb.glow(self.planet_x - 20, self.planet_y - 20, 200, scale(light, 0.35), 150)
-        fb.blit(sp, x, y, 1)
-
     def draw_ship(self, fb, x, y, bank, t):
         fl = 0.6 + 0.4 * math.sin(t * 40) * math.sin(t * 23)
-        fb.glow(x, y + 52, int(44 + 14 * fl), 0x2050FF, 230)
-        fb.tri(x - 9, y + 34, x + 9, y + 34, x, y + 60 + 26 * fl, 0xA8E4FF)
-        fb.tri(x - 5, y + 34, x + 5, y + 34, x, y + 50 + 14 * fl, WHITE)
-        wl = 60 * (1 - 0.45 * max(0.0, -bank))
-        wr = 60 * (1 - 0.45 * max(0.0, bank))
-        # wings, with neon leading edges
-        fb.quad(x - 8, y - 8, x - wl, y + 24, x - wl + 10, y + 38, x - 8, y + 30, 0x223A86)
-        fb.quad(x + 8, y - 8, x + wr, y + 24, x + wr - 10, y + 38, x + 8, y + 30, 0x1A2C6A)
-        fb.line(x - 8, y - 8, x - wl, y + 24, CYAN, 3)
-        fb.line(x + 8, y - 8, x + wr, y + 24, CYAN, 3)
+        # the engines' fire, under the hull
+        for dx in (-9, 9):
+            fb.glow(x + dx, y + 58, int(30 + 10 * fl), 0x2050FF, 220)
+            fb.tri(x + dx - 6, y + 50, x + dx + 6, y + 50, x + dx, y + 70 + 24 * fl, 0xA8E4FF)
+            fb.tri(x + dx - 3, y + 50, x + dx + 3, y + 50, x + dx, y + 60 + 12 * fl, WHITE)
+        m = art.get("fighter")
+        m.put(0, art.rot(-bank * 0.2, 0.0, -bank * 0.9))       # it rolls into its turns
+        m.draw(fb, x, y)
+        lx, ly = m.at("tipL")
+        rx, ry = m.at("tipR")
         if self.missiles > 0:
-            for side in (-1, 1):
-                fb.rect(int(x + side * 40) - 4, int(y + 4), 8, 20, ORANGE)
-        # fuselage, lit from the left
-        fb.quad(x, y - 62, x + 16, y + 8, x, y + 40, x - 16, y + 8, 0xD8E4FF)
-        fb.tri(x, y - 62, x + 16, y + 8, x, y + 40, 0x8FA3D6)
-        fb.tri(x, y - 34, x + 7, y - 6, x - 7, y - 6, 0x06B6E0)
-        fb.glow(x, y - 18, 16, CYAN, 150)
-        # wingtip lights
+            fb.rect(int(lx) + 14, int(ly) - 4, 7, 20, ORANGE)
+            fb.rect(int(rx) - 21, int(ry) - 4, 7, 20, ORANGE)
         blink = int(t * 3) % 2
-        fb.glow(x - wl + 4, y + 28, 14, 0xFF2050 if blink else 0x601020, 200)
-        fb.glow(x + wr - 4, y + 28, 14, 0x20FF80 if not blink else 0x106030, 200)
+        fb.glow(lx, ly, 14, 0xFF2050 if blink else 0x601020, 200)
+        fb.glow(rx, ry, 14, 0x20FF80 if not blink else 0x106030, 200)
         if self.shield:
-            r = 62 + 3 * math.sin(t * 6)
+            r = 70 + 3 * math.sin(t * 6)
             fb.ring(x, y, r, 4, GREEN, 170)
             fb.glow(x, y, int(r + 20), 0x0A5A2A, 120)
+
+    def draw_pod(self, fb, q, t):
+        x, y = q[0], q[1]
+        fb.glow(x, y, 46, 0x0A6A3A, 150)
+        m = art.get("pod")
+        m.put(0, art.rot(q[3] * 1.3 + q[4], 0.5, q[3] * 0.9))
+        m.draw(fb, x, y)
+        k = (q[3] * 1.4) % 1.0          # its beacon: a ring going out, and the call
+        fb.ring(x, y, 26 + 44 * k, 2, GREEN, int(220 * (1 - k)))
+        if int(q[3] * 3) % 2:
+            fb.glow(x, y, 20, GREEN, 220)
+            fb.text("SOS", int(x) - 24, int(y) - 62, GREEN, 2)
 
     def draw_enemy(self, fb, e, t):
         x, y = e.x, e.y
         hit = e.hit > 0
         k = e.kind
         if k == "drone":
-            fb.glow(x, y, 50, 0x5A00C0, 130)
-            fb.disc(x, y, 26, 0xFFFFFF if hit else 0x2A0E4A)
-            fb.ring(x, y, 30, 5, 0xFFFFFF if hit else 0xD54BFF)
-            pul = 0.5 + 0.5 * math.sin(t * 8 + e.ph)
-            fb.disc(x, y, 9 + 3 * pul, mix(0xFF60F0, WHITE, pul))
-            for i in range(3):
-                a = t * 4 + e.ph + i * 2.094
-                fb.disc(x + math.cos(a) * 20, y + math.sin(a) * 8, 3, CYAN)
+            hull, dome, lamp = SAUCERS[self.sector]
+            fb.glow(x, y, 50, scale(dome, 0.4), 120)
+            m = art.get("saucer", hull, dome, lamp)
+            m.put(0, art.spin(t * 2.6 + e.ph, 0.5 + 0.12 * math.sin(t * 3 + e.ph)))
+            m.draw(fb, x, y, hit)
+            fb.glow(x, y - 6, int(13 + 5 * math.sin(t * 8 + e.ph)), dome, 170)
         elif k == "dart":
             if e.state == 1:
-                a = math.atan2(e.vy, e.vx)
+                sp = math.sqrt(e.vx * e.vx + e.vy * e.vy) or 1.0
+                ux, uy = e.vx / sp, e.vy / sp
+                yaw = art.heading(e.vx, e.vy)
             else:
-                a = 1.5708
-            ca, sa = math.cos(a), math.sin(a)
-            nx, ny = x + ca * 34, y + sa * 34
-            lx, ly = x - ca * 22 - sa * 26, y - sa * 22 + ca * 26
-            rx, ry = x - ca * 22 + sa * 26, y - sa * 22 - ca * 26
-            fb.glow(x - ca * 20, y - sa * 20, 26, 0xC04000, 200)
-            fb.tri(nx, ny, lx, ly, rx, ry, 0xFFFFFF if hit else 0xFF4A1A)
-            fb.tri(nx, ny, x - ca * 10, y - sa * 10, lx, ly, 0xFFFFFF if hit else 0xA82000)
-            fb.disc(x + ca * 6, y + sa * 6, 5, GOLD)
-        elif k == "turret":
-            fb.glow(x, y, 80, 0x00602A, 150)
-            body = 0xFFFFFF if hit else 0x0B3A2C
-            for i in range(6):
-                a0 = i * 1.0472 + t * 0.4
-                a1 = a0 + 1.0472
-                fb.tri(x, y, x + math.cos(a0) * 50, y + math.sin(a0) * 50,
-                       x + math.cos(a1) * 50, y + math.sin(a1) * 50, body)
-            fb.ring(x, y, 52, 4, GREEN)
-            a = math.atan2(self.py - y, self.px - x)
-            fb.line(x, y, x + math.cos(a) * 54, y + math.sin(a) * 54, 0x9AFFC8, 10)
-            fb.disc(x, y, 18, 0x061E16)
-            fb.glow(x, y, 26, GREEN, 120 + int(100 * (0.5 + 0.5 * math.sin(t * 6))))
-            self.hp_bar(fb, e, GREEN)
+                ux, uy, yaw = 0.0, 1.0, 3.1416
+            fb.glow(x - ux * 24, y - uy * 24, 26, 0xC04000, 210)
+            m = art.get("dart")
+            m.put(0, art.rot(yaw, 0.3, 0.3 * math.sin(t * 6 + e.ph)))
+            m.draw(fb, x, y, hit)
+        elif k == "turret" or k == "gun":
+            col = GREEN if k == "turret" else CYAN
+            fb.glow(x, y, 80, scale(col, 0.35), 140)
+            m = art.get("turret")
+            m.put(0, art.spin(t * 0.4 if k == "turret" else 0.0, 0.3))
+            m.put(1, art.spin(art.heading(self.px - x, self.py - y), 0.3))
+            m.draw(fb, x, y, hit)
+            fb.glow(x, y - 6, 22, col, 110 + int(90 * (0.5 + 0.5 * math.sin(t * 6))))
+            self.hp_bar(fb, e, col)
         elif k == "mine":
             armed = e.state == 1
             blink = armed and int(t * 16) % 2
-            fb.glow(x, y, 46 if armed else 34, RED, 230 if blink else 120)
-            for i in range(8):
-                a = e.spin + i * 0.785
-                ca, sa = math.cos(a), math.sin(a)
-                fb.tri(x + ca * 38, y + sa * 38, x - sa * 7 + ca * 18, y + ca * 7 + sa * 18,
-                       x + sa * 7 + ca * 18, y - ca * 7 + sa * 18, 0x8A8A9A)
-            fb.disc(x, y, 22, 0xFFFFFF if hit else 0x3A3440)
-            fb.ring(x, y, 22, 3, 0x6A6070)
-            fb.disc(x, y, 8, WHITE if blink else RED)
+            fb.glow(x, y, 50 if armed else 36, RED, 230 if blink else 110)
+            m = art.get("mine")
+            m.put(0, art.rot(e.spin, e.spin * 0.7 + e.ph, e.spin * 1.3))
+            m.draw(fb, x, y, hit or blink)
+            fb.disc(x, y, 6, WHITE if blink else RED)
         elif k == "rock":
-            body = 0xFFFFFF if hit else 0x4A4258
-            pts = []
-            n = len(e.shape)
-            for i in range(n):
-                a = e.spin + i * 6.2832 / n
-                pts.append((x + math.cos(a) * e.shape[i], y + math.sin(a) * e.shape[i]))
-            for i in range(n):
-                x0, y0 = pts[i]
-                x1, y1 = pts[(i + 1) % n]
-                lit = 0.6 + 0.4 * math.cos(e.spin + i * 6.2832 / n + 2.4)
-                fb.tri(x, y, x0, y0, x1, y1, body if hit else scale(0x6A6080, lit))
-                fb.line(x0, y0, x1, y1, 0x9A90B8, 2)
-            fb.disc(x + e.r * 0.25, y - e.r * 0.2, e.r * 0.18, 0x2A2436)
+            m = art.get("rock", e.var + 1)
+            m.put(0, art.rot(e.spin, e.spin * 0.7 + e.ph, e.spin * 1.1), e.r * 1.1)
+            m.draw(fb, x, y, hit)
         elif k == "sentry":
             if e.state in (2, 3):
                 if e.state == 2:
                     k2 = e.fire / 0.9
                     if int(t * 20) % 2:
-                        fb.line(x, y + 30, x, H, RED, 2, int(120 + 120 * k2))
-                    fb.glow(x, y + 34, int(20 + 30 * k2), RED, 255)
+                        fb.line(x, y + 36, x, H, RED, 2, int(120 + 120 * k2))
+                    fb.glow(x, y + 40, int(20 + 30 * k2), RED, 255)
                 else:
-                    fb.blend(int(x) - 26, int(y) + 30, 52, H, 0xFF3040, 120)
-                    fb.rect(int(x) - 9, int(y) + 30, 18, H, 0xFFE0E8)
-                    fb.glow(x, y + 40, 70, RED, 255)
+                    fb.blend(int(x) - 26, int(y) + 36, 52, H, 0xFF3040, 120)
+                    fb.rect(int(x) - 9, int(y) + 36, 18, H, 0xFFE0E8)
+                    fb.glow(x, y + 44, 70, RED, 255)
                     if int(t * 30) % 2:
                         fb.glow(x, min(self.py + 40, H - 10), 50, 0xFF6040, 200)
-            fb.glow(x, y, 60, 0x604000, 150)
-            body = 0xFFFFFF if hit else 0x3A2A0A
-            fb.quad(x - 44, y - 16, x + 44, y - 16, x + 26, y + 22, x - 26, y + 22, body)
-            fb.quad(x - 14, y + 16, x + 14, y + 16, x + 9, y + 36, x - 9, y + 36, 0x6A5020)
-            fb.line(x - 44, y - 16, x + 44, y - 16, GOLD, 3)
-            fb.disc(x, y, 9, GOLD)
+            fb.glow(x, y, 62, 0x604000, 150)
+            m = art.get("sentry")
+            m.put(0, art.rot(3.1416, 0.25, 0.12 * math.sin(t * 2 + e.ph)))
+            m.draw(fb, x, y, hit)
             self.hp_bar(fb, e, GOLD)
+        elif k == "carrier":
+            fl = 0.6 + 0.4 * math.sin(t * 30 + e.ph)
+            for dx in (-30, 30):
+                fb.glow(x + dx, y - 92, int(26 + 10 * fl), 0xFF8030, 220)
+            m = art.get("carrier")
+            m.put(0, art.rot(3.1416, 0.2, 0.06 * math.sin(t)))
+            m.draw(fb, x, y, hit)
+            mx, my = m.at("mouth")
+            fb.glow(mx, my, int(30 + 30 * max(0.0, 1 - e.fire)), 0xFF9A30, 200)     # brighter before it lets one go
+            self.hp_bar(fb, e, 0x8AA0D0)
         else:
             self.draw_boss(fb, e, t, hit)
 
     def hp_bar(self, fb, e, col):
         if e.hp < e.max_hp:
             w = int(80 * max(0, e.hp) / e.max_hp)
-            fb.rect(int(e.x) - 40, int(e.y) - e.r - 22, 80, 6, 0x10241C)
-            fb.rect(int(e.x) - 40, int(e.y) - e.r - 22, w, 6, col)
+            fb.rect(int(e.x) - 40, int(e.y) - e.r - 26, 80, 6, 0x10241C)
+            fb.rect(int(e.x) - 40, int(e.y) - e.r - 26, w, 6, col)
 
     def draw_boss(self, fb, e, t, hit):
         if e.btype == 0:
             self.draw_leviathan(fb, e, t, hit)
         elif e.btype == 1:
             self.draw_hydra(fb, e, t, hit)
-        else:
+        elif e.btype == 2:
             self.draw_overmind(fb, e, t, hit)
+        else:
+            self.draw_aurora(fb, e, t, hit)
 
     def draw_leviathan(self, fb, e, t, hit):
         x, y = e.x, e.y
         c0, glow, c1 = e.tint
+        arms = 4 + min(2, e.tier)
         fb.glow(x, y, 240, glow, 200)
-        for i in range(4 + e.tier):
-            a = e.ang + i * 6.2832 / (4 + e.tier)
-            ca, sa = math.cos(a), math.sin(a)
-            fb.quad(x + ca * 40 - sa * 26, y + sa * 40 + ca * 26,
-                    x + ca * 175 - sa * 12, y + sa * 175 + ca * 12,
-                    x + ca * 175 + sa * 12, y + sa * 175 - ca * 12,
-                    x + ca * 40 + sa * 26, y + sa * 40 - ca * 26, 0x2A0F3E)
-            px, py = x + ca * 180, y + sa * 180
-            fb.disc(px, py, 22, 0x3D1255)
-            fb.glow(px, py, 34, c0, 200)
-        fb.disc(x, y, 112, 0xFFFFFF if hit else 0x1C0A2E)
-        fb.ring(x, y, 116, 6, c0)
-        fb.ring(x, y, 84, 3, 0x7A2BFF)
-        for i in range(12):
-            a = -e.ang * 0.7 + i * 0.5236
-            fb.disc(x + math.cos(a) * 98, y + math.sin(a) * 98, 5, c1 if i % 2 else c0)
+        m = art.get("leviathan", arms, c0, c1)
+        tilt = 0.3 + 0.06 * math.sin(t * 0.8)
+        m.put(0, art.spin(-e.ang * 0.3, tilt))
+        m.put(1, art.spin(e.ang, tilt))
+        m.draw(fb, x, y, hit)
+        for i in range(arms):
+            px, py = m.at("pod%d" % i)
+            fb.glow(px, py, 32, c0, 200)
         pul = 0.5 + 0.5 * math.sin(t * 5)
-        fb.glow(x, y, int(70 + 20 * pul), mix(c0, 0xFF1040, 0.5), 255)
-        fb.disc(x, y, 30 + 6 * pul, c0)
-        fb.disc(x, y, 12, WHITE)
+        fb.glow(x, y - 10, int(64 + 22 * pul), mix(c0, 0xFF1040, 0.5), 240)
+        fb.disc(x, y - 12, 9, WHITE)
 
     def draw_hydra(self, fb, e, t, hit):
         c0, glow, c1 = e.tint
         body = e.body
-        n = len(body)
-        # tail to head, each segment smaller toward the tail
-        for i in range(n - 1, -1, -1):
+        seg = art.get("hydra_seg", c0, c1)
+        # tail to head, each segment smaller toward the tail, each facing the one before it
+        for i in range(len(body) - 1, -1, -1):
             bx, by = body[i]
+            tx, ty = body[i - 1] if i else (e.x, e.y)
             r = 34 - i * 1.6
-            fb.glow(bx, by, int(r * 2.2), glow, 160)
-            fb.disc(bx, by, r, 0x14202A)
-            fb.ring(bx, by, r, 4, scale(c0, 0.8))
-            for k in (-1, 1):
-                a = t * 2 + i * 0.6
-                fb.tri(bx + k * r * 0.9, by, bx + k * (r + 18), by - 10 + math.sin(a) * 6, bx + k * r * 0.6, by - r * 0.6,
-                       scale(c1, 0.7))
-            fb.disc(bx, by, r * 0.35, c1)
+            fb.glow(bx, by, int(r * 2.0), glow, 150)
+            seg.put(0, art.rot(art.heading(tx - bx, ty - by + 0.01), 0.25, 0.5 * math.sin(t * 3 + i * 0.7)), r)
+            seg.draw(fb, bx, by)
         x, y = e.x, e.y
         fb.glow(x, y, 130, glow, 220)
-        jaw = 0.25 + (0.35 if e.breath > 0 else 0.1 * math.sin(t * 4))
-        col = 0xFFFFFF if hit else 0x10303A
-        fb.quad(x - 62, y - 30, x + 62, y - 30, x + 30, y + 46, x - 30, y + 46, col)
-        fb.tri(x - 62, y - 30, x - 10, y + 40 + 40 * jaw, x - 40, y + 20, scale(c0, 0.6))
-        fb.tri(x + 62, y - 30, x + 10, y + 40 + 40 * jaw, x + 40, y + 20, scale(c0, 0.6))
-        fb.line(x - 62, y - 30, x + 62, y - 30, c0, 4)
-        for k in (-1, 1):
-            fb.tri(x + k * 30, y - 30, x + k * 70, y - 80, x + k * 50, y - 26, c1)
-            fb.glow(x + k * 26, y - 6, 24, RED, 255)
-            fb.disc(x + k * 26, y - 6, 7, 0xFFF0A0)
+        head = art.get("hydra_head", c0, c1)
+        px, py = e.trail[8]
+        yaw = 3.1416 + clamp((x - px) / 60.0, -0.6, 0.6)    # it leans the way it swims
+        jaw = 0.55 if e.breath > 0 else 0.16 + 0.1 * math.sin(t * 4)
+        head.put(0, art.rot(yaw, 0.3))
+        head.put(1, art.rot(yaw, 0.3 - jaw))
+        head.draw(fb, x, y, hit)
+        for name in ("eyeL", "eyeR"):
+            ex, ey = head.at(name)
+            fb.glow(ex, ey, 22, RED, 255)
         if e.breath > 0:
-            fb.glow(x, y + 50, 70, ORANGE, 255)
+            mx, my = head.at("mouth")
+            fb.glow(mx, my, 70, ORANGE, 255)
 
     def draw_overmind(self, fb, e, t, hit):
         c0, glow, c1 = e.tint
         x, y = e.x, e.y
         fb.glow(x, y, 260, glow, 200)
         sp = self.shield_pos(e)
-        for (sx, sy), s in zip(sp, e.shields):
+        for sx, sy in sp:
             fb.line(x, y, sx, sy, c1, 3, 90)
-        # core: two counter-rotating hexagons and an eye
-        for layer, (rr, col, rot) in enumerate(((92, 0x1A1430, e.ang), (66, scale(c0, 0.45), -e.ang * 1.4))):
-            for i in range(6):
-                a0 = rot + i * 1.0472
-                a1 = a0 + 1.0472
-                fb.tri(x, y, x + math.cos(a0) * rr, y + math.sin(a0) * rr,
-                       x + math.cos(a1) * rr, y + math.sin(a1) * rr, 0xFFFFFF if hit else col)
-            fb.ring(x, y, rr, 3, c0)
         bare = not e.shields
+        # the core, its eye on the player, and two rings turning about it like a gyroscope
+        m = art.get("overmind", c0, c1)
+        m.put(0, art.rot(0.0, clamp((self.py - y) / 1800.0, -0.4, 0.4), clamp((self.px - x) / 900.0, -0.4, 0.4)))
+        m.put(1, art.rot(e.ang, 1.0 + 0.3 * math.sin(t * 0.7), e.ang * 0.6))
+        m.put(2, art.rot(-e.ang * 1.4, 0.5, e.ang))
+        m.draw(fb, x, y, hit)
         pul = 0.5 + 0.5 * math.sin(t * (9 if bare else 4))
-        fb.glow(x, y, int(60 + 30 * pul), c0, 255)
-        fb.disc(x, y, 24 + 8 * pul, WHITE if bare else c0)
+        fb.glow(x, y, int(50 + 28 * pul), WHITE if bare else c0, 255)
         a = math.atan2(self.py - y, self.px - x)
-        fb.disc(x + math.cos(a) * 10, y + math.sin(a) * 10, 9, 0x100010)
+        fb.disc(x + math.cos(a) * 9, y + math.sin(a) * 9, 9, 0x100010)
         # crystal shields, dimmer as they crack
+        cm = art.get("crystal", c1)
+        full = 14 + 4 * e.tier
         for (sx, sy), s in zip(sp, e.shields):
-            hp = s[1] / (14 + 4 * e.tier)
-            ang = t * 1.5 + s[0]
-            ca, sa = math.cos(ang), math.sin(ang)
-            col = mix(scale(c1, 0.35), c1, hp)
-            fb.glow(sx, sy, 50, scale(c1, 0.5), int(100 + 120 * hp))
-            fb.quad(sx + ca * 34, sy + sa * 34 * 0.6, sx - sa * 16, sy + ca * 26,
-                    sx - ca * 34, sy - sa * 34 * 0.6, sx + sa * 16, sy - ca * 26, col)
-            fb.line(sx + ca * 34, sy + sa * 34 * 0.6, sx - ca * 34, sy - sa * 34 * 0.6, WHITE, 2, 160)
+            fb.glow(sx, sy, 52, scale(c1, 0.5), int(90 + 130 * s[1] / full))
+            cm.put(0, art.rot(t * 1.5 + s[0], 0.5, t * 0.9 + s[0]))
+            cm.draw(fb, sx, sy)
+
+    def draw_aurora(self, fb, e, t, hit):
+        c0, glow, c1 = e.tint
+        x, y = e.x, e.y
+        fb.glow(x, y - 40, 300, glow, 170)
+        fl = 0.6 + 0.4 * math.sin(t * 30)
+        for dx in (-60, -20, 20, 60):
+            fb.glow(x + dx, y - 224, int(30 + 10 * fl), 0xFF8030, 220)
+        m = art.get("aurora", c0, c1)
+        R = art.rot(3.1416, 0.1 + 0.02 * math.sin(t * 0.7), 0.04 * math.sin(t * 0.5))
+        m.put(0, R)
+        m.put(1, R, max(0.02, e.open))       # the reactor comes out of her back
+        m.draw(fb, x, y, hit)
+        if e.open > 0:
+            cx, cy = m.at("core")
+            pul = 0.5 + 0.5 * math.sin(t * 9)
+            fb.glow(cx, cy, int(46 + 30 * pul), c1, int(255 * e.open))
+            fb.disc(cx, cy, 8, WHITE)
+        bx, by = m.at("bow")
+        if e.beam == 1:
+            k = 1.0 - e.beam_t / 1.4
+            if int(t * 20) % 2:
+                fb.line(bx, by, bx, H, RED, 3, int(110 + 140 * k))
+            fb.glow(bx, by, int(24 + 50 * k), RED, 255)
+        elif e.beam == 2:
+            fb.blend(int(bx) - 40, int(by), 80, H, 0xFF3040, 120)
+            fb.rect(int(bx) - 14, int(by), 28, H, 0xFFE0E8)
+            fb.glow(bx, by + 6, 90, RED, 255)
 
     def draw_drop(self, fb, d):
         x, y, k, t = d
@@ -1400,13 +1674,17 @@ class Game:
         fb.text("%07d" % self.score, 28, 28, WHITE, 4)
         if self.mult > 1:
             fb.text("x%d" % self.mult, 28 + 7 * 32 + 16, 36, GOLD, 3)
+        if self.saved:
+            fb.ring(376, 46, 10, 2, GREEN)
+            fb.disc(376, 46, 4, GREEN)
+            fb.text("%d" % self.saved, 394, 36, GREEN, 3)
         fb.text("WAVE %d" % self.wave, 30, 76, scale(CYAN, 0.8), 2)
         for i in range(min(self.lives, 5)):
             cx, cy = 236 + i * 34, 84
             fb.tri(cx, cy - 12, cx + 11, cy + 9, cx - 11, cy + 9, CYAN)
-        x = 360
-        for label, left, col in (("RAPID", self.rapid, GOLD), ("MSL", self.missiles, ORANGE), ("DRN", self.drones, 0x9A7BFF)):
-            if left > 0 and x < W - 200:
+        x = 420
+        for label, left, col in (("RAPID", self.rapid, GOLD), ("MSL", self.missiles, ORANGE), ("WING", self.drones, 0x9A7BFF)):
+            if left > 0 and x < W - 180:
                 fb.text(label, x, 76, col, 2)
                 x += len(label) * 16 + 16
         # bomb button
@@ -1420,54 +1698,77 @@ class Game:
         fb.rect(bx - 5, by - 24, 10, 12, 0xE0D0F0 if ready else 0x5A4A6A)
         fb.glow(bx + 6, by - 28, 12, GOLD, 220 if ready else 60)
         fb.text("x%d" % self.bombs, bx + br - 6, by + br - 26, PINK if ready else 0x7A6080, 3)
+        y0 = 132
         if self.boss is not None:
             b = self.boss
             name = BOSSES[b.btype] + (" MK %d" % (b.tier + 1) if b.tier else "")
             fb.rect(60, 132, W - 120, 12, 0x2A0A1E)
             fb.rect(60, 132, int((W - 120) * max(0, b.hp) / b.max_hp), 12, b.tint[0])
             text_center(fb, name, 150, mix(b.tint[0], WHITE, 0.5), 2)
-        if self.banner > 0:
+            y0 = 178
+        c = self.comm
+        if c is not None:
+            # the radio: who speaks, and the words as they come in
+            who, a, b = c
+            k = min(1.0, self.comm_t * 5, (4.6 - self.comm_t) * 3)
+            col = scale(VOICES.get(who, WHITE), k)
+            hgt = 88 if b else 64
+            fb.blend(14, y0, W - 28, hgt, 0x020814, int(200 * k))
+            fb.rect(14, y0, 4, hgt, col)
+            fb.text(who, 30, y0 + 8, col, 2)
+            n = int(self.comm_t * 44)
+            fb.text(a[:n], 30, y0 + 34, scale(WHITE, k), 2)
+            if b and n > len(a):
+                fb.text(b[:n - len(a)], 30, y0 + 58, scale(WHITE, k), 2)
+        if self.finale > 0:
+            a = min(1.0, (8.0 - self.finale) * 2, self.finale)
+            neon_text(fb, "AURORA IS FREE", H // 2 - 190, scale(GOLD, a), 6, glow=a > 0.5)
+            text_center(fb, "SURVIVORS ABOARD  %d" % self.saved, H // 2 - 90, scale(GREEN, a), 3)
+            text_center(fb, "RESCUE BONUS  +%d" % self.bonus, H // 2 - 46, scale(WHITE, a), 3)
+        elif self.banner > 0:
             a = min(1.0, self.banner * 2, (2.2 - self.banner) * 4)
             if self.warp > 0:
-                name = SECTORS[self.sector][0]
                 neon_text(fb, "SECTOR %d" % (self.sector + 1), H // 2 - 120, scale(GOLD, a), 7, glow=a > 0.5)
-                text_center(fb, name, H // 2 - 20, scale(WHITE, a), 3)
+                text_center(fb, SECTORS[self.sector], H // 2 - 20, scale(WHITE, a), 3)
             else:
                 boss = self.wave % 5 == 0
                 col = scale(PINK if boss else CYAN, a)
                 label = "WARNING" if boss else "WAVE %d" % self.wave
                 neon_text(fb, label, H // 2 - 120, col, 8, glow=a > 0.5)
                 if boss:
-                    text_center(fb, BOSSES[self.bosses % 3] + " APPROACHING", H // 2, scale(WHITE, a), 3)
+                    text_center(fb, BOSSES[self.bosses % 4] + " APPROACHING", H // 2, scale(WHITE, a), 3)
 
 
 def preview(fb, x, y, w, h, t):
     """Small animated preview for the arcade menu card."""
-    fb.gradient(x, y, w, h, 0x05041A, 0x1A0634)
+    fb.gradient(x, y, w, h, 0x04030C, 0x140628)
     for i in range(26):
         sx = x + (i * 97) % w
         sy = y + int((i * 53 + t * (40 + i % 3 * 60)) % h)
         fb.rect(sx, sy, 2, 2 + (i % 3) * 3, 0x8080C0)
-    fb.glow(x + w * 0.3, y + h * 0.4, int(h * 0.7), 0x5A1890, 120)
-    # a planet on the right
-    fb.disc(x + w - 70, y + 60, 46, 0x3A1470)
-    fb.disc(x + w - 82, y + 48, 30, 0x8A5ACA)
-    fb.line(x + w - 140, y + 76, x + w - 2, y + 44, 0xFFB0F0, 4, 160)
+    fb.glow(x + w * 0.3, y + h * 0.4, int(h * 0.7), 0x5A1890, 110)
+    # a planet on the right: lit from the upper left, with its air
+    fb.glow(x + w - 78, y + 62, 62, 0x2A5CB0, 150)
+    fb.disc(x + w - 70, y + 66, 46, 0x06142E)
+    fb.disc(x + w - 76, y + 60, 40, 0x1A4A9A)
+    fb.disc(x + w - 84, y + 52, 26, 0x3A7AC8)
+    fb.disc(x + w - 92, y + 44, 9, 0xC8E0F8)
     cx = x + w // 2 + int(math.sin(t * 1.4) * w * 0.25)
-    cy = y + h - 70
-    fb.glow(cx, cy + 34, 30, 0x2050FF, 230)
-    fb.quad(cx - 6, cy - 6, cx - 40, cy + 16, cx - 34, cy + 26, cx - 6, cy + 20, 0x223A86)
-    fb.quad(cx + 6, cy - 6, cx + 40, cy + 16, cx + 34, cy + 26, cx + 6, cy + 20, 0x1A2C6A)
-    fb.quad(cx, cy - 42, cx + 11, cy + 6, cx, cy + 26, cx - 11, cy + 6, 0xD8E4FF)
+    cy = y + h - 62
+    bank = math.cos(t * 1.4)
+    fb.glow(cx, cy + 34, 26, 0x2050FF, 230)
+    m = art.get("fighter")
+    m.put(0, art.rot(-bank * 0.2, 0.0, -bank * 0.8), 0.62)
+    m.draw(fb, cx, cy)
     for i in range(4):
-        sy = cy - 60 - ((t * 600 + i * 70) % (h - 90))
+        sy = cy - 50 - ((t * 600 + i * 70) % (h - 90))
         if sy > y + 4:
             fb.glow(cx, sy, 12, 0x0090C0, 170)
             fb.rect(cx - 1, int(sy) - 8, 3, 16, WHITE)
+    m = art.get("saucer", *SAUCERS[0])
     for i in range(3):
         ex = x + 60 + i * (w - 120) // 2
-        ey = y + 60 + int(math.sin(t * 2 + i) * 14)
-        fb.glow(ex, ey, 34, 0x5A00C0, 140)
-        fb.disc(ex, ey, 16, 0x2A0E4A)
-        fb.ring(ex, ey, 19, 3, 0xD54BFF)
-        fb.disc(ex, ey, 6, 0xFF80F0)
+        ey = y + 56 + int(math.sin(t * 2 + i) * 14)
+        fb.glow(ex, ey, 32, 0x5A00C0, 130)
+        m.put(0, art.spin(t * 2.6 + i, 0.5), 0.62)
+        m.draw(fb, ex, ey)

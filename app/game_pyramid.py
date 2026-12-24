@@ -63,7 +63,8 @@ class Game:
         except OSError:
             pass
         os.system("PYRAMID_FX=%s setsid %s/run.sh -pak %s/pyramid.pak >%s 2>&1 </dev/null &"
-                  % (",".join(soundtrack.FX), DIR, DIR, LOG))
+                  % (",".join(n[4:] if n.startswith("pyr_") else "-" if "pyr_" + n in soundtrack.FX else n
+                              for n in soundtrack.FX), DIR, DIR, LOG))
         self.started = time.ticks_ms()
 
     def say(self, state):

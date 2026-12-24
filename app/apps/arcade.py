@@ -67,7 +67,7 @@ class Main(appkit.App):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.kit = Kit()
-        self.best = gamekit.Best()
+        self.best = self.kit.best = gamekit.Best()      # the games may keep more than a score in it
         self.mode = "menu"          # menu, play, pause, over
         self.game = None
         self.idx = 0

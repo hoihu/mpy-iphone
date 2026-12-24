@@ -56,8 +56,8 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 
 What the wrappers add of their own, in C, with no Linux library underneath:
 
-- `fbdev`: all drawing (shapes, anti-aliased fonts, blits, scaling) into a
-  back buffer; the kernel only provides the pixels' memory.
+- `fbdev`: all drawing (shapes, anti-aliased fonts, blits, scaling, flat-shaded
+  3D meshes) into a back buffer; the kernel only provides the pixels' memory.
 - `alsa`: the PCM and mixer ioctls directly, without `libasound`. The
   arcade's music and sound effects are synthesized on the phone
   (`music.py`: oscillators, filters, phase modulation and an echo in
@@ -168,7 +168,8 @@ torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
 haptic.click(); haptic.buzz(ms=150, strength=0.7)
 als.lux()                            # ambient light
 mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
-import soundtrack; soundtrack.play("prism")   # the arcade's music: neon, prism, nebula, boss;
+import soundtrack; soundtrack.play("prism")   # the arcade's music: neon, prism, nebula, boss,
+                                              # prism.heart and the breakout's other levels;
                                               # again every 2 s, or it fades out
 soundtrack.fx("chime", 0.6, 7)                # over it, an effect: loudness, semitones up
 gps.position()                       # (lat, lon, alt) once there is a fix
@@ -221,6 +222,26 @@ The apps:
 - **Arcade** (`arcade`): Nebula Strike (shooter), Prism Break (breakout),
   High Road (driving), Lost Pyramid (3D labyrinth), with best scores on
   `/data`. A running game takes the whole screen; Home pauses it.
+  - Nebula Strike tells a story over four sectors of five waves each: the
+    flagship Aurora went silent, and command and a rescued pilot talk you
+    through the swarm that took her (a radio panel under the score). Every
+    ship, saucer, asteroid and boss is a low-poly 3D model drawn by
+    `fbdev`'s mesh renderer (`nebula_art.py`); each sector's nebula, stars
+    and planets (an earth with clouds and city lights, a ringed giant, a
+    lava world, an ice giant, their moons) are computed on the phone in
+    `@micropython.viper` (`nebula_sky.py`, `vfx.py`), the next sector's
+    during the boss fight. Escape pods drift through some waves: every
+    fourth one picked up is an extra life, and all of them count at the
+    end. Carriers launch saucers until sunk; a warp jump has a trail of
+    sparks to fly through; the fourth boss is the Aurora herself.
+  - Prism Break has sixteen levels, and a game starts at any of them that
+    was reached before. Besides plain, tough and steel bricks there are
+    bombs, gold that bursts into gems to catch, lightning that clears a row
+    or a column, phantoms that come and go, bumpers, a key that shatters
+    the steel, and a wormhole; in some levels the bricks march, sway or
+    sink. Capsules: multi-ball, wide paddle, lasers, fireball, slow motion,
+    a shield under the paddle, blast, double score, an extra life, and two
+    dark ones to leave alone.
   - High Road is drawn in 3D on the phone's GPU by a program of its own, with
     a physical model of the car. It needs `drive/push.sh` once (it then stays
     on `/data`); see `drive/README.md`. Left thumb: slide to steer. Right
@@ -228,15 +249,18 @@ The apps:
   - Lost Pyramid is drawn on the phone's GPU by a program of its own. It
     needs `pyramid/push.sh` once (it then stays on `/data`); see
     `pyramid/README.md`.
-  - Music: synthwave for the racer, a tranquil loop for the breakout, a
-    driving one for the shooter that turns darker while a boss is on the
-    screen, a darbuka, claps and an oud for the pyramid, a thumb piano and a
-    flute for every second one.
+  - Music: synthwave for the racer, a tranquil loop for each of the
+    breakout's levels (its own tune, key and instruments), a driving one
+    for the shooter that turns darker while a boss is on the screen, a
+    darbuka, claps and an oud for the pyramid, a thumb piano and a flute for
+    every second one.
   - Effects follow the game: the breakout's bricks ring up the music's
-    scale with every brick since the paddle; the racer's engine follows
-    revs and gears, its tyres squeal by how far they slide, the police
-    siren grows as the car closes in; the shooter has guns, hits and
-    explosions by size.
+    scale with every brick since the paddle, in each level's key and with a
+    sound of its own (bells, glass, wood, a string, a music box, drops of
+    water); the racer's engine follows revs and gears, its tyres squeal by
+    how far they slide, the police siren grows as the car closes in; the
+    shooter has guns, hits and explosions by size, a radio's chirps, a beam
+    that whines as it gathers, the serpent's breath, pods' beacons.
   - Both play at the system volume: ten steps of 3 dB, down to off.
 - **Fractals** (`fractals`): six fractals (Mandelbrot, Burning Ship,
   Tricorn, Celtic, Cubic, Newton) and their Julia sets, computed in
