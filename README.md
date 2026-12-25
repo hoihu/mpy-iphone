@@ -100,6 +100,7 @@ camera driver, among much else.
 - `0011` ours: Orchard's light sensor and haptic drivers stay off.
 - `0012` ours: one netfilter option off, which a checkout on a Mac cannot build.
 - `0013` ours: modules the phone never loads left out, for the 20 MB limit.
+- `0014`–`0015` ours: the `rmnet` driver, and DTR, for mobile data.
 
 Details: `kernel/README.md`, `modem/README.md`.
 

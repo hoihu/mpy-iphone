@@ -69,8 +69,30 @@ Read over QMI BSP (service `0xE2`), without and with the files:
 | IMEI (DMS `0x0025`) | none | this phone's |
 | Activation state (`0xB003`, TLV 3; 0 is activated) | `0x01020002` | `0x01020001` |
 
-Not tried yet: registering on a network, data, SMS. The radio stays in low
-power (DMS operating mode 1).
+`modem-up` leaves the radio in low power (DMS operating mode 1).
+
+## Mobile data (2026-12-25, not tested on a network)
+
+    micropython /usr/share/mpy-modem/cellular.py status
+    micropython /usr/share/mpy-modem/cellular.py up APN [--user=U --password=P] [--roaming]
+    micropython /usr/share/mpy-modem/cellular.py down
+
+`status` changes nothing. `up` turns the radio on, registers, starts an IPv4
+data call and adds a default route that Wi-Fi's wins over. It refuses without
+the calibration files, without a ready SIM (it never enters a PIN) and when
+roaming, and turns the radio off again if any step fails. Nothing starts it by
+itself, and a sleep ends the call, as the modem is off meanwhile.
+
+Packets go through `rmnet0` on top of `wwan0`: QMAP frames, with Apple's
+16-byte trailer on each uplink packet. The driver is `kernel/patches/0014`,
+the message sequence is Yojx21's for the iPhone SE (`cellular-mav10`).
+
+Tested here without a SIM: both modules load, QMI, GPS and a power cycle of the
+modem still work, packets leave `wwan0` with the trailer (`cellular.py link`
+makes only the network devices), and `up` refuses with the radio still off.
+
+Not tested: registering, a data call, SMS. Apple's activation state is not 0,
+which on the SE kept SMS from working; whether it matters for data here is open.
 
 Tools: `sahara.py` (MicroPython Sahara host with Apple's messages, 64 KB
 streaming, `--tss=template`), `tss.py` (live TSS ticket on the phone),
