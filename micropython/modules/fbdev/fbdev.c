@@ -1,9 +1,10 @@
 // fbdev: fast drawing on a Linux framebuffer (/dev/fb0) for MicroPython's unix port.
 //
 // All drawing goes to an off-screen back buffer in the framebuffer's own pixel
-// format; show() copies only the rectangle that changed since the last show()
+// format; show() brings only the rectangle that changed since the last show()
 // to the screen. Colours are 0xRRGGBB integers. Text uses MicroPython's 8x8
-// font, scaled by an integer factor.
+// font, scaled by an integer factor. How a picture gets to the glass without
+// tearing: pages.c.
 //
 //   import fbdev
 //   fb = fbdev.FB()                     # /dev/fb0
@@ -39,11 +40,14 @@
 #include <errno.h>
 #include <math.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #include <linux/fb.h>
 
@@ -51,17 +55,29 @@
 #include "py/mperrno.h"
 #include "extmod/font_petme128_8x8.h"
 #include "fonts_data.h"
+#ifdef FBDEV_TEST_SCREEN
+#include FBDEV_TEST_SCREEN      // a made-up screen: tools/test-pages.sh
+#endif
+
+typedef struct _flipper_t flipper_t;    // pages.c
 
 typedef struct _fbdev_obj_t {
     mp_obj_base_t base;
     int fd;
     uint8_t *map;          // mmap of the framebuffer, NULL when off-screen
     size_t map_len;
-    uint8_t *screen;       // first visible pixel inside map
+    uint8_t *screen;       // first pixel of the first page inside map
     uint8_t *back;         // back buffer, same layout as the screen
     int width, height, bpp, stride;
     uint8_t roff, goff, boff, aoff, rlen, glen, blen, alen;
     int dx0, dy0, dx1, dy1; // dirty rectangle, empty when dx1 <= dx0
+    // The screen's pages (pages.c)
+    int front;             // the page on the glass, or on its way there
+    flipper_t *flip;       // NULL: there is one page only, show() copies into it
+    uint8_t *aside;        // begin(): the back buffer, while drawing goes into the hidden page
+    int px0, py0, px1, py1; // where the hidden page is behind the back buffer
+    int nosync;            // the driver cannot wait for the refresh
+    double shown;          // when show() last copied
 } fbdev_obj_t;
 
 static const mp_obj_type_t fbdev_type;
@@ -105,12 +121,18 @@ static void fill_rect(fbdev_obj_t *s, int x, int y, int w, int h, uint32_t px) {
         return;
     }
     if (s->bpp == 32) {
-        uint32_t *first = (uint32_t *)(s->back + (size_t)y0 * s->stride) + x0;
-        for (int i = 0; i < x1 - x0; i++) {
-            first[i] = px;
+        // The rows are copied from one on the stack: the buffer may be a page
+        // of the screen (begin()), which is slow to read.
+        uint32_t row[256];
+        int n = x1 - x0 < 256 ? x1 - x0 : 256;
+        for (int i = 0; i < n; i++) {
+            row[i] = px;
         }
-        for (int yy = y0 + 1; yy < y1; yy++) {
-            memcpy(s->back + (size_t)yy * s->stride + x0 * 4, first, (size_t)(x1 - x0) * 4);
+        for (int yy = y0; yy < y1; yy++) {
+            uint32_t *d = (uint32_t *)(s->back + (size_t)yy * s->stride);
+            for (int x = x0; x < x1; x += n) {
+                memcpy(d + x, row, (size_t)(x1 - x < n ? x1 - x : n) * 4);
+            }
         }
     } else {
         uint16_t *first = (uint16_t *)(s->back + (size_t)y0 * s->stride) + x0;
@@ -256,6 +278,9 @@ static void fill_disc(fbdev_obj_t *s, float cx, float cy, float r, uint32_t px, 
     mark_clipped(s, (int)(cx - r) - 1, ys, (int)(cx + r) + 2, ye);
 }
 
+// begin(), show(), wait(), lend()
+#include "pages.c"
+
 // FB(path="/dev/fb0") or FB(None, width, height): an off-screen XRGB8888 buffer.
 static mp_obj_t fbdev_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args) {
     mp_arg_check_num(n_args, n_kw, 0, 3, false);
@@ -267,6 +292,12 @@ static mp_obj_t fbdev_make_new(const mp_obj_type_t *type, size_t n_args, size_t 
     s->screen = NULL;
     s->back = NULL;
     s->dx0 = s->dy0 = s->dx1 = s->dy1 = 0;
+    s->px0 = s->py0 = s->px1 = s->py1 = 0;
+    s->front = 0;
+    s->flip = NULL;
+    s->aside = NULL;
+    s->nosync = 0;
+    s->shown = 0;
     if (n_args >= 1 && args[0] == mp_const_none) {
         if (n_args != 3) {
             mp_raise_TypeError(MP_ERROR_TEXT("FB(None, width, height)"));
@@ -330,8 +361,9 @@ static mp_obj_t fbdev_make_new(const mp_obj_type_t *type, size_t n_args, size_t 
         s->fd = -1;
         mp_raise_OSError(MP_ENOMEM);
     }
+    pages_open(s, &var, &fix);
     // Start from what is on the screen, so a partial show() never wipes the rest.
-    memcpy(s->back, s->screen, (size_t)s->stride * s->height);
+    memcpy(s->back, page(s, s->front), (size_t)s->stride * s->height);
     return MP_OBJ_FROM_PTR(s);
 }
 
@@ -954,24 +986,6 @@ static mp_obj_t fbdev_dirty(size_t n_args, const mp_obj_t *args) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_dirty_obj, 5, 5, fbdev_dirty);
 
-// show(full=False): copy the changed rectangle (or everything) to the screen.
-static mp_obj_t fbdev_show(size_t n_args, const mp_obj_t *args) {
-    fbdev_obj_t *s = get_fb(args[0]);
-    if (n_args > 1 && mp_obj_is_true(args[1])) {
-        mark(s, 0, 0, s->width, s->height);
-    }
-    if (s->dx1 > s->dx0 && s->screen != NULL) {
-        int bytes = s->bpp / 8;
-        size_t off = (size_t)s->dx0 * bytes, n = (size_t)(s->dx1 - s->dx0) * bytes;
-        for (int y = s->dy0; y < s->dy1; y++) {
-            memcpy(s->screen + (size_t)y * s->stride + off, s->back + (size_t)y * s->stride + off, n);
-        }
-    }
-    s->dx0 = s->dy0 = s->dx1 = s->dy1 = 0;
-    return mp_const_none;
-}
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(fbdev_show_obj, 1, 2, fbdev_show);
-
 // save_ppm(path): the back buffer as a binary PPM (for previews and tests).
 static mp_obj_t fbdev_save_ppm(mp_obj_t self_in, mp_obj_t path_in) {
     fbdev_obj_t *s = get_fb(self_in);
@@ -1007,6 +1021,7 @@ static MP_DEFINE_CONST_FUN_OBJ_2(fbdev_save_ppm_obj, fbdev_save_ppm);
 
 static mp_obj_t fbdev_close(mp_obj_t self_in) {
     fbdev_obj_t *s = MP_OBJ_TO_PTR(self_in);
+    pages_close(s);
     if (s->map != NULL) {
         munmap(s->map, s->map_len);
         s->map = NULL;
@@ -1038,6 +1053,7 @@ static void fbdev_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest) {
         case MP_QSTR_height: dest[0] = mp_obj_new_int(s->height); return;
         case MP_QSTR_bpp: dest[0] = mp_obj_new_int(s->bpp); return;
         case MP_QSTR_stride: dest[0] = mp_obj_new_int(s->stride); return;
+        case MP_QSTR_synced: dest[0] = mp_obj_new_bool(s->flip != NULL || (s->screen != NULL && !s->nosync)); return;
         default: dest[1] = MP_OBJ_SENTINEL; return; // methods
     }
 }
@@ -1077,7 +1093,10 @@ static const mp_rom_map_elem_t fbdev_locals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_precip), MP_ROM_PTR(&fbdev_precip_obj) },
     { MP_ROM_QSTR(MP_QSTR_mesh), MP_ROM_PTR(&fbdev_mesh_obj) },
     { MP_ROM_QSTR(MP_QSTR_dirty), MP_ROM_PTR(&fbdev_dirty_obj) },
+    { MP_ROM_QSTR(MP_QSTR_begin), MP_ROM_PTR(&fbdev_begin_obj) },
     { MP_ROM_QSTR(MP_QSTR_show), MP_ROM_PTR(&fbdev_show_obj) },
+    { MP_ROM_QSTR(MP_QSTR_wait), MP_ROM_PTR(&fbdev_wait_obj) },
+    { MP_ROM_QSTR(MP_QSTR_lend), MP_ROM_PTR(&fbdev_lend_obj) },
     { MP_ROM_QSTR(MP_QSTR_save_ppm), MP_ROM_PTR(&fbdev_save_ppm_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&fbdev_close_obj) },
 };
