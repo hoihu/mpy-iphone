@@ -267,6 +267,7 @@ tools/app.sh install pyramid@1.0.0   # a release: nothing to build
 | Package | |
 |---|---|
 | `pyramid` | Lost Pyramid: a labyrinth in 3D, on the GPU |
+| `magnetar` | Magnetar: a shooter in 3D with a magnet for a weapon, on the GPU |
 | `highroad` | High Road: mountain driving in 3D, on the GPU |
 | `nebula` | Nebula Strike: a shooter with a story |
 | `prism` | Prism Break: a breakout, sixteen levels |

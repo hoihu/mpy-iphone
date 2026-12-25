@@ -1,0 +1,177 @@
+# MAGNETAR: a shooter in 3D, on a station that falls towards a dead star. All
+# that is made of iron obeys the magnet on your gun: catch their shells, tear
+# off their armour, throw it all back.
+#
+# The game itself is a program of its own (src/, in C), because it draws with
+# the phone's GPU: it is part of the package (bin/, data/), and shows its
+# pictures on the screen and reads the fingers directly. This module is its
+# stand-in at the arcade: it starts it, tells it when to pause, plays its
+# vibrations and its music, and keeps the score.
+#
+#   /run/magnetar.ctl   to the game: "play" (again every second), "pause" or
+#                       "quit", and the volume in percent
+#   /run/magnetar.out   from the game: "level N", "score N", "buzz MS PERCENT",
+#                       "music TRACK", "bye" when it ends
+import math
+import os
+import time
+
+import fbdev
+import soundtrack
+from gamekit import W, H, text_center, neon_text
+
+MUSIC = "station"
+DIR = __file__.rsplit("/", 1)[0]
+CTL = "/run/magnetar.ctl"
+OUT = "/run/magnetar.out"
+LOG = "/run/magnetar.log"
+PIC_W, PIC_H = 700, 300          # preview.raw: the title picture, small, as the screen wants it
+
+
+def _there(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
+class Game:
+    external = True              # it draws on the screen itself
+
+    def __init__(self, fb, kit):
+        self.fb = fb
+        self.kit = kit
+        self.score = 0
+        self.level = 0
+        self.track = MUSIC
+        self.over = False
+        self.gone = False        # the program has ended: back to the menu
+        self.missing = not _there(DIR + "/bin/run.sh")
+        self.state = "play"
+        self.sent = None
+        self.sent_at = 0
+        self.rest = ""
+        self.out = None
+        if self.missing:
+            return
+        self.say("play")
+        try:
+            os.remove(OUT)
+        except OSError:
+            pass
+        os.system("MAGNETAR_FX=%s setsid %s/bin/run.sh -pak %s/data/magnetar.pak >%s 2>&1 </dev/null &"
+                  % (",".join(soundtrack.names()), DIR, DIR, LOG))
+        self.started = time.ticks_ms()
+
+    def say(self, state):
+        """Tell the game, and again every second as a sign of life."""
+        self.state = state
+        now = time.ticks_ms()
+        msg = "%s %d\n" % (state, round(soundtrack.volume() * 100))
+        if msg == self.sent and time.ticks_diff(now, self.sent_at) < 1000:
+            return
+        self.sent = msg
+        self.sent_at = now
+        try:
+            with open(CTL + ".new", "w") as f:
+                f.write(msg)
+            os.rename(CTL + ".new", CTL)
+        except OSError:
+            pass
+
+    def listen(self):
+        if self.out is None:
+            try:
+                self.out = open(OUT)
+            except OSError:
+                if time.ticks_diff(time.ticks_ms(), self.started) > 8000:
+                    self.gone = True     # it never came up: the log says why
+                return
+        new = self.out.read()
+        if not new:
+            return
+        lines = (self.rest + new).split("\n")
+        self.rest = lines.pop()
+        for line in lines:
+            w = line.split()
+            if not w:
+                continue
+            try:
+                if w[0] == "buzz":
+                    self.kit.buzz.pulse(int(w[1]), int(w[2]) / 100)
+                elif w[0] == "score":
+                    self.score = max(self.score, int(w[1]))
+                elif w[0] == "level":
+                    self.level = int(w[1])
+                elif w[0] == "music" and w[1] in ("station", "fight", "atlas"):
+                    self.track = w[1]
+                elif w[0] == "bye":
+                    self.gone = True
+            except (ValueError, IndexError):
+                pass
+
+    def music(self):
+        return self.track
+
+    def step(self, dt, touch):
+        if self.missing:
+            return
+        self.say("play")
+        self.listen()
+
+    def pause(self):
+        if not self.missing and self.state != "pause":
+            self.say("pause")
+
+    def close(self):
+        if not self.missing:
+            self.say("quit")
+        if self.out is not None:
+            self.out.close()
+            self.out = None
+
+    def draw(self):
+        """The card behind the arcade's pause screen, or what is wrong."""
+        fb = self.fb
+        preview(fb, 0, 0, W, H, 0.0)
+        if self.missing:
+            fb.blend(0, 0, W, H, 0x05030F, 150)
+            neon_text(fb, "MAGNETAR", 420, 0x58B4FF, 7)
+            text_center(fb, "ITS PROGRAM IS NOT IN THE PACKAGE", 540, 0xF0F4FA, 2)
+            text_center(fb, "TOOLS/APP.SH INSTALL MAGNETAR", 580, 0xF0F4FA, 2)
+
+
+# a game left running by an app that is no more: it may go
+if _there(CTL):
+    try:
+        with open(CTL, "w") as _f:
+            _f.write("quit 0\n")
+    except OSError:
+        pass
+
+_pic = None
+
+
+def preview(fb, x, y, w, h, t):
+    """The observatory: the game's own picture if it is here."""
+    global _pic
+    if _pic is None:
+        _pic = False
+        try:
+            with open(DIR + "/preview.raw", "rb") as f:
+                p = fbdev.FB(None, PIC_W, PIC_H)
+                if f.readinto(p) == PIC_W * PIC_H * 4:
+                    _pic = p
+        except OSError:
+            pass
+    if _pic and w <= PIC_W and h <= PIC_H:
+        sx = int((PIC_W - w) * (0.5 + 0.5 * math.sin(t * 0.25)))
+        sy = int((PIC_H - h) * 0.5)
+        fb.blit(_pic, x, y, 0, sx, sy, w, h)
+        return
+    fb.gradient(x, y, w, h, 0x05070E, 0x14233A)          # without it: the star and its field
+    cx, cy, r = x + w // 2, y + h // 2, min(w, h) // 3
+    for i in range(4):
+        fb.ring(cx - r + i * r // 5, cy, r - i * r // 5, 2, 0x3A6CB0) if hasattr(fb, "ring") else None
+    fb.disc(cx, cy, max(3, r // 6), 0xDDF0FF)
