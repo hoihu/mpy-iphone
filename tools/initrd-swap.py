@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""initrd-swap.py OLD NEW DIR: a copy of the initramfs OLD in which
-/usr/share/mpy-app is what is in DIR. Everything else stays as it was, byte
+"""initrd-swap.py OLD NEW DIR [MICROPYTHON]: a copy of the initramfs OLD in which
+/usr/share/mpy-app is what is in DIR, and /usr/bin/micropython the program
+MICROPYTHON if that is given. Everything else stays as it was, byte
 for byte: the archives in it (gzip, one after the other) are taken apart entry
 by entry, nothing is unpacked, so owners, modes and device nodes survive."""
 import os
@@ -8,7 +9,9 @@ import sys
 import zlib
 
 PLACE = "usr/share/mpy-app"
-old, new, src = sys.argv[1:]
+BINARY = "usr/bin/micropython"
+old, new, src = sys.argv[1:4]
+binary = sys.argv[4] if len(sys.argv) > 4 else None
 
 
 def members(data):
@@ -57,6 +60,8 @@ swapped = 0
 for raw, cpio in members(open(old, "rb").read()):
     parts = list(entries(cpio))
     clean = [n.removeprefix("./").strip("/") for n, _ in parts]
+    if binary and BINARY in clean and PLACE + "/main.py" not in clean:
+        sys.exit("initrd-swap: %s is in an archive of its own" % BINARY)
     if PLACE + "/main.py" not in clean:
         out.append(raw)
         continue
@@ -71,7 +76,11 @@ for raw, cpio in members(open(old, "rb").read()):
                 for f in sorted(files):
                     if f.endswith(".py"):
                         keep += entry(dot + here + "/" + f, 0o100644, open(os.path.join(d, f), "rb").read())
+            if binary:
+                keep += entry(dot + BINARY, 0o100755, open(binary, "rb").read())
             keep += b
+        elif binary and c == BINARY:
+            continue
         elif c != PLACE and not c.startswith(PLACE + "/"):
             keep += b
     keep += b"\0" * (-len(keep) % 512)

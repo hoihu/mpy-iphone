@@ -380,6 +380,7 @@ tools/app.sh               # apps and games: install, list, remove, release
 tools/deploy.sh --rootfs   # also MicroPython and the system scripts
 tools/install-boot.sh      # write kernel, initrd and device tree to flash
 tools/flash-system.sh      # only the system, into the image in flash (`undo` takes it back)
+tools/flash-system.sh --micropython   # ... and MicroPython with it
 tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
 tools/screenshot.sh        # the phone's screen to build/phone-screen.png
 tools/sim.sh               # render the app without a phone: build/screen.png
@@ -512,6 +513,7 @@ MIT (`LICENSE`), except for what is not ours to license:
 - `modem/n61-sahara.c`, `modem/n61-qmi-probe.c` and `modem/n61-baseband-boot`
   come unchanged from tcballard/omarchy-a, whose licence applies.
 - `micropython/patches/`: MicroPython's MIT licence.
-- `micropython/modules/fbdev/fonts_data.h` holds glyphs drawn from Apple's
-  Avenir Next and Menlo.
+- `micropython/modules/fbdev/fonts_data.h` holds glyphs drawn from Nunito Sans
+  (SIL Open Font License) and DejaVu Sans Mono (Bitstream Vera licence); see
+  `fonts-LICENSE` beside it.
 - What the games show and use from elsewhere is listed in their READMEs.
