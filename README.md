@@ -58,6 +58,9 @@ What the wrappers add of their own, in C, with no Linux library underneath:
 
 - `fbdev`: all drawing (shapes, anti-aliased fonts, blits, scaling, flat-shaded
   3D meshes) into a back buffer; the kernel only provides the pixels' memory.
+  A frame reaches the glass whole: it is drawn on the hidden one of two
+  pages, and the display turns the page at its next refresh (`pages.c`;
+  checked on the build machine by `tools/test-pages.sh`).
 - `alsa`: the PCM and mixer ioctls directly, without `libasound`. The
   arcade's music and sound effects are synthesized on the phone
   (`music.py`: oscillators, filters, phase modulation and an echo in
@@ -101,6 +104,7 @@ camera driver, among much else.
 - `0012` ours: one netfilter option off, which a checkout on a Mac cannot build.
 - `0013` ours: modules the phone never loads left out, for the 20 MB limit.
 - `0014`–`0015` ours: the `rmnet` driver, and DTR, for mobile data.
+- `0016` ours: `/dev/fb0` has room for two screens, to turn pages without tearing.
 
 Details: `kernel/README.md`, `modem/README.md`.
 
@@ -390,6 +394,7 @@ tools/sim.sh tools/sim/tour.txt   # play a script of taps, swipes and buttons: p
 tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
 tools/test-nv12.sh         # check the camera module's picture code on this computer
+tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 ```
