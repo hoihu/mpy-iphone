@@ -126,6 +126,19 @@ def gps():
         return None
 
 
+def cell(now):
+    """The modem's cellular state (modem/cell.py), or only {"radio": None, "modem": "on",
+    "off", "booting" or None} while there is no recent one."""
+    try:
+        with open("/run/cell.json") as f:
+            c = json.load(f)
+        if 0 <= now - c["updated"] < 20:
+            return c
+    except (OSError, ValueError, KeyError):
+        pass
+    return {"radio": None, "modem": read("/run/modem.state")}
+
+
 def storage(path="/data"):
     """dict: mounted (bool), total_gb, free_gb for persistent storage."""
     if read("/run/storage.state") != "ready":

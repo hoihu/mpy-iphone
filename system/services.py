@@ -5,6 +5,7 @@
 #   battery   sysinfo.battery()                              10 s
 #   wifi      sysinfo.wifi()                                 3 s
 #   gps       the GPS daemon's state (/run/gps.json)         2 s
+#   cell      sysinfo.cell(): SIM, operator, signal          2 s
 #   system    sysinfo.system(): uptime, load, memory         3 s
 #   storage   sysinfo.storage(): /data mounted, size, free   5 s
 #   light     ambient light in lux, or None                  3 s
@@ -20,6 +21,7 @@
 #   services.add("steps", 1000, read_steps, start=sensor_on, stop=sensor_off)
 #
 # The shell calls run() in its loop and flush() before the phone sleeps.
+import os
 import time
 
 import bus
@@ -141,6 +143,23 @@ def _gps_cmd(cmd):
         pass
 
 
+CELL_ON = "/run/cell.on"        # gpsd.py asks the modem while it exists
+
+
+def _cell_on():
+    try:
+        open(CELL_ON, "w").close()
+    except OSError:
+        pass
+
+
+def _cell_off():
+    try:
+        os.remove(CELL_ON)
+    except OSError:
+        pass
+
+
 def _lux():
     try:
         import als
@@ -156,6 +175,8 @@ def setup():
     add("wifi", 3000, lambda: sysinfo.wifi(time.time()))
     add("gps", 2000, sysinfo.gps, start=lambda: _gps_cmd("start"), stop=lambda: _gps_cmd("stop"),
         linger=LINGER_GPS * 1000)
+    _cell_off()                 # one left behind by a crash
+    add("cell", 2000, lambda: sysinfo.cell(time.time()), start=_cell_on, stop=_cell_off)
     add("system", 3000, sysinfo.system)
     add("storage", 5000, sysinfo.storage)
     add("light", 3000, _lux)

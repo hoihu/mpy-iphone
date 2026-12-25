@@ -4,17 +4,23 @@
 #   {"state": ..., "fix": bool, "lat":, "lon":, "alt":, "acc":, "speed":,
 #    "sats_seen":, "sats_used":, "utc":, "updated": unix time}
 #
+# As the one reader of the modem's QMI device it also asks for the cellular
+# state (cell.py) while /run/cell.on exists, and keeps /run/cell.json.
+#
 #   micropython gpsd.py [/dev/cdc-wdm0]
 import json
 import os
 import sys
 import time
 
+import cell
 from qmi import PDS, Qmi, QmiError
 
 DEV = sys.argv[1] if len(sys.argv) > 1 else "/dev/cdc-wdm0"
 OUT = "/run/gps.json"
 CMD = "/run/gps.cmd"
+CELL_ON = "/run/cell.on"
+CELL_EVERY = 5  # s
 
 # QMI PDS (0x06) messages
 PDS_SET_EVENT_REPORT = 0x0001
@@ -134,14 +140,40 @@ def poll_cmd(q, cid):
     return True
 
 
+class CellPoll:
+    """The cellular state every few seconds, while somebody wants it."""
+
+    def __init__(self, q):
+        self.q = q
+        self.cell = None
+        self.due = 0
+
+    def run(self):
+        if not exists(CELL_ON):
+            self.due = 0
+            return
+        now = time.time()
+        if now < self.due:
+            return
+        self.due = now + CELL_EVERY
+        try:
+            if self.cell is None:
+                self.cell = cell.Cell(self.q)
+            cell.save(self.cell.read())
+        except (QmiError, ValueError, IndexError, KeyError) as e:
+            log("cell:", e)     # GPS goes on without it
+
+
 def session(q):
     cid = q.alloc(PDS)
     log("PDS client", cid)
     set_tracking(q, cid, True)
     last = time.time()
+    cells = CellPoll(q)
     while True:
         if poll_cmd(q, cid):
             last = time.time()
+        cells.run()
         got = False
         # Tracking off (display asleep): nothing to parse, so wake up less.
         for svc, rcid, msgid, tlvs in q.indications(500 if tracking else 2000):

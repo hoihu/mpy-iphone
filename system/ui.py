@@ -70,14 +70,20 @@ class PillBar:
 
 
 def rcard(fb, y, h, title, accent=ACCENT):
-    """A titled card across the screen; returns its content's x, y, width."""
+    """A titled card across the screen; returns its content's x, y, width.
+    The title's line has room on the right for a state (see card_state)."""
     x = MARGIN
     w = W - 2 * MARGIN
-    fb.rrect(x, y, w, h, 24, CARD_HI)
-    fb.rrect(x + 1, y + 1, w - 2, h - 2, 23, CARD)
-    fb.rrect(x + 22, y + 24, 6, 22, 3, accent)
-    fb.text(title, x + 38, y + 18, DIM, 1, None, "sans")
-    return x + 24, y + 60, w - 48
+    fb.rrect(x, y, w, h, 20, CARD_HI)
+    fb.rrect(x + 1, y + 1, w - 2, h - 2, 19, CARD)
+    fb.rrect(x + 20, y + 16, 6, 20, 3, accent)
+    fb.text(title, x + 36, y + 9, DIM, 1, None, "sans")
+    return x + 20, y + 46, w - 40
+
+
+def card_state(fb, y, font="sans"):
+    """The Label at the right end of a card's title line."""
+    return Label(fb, W // 2, y + 8, W // 2 - MARGIN - 20, 36, font, CARD, "right")
 
 
 def text_center(fb, text, y, color, font="sans", x=W // 2):

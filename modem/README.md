@@ -87,6 +87,12 @@ Packets go through `rmnet0` on top of `wwan0`: QMAP frames, with Apple's
 16-byte trailer on each uplink packet. The driver is `kernel/patches/0014`,
 the message sequence is Yojx21's for the iPhone SE (`cellular-mav10`).
 
+The status shade shows the same state: while it is open, `/run/cell.on` exists
+and `gpsd.py`, the one reader of `/dev/cdc-wdm0`, asks the modem every 5 s
+(`cell.py`) and writes `/run/cell.json`. That never turns the radio on. The
+signal, band and cell id are parsed as libqmi documents them, and not yet
+seen from this modem.
+
 Tested here without a SIM: both modules load, QMI, GPS and a power cycle of the
 modem still work, packets leave `wwan0` with the trailer (`cellular.py link`
 makes only the network devices), and `up` refuses with the radio still off.

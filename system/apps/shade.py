@@ -1,4 +1,4 @@
-# The status shade, pulled down from the top edge: battery, Wi-Fi, GPS and
+# The status shade, pulled down from the top edge: battery, Wi-Fi, cellular, GPS and
 # system details, each from its topic on the bus. The services behind them
 # run while the shade is on the screen.
 APP = {"title": "Status", "color": 0x3DDC84, "system": True}
@@ -7,7 +7,9 @@ import time
 
 import appkit
 from ui import (W, H, MARGIN, CARD, CARD_HI, LINE, FG, DIM, ACCENT, GOOD, WARN, BAD,
-                Label, PillBar, rcard)
+                Label, PillBar, card_state, rcard)
+
+GAP = 10                    # between two cards
 
 
 def fmt_uptime(s):
@@ -20,8 +22,21 @@ def fmt_uptime(s):
     return ("%dd %02d:%02d" % (d, h, m)) if d else ("%02d:%02d:%02d" % (h, m, s))
 
 
+def cell_strength(c):
+    """The signal for its bar: 0..1 (None without one) and the colour."""
+    if c["radio"] != "online":
+        return None, LINE
+    if c["rsrp"] is not None:
+        q = (c["rsrp"] + 120) / 40      # LTE: -120 dBm is the edge, -80 is good
+    elif c["rssi"] is not None:
+        q = (c["rssi"] + 110) / 50
+    else:
+        return None, LINE
+    return q, GOOD if q > 0.5 else (WARN if q > 0.2 else BAD)
+
+
 class Main(appkit.App):
-    """Pull-down telemetry shade showing full Battery, Wi-Fi, GPS, and System details."""
+    """Pull-down telemetry shade showing full Battery, Wi-Fi, Cellular, GPS, and System details."""
 
     def open(self):
         self.g = None           # the GPS state last heard
@@ -31,6 +46,7 @@ class Main(appkit.App):
         self.subscribe("time", self.clock_tick)
         self.subscribe("battery", self.battery)
         self.subscribe("wifi", self.wifi)
+        self.subscribe("cell", self.cell)
         self.subscribe("gps", self.gps)
         self.subscribe("system", self.system)
         self.subscribe("storage", self.storage)
@@ -43,36 +59,46 @@ class Main(appkit.App):
         fb.rect(0, 0, W, 3, ACCENT)
 
         # Header
-        fb.text("System Details", MARGIN, 28, FG, 1, None, "sans_lg")
-        self.shade_clock = Label(fb, W - MARGIN - 160, 32, 160, 40, "mono", 0x070D1C, "right")
+        fb.text("System Details", MARGIN, 20, FG, 1, None, "sans_lg")
+        self.shade_clock = Label(fb, W - MARGIN - 160, 26, 160, 40, "mono", 0x070D1C, "right")
 
-        # Card 1: BATTERY
-        cx, cy, cw = rcard(fb, 108, 200, "BATTERY", GOOD)
-        self.bat_main = Label(fb, cx, cy, cw // 2, 52, "sans_lg", CARD, "left")
-        self.bat_status = Label(fb, cx + cw // 2, cy + 8, cw // 2, 38, "sans", CARD, "right")
-        self.bat_bar = PillBar(fb, cx, cy + 62, cw, 16)
-        self.bat_detail = Label(fb, cx, cy + 92, cw, 34, "mono", CARD, "left")
+        # Each card: title and state on one line, the main value with the
+        # figures beside it, a bar, and lines of detail.
+        y = 88
+        cx, cy, cw = rcard(fb, y, 122, "BATTERY", GOOD)
+        self.bat_status = card_state(fb, y)
+        self.bat_main = Label(fb, cx, cy, 150, 48, "sans_lg", CARD, "left")
+        self.bat_detail = Label(fb, cx + 150, cy + 8, cw - 150, 34, "mono", CARD, "right")
+        self.bat_bar = PillBar(fb, cx, cy + 54, cw, 10)
 
-        # Card 2: WI-FI
-        cx, cy, cw = rcard(fb, 328, 214, "WI-FI", ACCENT)
-        self.wifi_ssid = Label(fb, cx, cy, cw - 170, 52, "sans_lg", CARD, "left")
-        self.wifi_state = Label(fb, cx + cw - 170, cy + 8, 170, 38, "sans", CARD, "right")
-        self.wifi_bar = PillBar(fb, cx, cy + 64, cw, 14)
-        self.wifi_detail = Label(fb, cx, cy + 96, cw, 34, "mono", CARD, "left")
+        y += 122 + GAP
+        cx, cy, cw = rcard(fb, y, 156, "WI-FI", ACCENT)
+        self.wifi_state = card_state(fb, y)
+        self.wifi_ssid = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
+        self.wifi_bar = PillBar(fb, cx, cy + 54, cw, 10)
+        self.wifi_detail = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
 
-        # Card 3: GPS
-        cx, cy, cw = rcard(fb, 562, 214, "GPS", WARN)
-        self.gps_state = Label(fb, cx, cy, cw - 160, 52, "sans_lg", CARD, "left")
-        self.gps_age = Label(fb, cx + cw - 160, cy + 8, 160, 38, "mono", CARD, "right")
-        self.gps_pos = Label(fb, cx, cy + 62, cw, 36, "mono", CARD, "left")
-        self.gps_detail = Label(fb, cx, cy + 104, cw, 34, "mono", CARD, "left")
+        y += 156 + GAP
+        cx, cy, cw = rcard(fb, y, 188, "CELLULAR", 0x2DD4BF)
+        self.cell_state = card_state(fb, y)
+        self.cell_net = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
+        self.cell_bar = PillBar(fb, cx, cy + 54, cw, 10)
+        self.cell_signal = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
+        self.cell_detail = Label(fb, cx, cy + 102, cw, 32, "mono", CARD, "left")
 
-        # Card 4: SYSTEM & SENSORS
-        cx, cy, cw = rcard(fb, 796, 224, "SYSTEM & SENSORS", 0xA78BFA)
-        self.sys_up = Label(fb, cx, cy, cw, 34, "mono", CARD, "left")
-        self.sys_mem = Label(fb, cx, cy + 38, cw, 34, "mono", CARD, "left")
-        self.sys_disk = Label(fb, cx, cy + 76, cw, 34, "mono", CARD, "left")
-        self.sys_app = Label(fb, cx, cy + 114, cw, 34, "mono", CARD, "left")
+        y += 188 + GAP
+        cx, cy, cw = rcard(fb, y, 168, "GPS", WARN)
+        self.gps_age = card_state(fb, y, "mono")
+        self.gps_state = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
+        self.gps_pos = Label(fb, cx, cy + 52, cw, 32, "mono", CARD, "left")
+        self.gps_detail = Label(fb, cx, cy + 84, cw, 32, "mono", CARD, "left")
+
+        y += 168 + GAP
+        cx, cy, cw = rcard(fb, y, 184, "SYSTEM & SENSORS", 0xA78BFA)
+        self.sys_up = Label(fb, cx, cy, cw, 32, "mono", CARD, "left")
+        self.sys_mem = Label(fb, cx, cy + 32, cw, 32, "mono", CARD, "left")
+        self.sys_disk = Label(fb, cx, cy + 64, cw, 32, "mono", CARD, "left")
+        self.sys_app = Label(fb, cx, cy + 96, cw, 32, "mono", CARD, "left")
 
         # Bottom swipe-up grabber + hint
         hint = "^  Swipe up to close"
@@ -126,6 +152,44 @@ class Main(appkit.App):
         parts = [p for p in (w["ip"], ("%d dBm" % dbm) if dbm is not None else None, w["bitrate"]) if p]
         self.wifi_detail.set("  ".join(parts), DIM)
         self.dirty = True
+
+    def cell(self, c):
+        self.dirty = True
+        radio = c["radio"]
+        self.cell_bar.set(*cell_strength(c))
+        if radio is None:
+            text = {"on": "Reading...", "booting": "Starting", "off": "Modem off"}.get(c["modem"], "No modem")
+            self.cell_net.set(text, DIM)
+            for label in (self.cell_state, self.cell_signal, self.cell_detail):
+                label.set("", DIM)
+            return
+        if radio == "online":
+            reg = c["reg"] or "?"
+            good = reg == "registered"
+            self.cell_net.set(c["net"] or (reg[0].upper() + reg[1:]), FG if good else WARN)
+            state = "Roaming" if c["roaming"] else "Connected" if good else "No service"
+            self.cell_state.set(state, GOOD if state == "Connected" else WARN)
+        else:
+            self.cell_net.set("Radio off" if radio == "low power" else "Radio: " + radio, DIM)
+            self.cell_state.set("", DIM)
+        parts = []
+        if c["tech"]:
+            parts.append(c["tech"] + (" B%d" % c["band"] if c["band"] else ""))
+        dbm = c["rsrp"] if c["rsrp"] is not None else c["rssi"]
+        if dbm is not None:
+            parts.append("%d dBm" % dbm)
+        if c["rsrq"] is not None:
+            parts.append("RSRQ %d" % c["rsrq"])
+        if c["snr"] is not None:
+            parts.append("SNR %.0f" % c["snr"])
+        if not parts:
+            parts.append("Modem calibrated" if c["calibrated"] else "Modem not calibrated")
+        self.cell_signal.set("  ".join(parts), FG if dbm is not None else DIM)
+        parts = [c["sim"]]
+        if c["cell"] is not None:
+            parts.append("cell %d" % c["cell"])
+        parts.append(c["data"] or "data off")
+        self.cell_detail.set("  ".join(parts), DIM)
 
     def gps(self, g):
         self.g = g

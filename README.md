@@ -232,7 +232,7 @@ The apps:
   1280x960 at once. Two fingers zoom up to 4x; a zoomed photo is the middle
   of the full picture (rear at 2x: 1632x1224). The camera runs only while
   the pane is in front.
-- **Status** (`shade`, top edge): battery, Wi-Fi, GPS, memory, storage,
+- **Status** (`shade`, top edge): battery, Wi-Fi, cellular, GPS, memory, storage,
   ambient light.
 - **Apps** (`launcher`, bottom edge).
 
@@ -312,6 +312,7 @@ value, so an app loaded late knows at once where things stand.
 | `time` | `time.localtime()`, every second | service |
 | `battery`, `wifi`, `system`, `storage` | the dicts of `sysinfo.py` | services |
 | `gps` | the GPS daemon's state | service |
+| `cell` | SIM, operator, signal (`modem/cell.py`) | service |
 | `light` | lux | service |
 | `volume` | 0.0 to 1.0 | shell (Volume buttons) |
 | `mute` | the switch's key state | shell |

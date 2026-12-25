@@ -66,6 +66,14 @@ def is_up():
     return exists(STATE) and exists("/sys/class/net/" + IFACE)
 
 
+def address():
+    """The data call's IP address, or None."""
+    if is_up():
+        with open(STATE) as f:
+            return json.load(f)["ip"]
+    return None
+
+
 # --- the modem's answers
 
 def op_mode(q, cid):
