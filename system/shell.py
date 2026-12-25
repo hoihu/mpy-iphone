@@ -63,6 +63,8 @@ LAYOUT_FILES = ("/data/var/layout.json", "/run/layout.json")
 STATE_FILES = ("/data/var/shell.json", "/run/shell.json")
 INLET = "/run/bus"
 
+SLIDE_MS = 200        # how long a pane slides once the finger lets go
+REFRESH_MS = 17       # the display's: a frame of a slide where nothing keeps time
 SWIPE = 150           # a sideways drag this long changes the pane
 PULL = 120            # a vertical one this long opens or closes an edge pane
 LONG_MS = 700         # a button held this long is a long press
@@ -179,6 +181,7 @@ class Shell:
         self.active = None      # the app that has been told enter()
         self.hdrag = None       # a sideways drag in progress: its offset
         self.vdrag = None       # a vertical one: (edge, pixels revealed)
+        self.slid = False       # that drag has moved on: frame() draws it
         self.peeks = set()      # apps not in front whose panes that drag shows
         self.spare = fbdev.FB(None, W, H)   # stands in for a pane not loaded
         self.spare_for = None
@@ -464,6 +467,7 @@ class Shell:
         if name is None:
             return
         if name not in self.apps:
+            self.screen.begin()
             self.screen.blit(self.splash(name), 0, 0)
             self.screen.show()
             self.load(name)
@@ -575,34 +579,51 @@ class Shell:
         if fill >= 14:
             fb.rrect(bx, y + 31, fill, 14, 7, ui.ACCENT)
 
+    def draw_pane(self, name):
+        app = self.apps[name]
+        self.call(name, "present", self.screen)
+        if self.apps[name] is not app:      # it failed at that: its error pane
+            self.call(name, "present", self.screen)
+
     def show_base(self):
         """The strip's pane (or the guest) on the screen, not yet shown."""
         name = self.base
         if name not in self.apps:
             self.screen.blit(self.splash(name), 0, 0)
             return
-        self.call(name, "present", self.screen)
+        self.draw_pane(name)
         if self.dots_on(name):
             self.draw_dots()
 
+    # Every frame is drawn from edge to edge, straight into the page of the
+    # screen that is hidden (begin), and appears as a whole (show).
     def present(self):
+        """The front pane on the screen. Returns the milliseconds of it that
+        went by waiting for the display."""
         name = self.front
+        if self.flag(name, "external"):
+            self.screen.lend()      # (again: it may have been paused, and we drew)
+            return 0
+        waited = self.screen.begin()
         if self.over:
-            self.call(name, "present", self.screen)
+            self.draw_pane(name)
         else:
             self.show_base()
         self.draw_hud()
-        self.screen.show()
+        return waited + self.screen.show()
 
     def composite_h(self, cur, other, offset):
         """Two panes side by side: cur moved by offset, other following it."""
         s = self.screen
-        s.fill(ui.BG_TOP)
+        s.begin()
         s.blit(cur, offset, 0)
-        if other is not None and offset:
+        if offset:
             x = offset + W if offset < 0 else offset - W
-            s.blit(other, x, 0)
-            s.rect(max(x, offset) - 1, 0, 2, H, ui.CARD_HI)
+            if other is not None:
+                s.blit(other, x, 0)
+                s.rect(max(x, offset) - 1, 0, 2, H, ui.CARD_HI)
+            else:
+                s.rect(x, 0, W, H, ui.BG_TOP)
         if self.guest is None:
             self.draw_dots()
         s.show()
@@ -610,7 +631,9 @@ class Shell:
     def composite_v(self, which, reveal):
         """The edge pane pulled reveal pixels over the pane in front."""
         s = self.screen
-        self.show_base()
+        s.begin()
+        if reveal < H:
+            self.show_base()
         over = self.apps[self.layout[which]].fb
         if reveal >= H:
             s.blit(over, 0, 0)
@@ -624,19 +647,24 @@ class Shell:
         s.show()
 
     def animate(self, start, end, draw):
-        """Ease-out cubic from start to end, a frame per draw(position)."""
+        """Ease-out cubic from start to end in SLIDE_MS, a frame per
+        draw(position), as many as the display takes: a slow frame costs
+        frames, not time."""
         dist = end - start
         if abs(dist) < 2:
             draw(end)
             return
-        steps = 12
-        for i in range(1, steps + 1):
-            t0 = time.ticks_ms()
-            u = i / steps
+        self.screen.wait()
+        t0 = time.ticks_add(time.ticks_ms(), -REFRESH_MS)    # the first frame moves already
+        while True:
+            now = time.ticks_ms()
+            u = min(1.0, time.ticks_diff(now, t0) / SLIDE_MS)
             draw(int(start + dist * (1.0 - (1.0 - u) ** 3)))
-            dt = time.ticks_diff(time.ticks_ms(), t0)
-            if dt < 15:
-                time.sleep_ms(15 - dt)
+            if u >= 1.0:
+                return
+            self.screen.wait()
+            if not self.screen.synced:
+                time.sleep_ms(max(0, REFRESH_MS - time.ticks_diff(time.ticks_ms(), now)))
 
     # --- moving between panes ----------------------------------------------------
     def neighbor(self, direction):
@@ -751,6 +779,7 @@ class Shell:
         """Forget a swipe in progress (a button, the display going off)."""
         self.hdrag = None
         self.vdrag = None
+        self.slid = False
         self.unpeek()
         self.fresh = False
 
@@ -827,7 +856,7 @@ class Shell:
         if other is None:
             dx //= 3        # the end of the strip gives a little, and no more
         self.hdrag = dx
-        self.composite_h(self.apps[self.base].fb, self.pane(other) if other else None, dx)
+        self.slid = True
 
     def on_drag_end(self, dx):
         start = self.hdrag if self.hdrag is not None else 0
@@ -857,7 +886,19 @@ class Shell:
             return
         self.ready_edge(which)
         self.vdrag = (which, min(H, max(0, reveal)))
-        self.composite_v(which, self.vdrag[1])
+        self.slid = True
+
+    def draw_drag(self):
+        """The panes where the finger has them, once per refresh however often
+        the finger reports. Returns when that is on the glass, so that the
+        next frame starts from where the finger is then."""
+        self.slid = False
+        if self.vdrag is not None:
+            self.composite_v(*self.vdrag)
+        else:
+            other = self.neighbor(-1 if self.hdrag > 0 else 1)
+            self.composite_h(self.apps[self.base].fb, self.pane(other) if other else None, self.hdrag)
+        self.screen.wait()
 
     def on_vdrag_end(self, dy):
         which, reveal = self._pull(dy)
@@ -1100,7 +1141,9 @@ class Shell:
         """Bring the screen up to date. Returns how long that holds, in
         milliseconds (-1: until something happens)."""
         if self.vdrag is not None or self.hdrag is not None:
-            return 12       # a finger is moving a pane: on_touch() draws
+            if self.slid:
+                self.draw_drag()
+            return 12
         if self.active != self.front:
             self.set_active(self.front)
         name = self.front
@@ -1112,8 +1155,8 @@ class Shell:
             self.hud_until = None
             self.fresh = False
         if self.call(name, "tick") or not self.fresh:
-            self.present()
-            self.frame_ms = time.ticks_diff(time.ticks_ms(), t0)
+            waited = self.present()
+            self.frame_ms = max(0, time.ticks_diff(time.ticks_ms(), t0) - waited)
         self.fresh = True
         name = self.front
         wait = self.call(name, "wait_ms")

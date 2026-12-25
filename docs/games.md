@@ -84,7 +84,9 @@ join it to the arcade:
   dials on top.
 - Lost Pyramid and Magnetar set `external = True` and draw on the screen
   themselves. `main.py` starts the program, says every second that it is still
-  there, and closes it.
+  there, and closes it. `/dev/fb0` may hold two pages: draw on the one in
+  front when the program starts (`yoffset`). The arcade makes sure that it is
+  the first one and stays in front, and leaves the screen alone.
 
 What the A8's GPU bears is in their READMEs.
 

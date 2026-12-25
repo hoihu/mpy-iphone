@@ -40,6 +40,10 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   same modem in the iPhone SE needs before it passes data (found by Yojx21,
   `cellular-mav10`). Both only change modules: the kernel image stays as it is
   (`modem/README.md`, "Mobile data").
+- `0016`: `/dev/fb0` gets memory for two screens instead of one (4 MB more),
+  so that a frame is drawn where the panel is not reading and the page turned
+  at its next refresh (`micropython/modules/fbdev/pages.c`). `fbdev` runs
+  without it too: it then waits for the refresh and copies.
 
 GPL-2.0, as the kernel.
 

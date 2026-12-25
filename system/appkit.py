@@ -52,6 +52,8 @@ class App:
     steady = False       # frames come on the app's own clock (a running game):
                          # input alone asks for no frame
     keep = False         # holds something worth keeping: not unloaded to make room
+    external = False     # a program of the app's own draws on /dev/fb0 now: the
+                         # shell shows nothing. Before starting one: ctx.screen.lend()
 
     def __init__(self, ctx):
         self.ctx = ctx
@@ -89,7 +91,8 @@ class App:
         return None
 
     def present(self, screen):
-        """Copy the pane to the screen (a game shakes it here)."""
+        """Copy the pane to the screen (a game shakes it here). Cover all of
+        it: what was there is an older frame, or older still."""
         screen.blit(self.fb, 0, 0)
 
     def preview(self):

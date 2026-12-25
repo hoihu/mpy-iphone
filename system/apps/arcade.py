@@ -278,6 +278,7 @@ class Main(appkit.App):
         # the first start renders the game's art: show a frame that says so
         self.draw_loading()
         if self.screen is not None:
+            self.screen.begin()
             self.screen.blit(self.fb, 0, 0)
             self.screen.show()
         self.end_game()
@@ -290,6 +291,8 @@ class Main(appkit.App):
             self.to_menu()
             return
         soundtrack.use(p.name, p.info.get("sounds", ()))
+        if self.screen is not None and getattr(mod.Game, "external", False):
+            self.screen.lend()          # its program looks where to draw as it starts
         try:
             self.game = mod.Game(self.fb, self.kit)
         except Exception as e:
@@ -385,6 +388,8 @@ class Main(appkit.App):
                     if act == "resume":
                         self.mode = "play"
                         self.last = time.ticks_ms()
+                        if self.external:
+                            self.screen.lend()  # it goes on drawing where it began
                     elif act == "retry":
                         self.start(self.current)
                     else:
