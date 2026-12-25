@@ -3,7 +3,11 @@
 # and hands over bbticket.der when it asks for it (0xA2). Logs every Apple
 # message in full.
 #
-#   micropython sahara.py <fw dir> [/dev/ttyUSB0] [--map=id=file ...] [--tss=template] [--stop-at-ticket]
+#   micropython sahara.py <fw dir> [/dev/ttyUSB0] [--map=id=file ...] [--tss=template] [--unit=dir] [--stop-at-ticket]
+#
+# --unit names the directory with this phone's own EFS, calibration and
+# provisioning (efs1.bin, bbcl.mbn, bbpv.mbn; see README.md). They are used all
+# or none: without them the modem gets empty headers and stays uncalibrated.
 #
 # With --tss the ticket is requested from Apple when the modem asks for it,
 # bound to the modem's nonce (tss.py); otherwise <fw dir>/bbticket.der is sent.
@@ -27,6 +31,7 @@ A_START, A_START_RSP, A_INFO, A_TICKET, A_DONE, A_RESULT, A_RESULT_ACK = 0xA0, 0
 NAMES = {2: "qdsp6sw.mbn", 6: "apps.mbn", 8: "qdsp6sw.mbn", 16: "efs1.bin", 17: "efs2.bin", 20: "efs3.bin",
          21: "sbl1.mbn", 23: "rpm.mbn", 25: "tz.mbn", 28: "dsp3.mbn", 29: "acdb.mbn", 30: "wdt.mbn", 31: "mba.mbn",
          0x43464700: "bbcfg.mbn"}
+UNIT = {16: "efs1.bin", 0x43414c00: "bbcl.mbn", 0x50524f56: "bbpv.mbn"}
 OPTIONAL = (16, 17, 20, 0x50524f56, 0x43414c00)
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -35,12 +40,15 @@ dev = args[1] if len(args) > 1 else "/dev/ttyUSB0"
 stop_at_ticket = "--stop-at-ticket" in sys.argv
 tss_template = None
 a3 = "plain"
+unit = None
 for a in sys.argv[1:]:
     if a.startswith("--map="):
         i, name = a[6:].split("=", 1)
         NAMES[int(i, 0)] = name
     elif a.startswith("--tss="):
         tss_template = a[6:]
+    elif a.startswith("--unit="):
+        unit = a[7:]
     elif a.startswith("--a3="):
         a3 = a[5:]
 
@@ -56,6 +64,25 @@ xmv = memoryview(xbuf)
 
 def log(*a):
     print(*a)
+
+
+def exists(path):
+    try:
+        os.stat(path)
+        return True
+    except OSError:
+        return False
+
+
+if unit and not all(exists(unit + "/" + n) for n in UNIT.values()):
+    log("no complete set of this phone's own files in %s" % unit)
+    unit = None
+
+
+def path(i):
+    if unit and i in UNIT:
+        return unit + "/" + UNIT[i]
+    return fw + "/" + NAMES[i] if i in NAMES else None
 
 
 def read_exact(n, timeout):
@@ -76,11 +103,11 @@ def send(data):
 
 def image(i):
     if i not in files:
-        name = NAMES.get(i)
-        if not name:
+        p = path(i)
+        if not p:
             raise OSError("modem asks for unknown image %d (%#x)" % (i, i))
-        files[i] = open(fw + "/" + name, "rb")
-        log("image %d: %s (%d bytes)" % (i, name, os.stat(fw + "/" + name)[6]))
+        files[i] = open(p, "rb")
+        log("image %d: %s (%d bytes)" % (i, p.split("/")[-1], os.stat(p)[6]))
     return files[i]
 
 
@@ -108,16 +135,11 @@ def run(timeout=int(os.getenv("SAHARA_TIMEOUT") or 60000)):
         elif cmd in (READ, READ64):
             i, off, n = struct.unpack("<III" if cmd == READ else "<QQQ", body)
             if i in OPTIONAL and i not in files:
-                name = NAMES.get(i)
-                try:
-                    if not name:
-                        raise OSError
-                    os.stat(fw + "/" + name)
-                except OSError:
-                    if off == 0 and n == 40:
-                        log("image %d (%#x): empty 40-byte MBN header" % (i, i))
-                        send(struct.pack("<10I", i, 3, 0, 0, 0, 0, 0, 0, 0, 0))
-                        continue
+                p = path(i)
+                if not (p and exists(p)) and off == 0 and n == 40:
+                    log("image %d (%#x): empty 40-byte MBN header" % (i, i))
+                    send(struct.pack("<10I", i, 3, 0, 0, 0, 0, 0, 0, 0, 0))
+                    continue
             src = image(i)
             src.seek(off)
             rem = n
