@@ -21,6 +21,10 @@ OUT = "/run/gps.json"
 CMD = "/run/gps.cmd"
 CELL_ON = "/run/cell.on"
 CELL_EVERY = 5  # s
+# The switches (system/switches.py): GPS off while one of these exists, the
+# radio on while this one does.
+GPS_OFF = ("/data/var/gps.off", "/run/gps.off")
+RADIO_ON = "/run/cell.radio"
 
 # QMI PDS (0x06) messages
 PDS_SET_EVENT_REPORT = 0x0001
@@ -120,6 +124,10 @@ def set_tracking(q, cid, enable):
         log("PDS tracking stopped")
 
 
+def gps_off():
+    return any(exists(p) for p in GPS_OFF)
+
+
 def poll_cmd(q, cid):
     try:
         with open(CMD) as f:
@@ -127,7 +135,9 @@ def poll_cmd(q, cid):
         os.remove(CMD)
     except OSError:
         return False
-    if cmd in ("start", "enable", "on"):
+    if cmd not in ("stop", "disable", "off") and gps_off():
+        clear_fix("off")
+    elif cmd in ("start", "enable", "on"):
         set_tracking(q, cid, True)
     elif cmd in ("stop", "disable", "off"):
         set_tracking(q, cid, False)
@@ -141,14 +151,38 @@ def poll_cmd(q, cid):
 
 
 class CellPoll:
-    """The cellular state every few seconds, while somebody wants it."""
+    """The cellular state every few seconds, while somebody wants it, and the
+    radio on or off as the switch says."""
 
     def __init__(self, q):
         self.q = q
         self.cell = None
         self.due = 0
+        self.radio = None       # as the switch was when last obeyed
+        self.error = None
+
+    def switch(self):
+        on = exists(RADIO_ON)
+        if on == self.radio:
+            return
+        self.radio = on
+        if self.cell is None:
+            self.cell = cell.Cell(self.q)
+        self.error = self.cell.switch(on)
+        if on and self.error:   # the switch goes back, with the reason to read
+            log("radio:", self.error)
+            self.radio = False
+            try:
+                os.remove(RADIO_ON)
+            except OSError:
+                pass
+        self.due = 0
 
     def run(self):
+        try:
+            self.switch()
+        except (QmiError, ValueError, IndexError, KeyError) as e:
+            log("radio:", e)
         if not exists(CELL_ON):
             self.due = 0
             return
@@ -159,7 +193,9 @@ class CellPoll:
         try:
             if self.cell is None:
                 self.cell = cell.Cell(self.q)
-            cell.save(self.cell.read())
+            state = self.cell.read()
+            state["error"] = self.error
+            cell.save(state)
         except (QmiError, ValueError, IndexError, KeyError) as e:
             log("cell:", e)     # GPS goes on without it
 
@@ -167,7 +203,12 @@ class CellPoll:
 def session(q):
     cid = q.alloc(PDS)
     log("PDS client", cid)
-    set_tracking(q, cid, True)
+    global tracking
+    tracking = False
+    if gps_off():
+        clear_fix("off")
+    else:
+        set_tracking(q, cid, True)
     last = time.time()
     cells = CellPoll(q)
     while True:
@@ -176,7 +217,7 @@ def session(q):
         cells.run()
         got = False
         # Tracking off (display asleep): nothing to parse, so wake up less.
-        for svc, rcid, msgid, tlvs in q.indications(500 if tracking else 2000):
+        for svc, rcid, msgid, tlvs in q.indications(500 if tracking or exists(CELL_ON) else 2000):
             got = True
             if tracking and svc == PDS and msgid == PDS_EVENT_REPORT_IND and 0x10 in tlvs:
                 s = tlvs[0x10].split(b"\0")[0].decode("ascii", "replace")

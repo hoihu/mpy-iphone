@@ -81,9 +81,32 @@ def rcard(fb, y, h, title, accent=ACCENT):
     return x + 20, y + 46, w - 40
 
 
-def card_state(fb, y, font="sans"):
-    """The Label at the right end of a card's title line."""
-    return Label(fb, W // 2, y + 8, W // 2 - MARGIN - 20, 36, font, CARD, "right")
+def card_state(fb, y, font="sans", switch=False):
+    """The Label at the right end of a card's title line, left of its switch."""
+    return Label(fb, W // 2, y + 8, W // 2 - MARGIN - 20 - (Switch.W + 16 if switch else 0), 36, font, CARD, "right")
+
+
+class Switch:
+    """An on/off switch at the right end of a card's title line."""
+    W, H = 60, 32
+
+    def __init__(self, fb, y, color=GOOD):
+        self.fb, self.x, self.y, self.color = fb, W - MARGIN - 20 - self.W, y + 10, color
+        self.on = None
+
+    def set(self, on):
+        if on == self.on:
+            return
+        self.on = on
+        fb, x, y, w, h = self.fb, self.x, self.y, self.W, self.H
+        fb.rect(x, y, w, h, CARD)
+        fb.rrect(x, y, w, h, h // 2, self.color if on else CARD_HI)
+        d = h - 8
+        fb.rrect(x + w - d - 4 if on else x + 4, y + 4, d, d, d // 2, FG if on else DIM)
+
+    def hit(self, x, y):
+        """Whether a tap means it: a finger is wider than the switch."""
+        return self.x - 40 <= x and self.y - 14 <= y < self.y + self.H + 24
 
 
 def text_center(fb, text, y, color, font="sans", x=W // 2):

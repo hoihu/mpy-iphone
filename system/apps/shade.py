@@ -6,8 +6,10 @@ APP = {"title": "Status", "color": 0x3DDC84, "system": True}
 import time
 
 import appkit
+import services
+import switches
 from ui import (W, H, MARGIN, CARD, CARD_HI, LINE, FG, DIM, ACCENT, GOOD, WARN, BAD,
-                Label, PillBar, card_state, rcard)
+                Label, PillBar, Switch, card_state, rcard)
 
 GAP = 10                    # between two cards
 
@@ -39,6 +41,7 @@ class Main(appkit.App):
     """Pull-down telemetry shade showing full Battery, Wi-Fi, Cellular, GPS, and System details."""
 
     def open(self):
+        self.sw = {}            # name: Switch
         self.g = None           # the GPS state last heard
         self.lux = None
         self.frame_ms = 0
@@ -73,14 +76,16 @@ class Main(appkit.App):
 
         y += 122 + GAP
         cx, cy, cw = rcard(fb, y, 156, "WI-FI", ACCENT)
-        self.wifi_state = card_state(fb, y)
+        self.wifi_state = card_state(fb, y, switch=True)
+        self.sw["wifi"] = Switch(fb, y)
         self.wifi_ssid = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
         self.wifi_bar = PillBar(fb, cx, cy + 54, cw, 10)
         self.wifi_detail = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
 
         y += 156 + GAP
         cx, cy, cw = rcard(fb, y, 188, "CELLULAR", 0x2DD4BF)
-        self.cell_state = card_state(fb, y)
+        self.cell_state = card_state(fb, y, switch=True)
+        self.sw["cell"] = Switch(fb, y)
         self.cell_net = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
         self.cell_bar = PillBar(fb, cx, cy + 54, cw, 10)
         self.cell_signal = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
@@ -88,7 +93,8 @@ class Main(appkit.App):
 
         y += 188 + GAP
         cx, cy, cw = rcard(fb, y, 168, "GPS", WARN)
-        self.gps_age = card_state(fb, y, "mono")
+        self.gps_age = card_state(fb, y, "mono", switch=True)
+        self.sw["gps"] = Switch(fb, y)
         self.gps_state = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
         self.gps_pos = Label(fb, cx, cy + 52, cw, 32, "mono", CARD, "left")
         self.gps_detail = Label(fb, cx, cy + 84, cw, 32, "mono", CARD, "left")
@@ -137,11 +143,12 @@ class Main(appkit.App):
 
     def wifi(self, w):
         state = w["state"]
-        labels = {"nodev": ("No Wi-Fi", BAD), "noconfig": ("Not set", WARN),
+        self.sw["wifi"].set(switches.on("wifi"))
+        labels = {"off": ("Off", DIM), "nodev": ("No Wi-Fi", BAD), "noconfig": ("Not set", WARN),
                   "joining": ("Joining...", WARN), "starting": ("Starting", DIM),
                   "connected": ("Connected", GOOD), "no address": ("DHCP...", WARN)}
         text, color = labels.get(state, (state, WARN))
-        self.wifi_state.set(text, color)
+        self.wifi_state.set(text if state != "off" else "", color)
         self.wifi_ssid.set(w["ssid"] or (text if state != "connected" else "Wi-Fi"), FG if w["ssid"] else DIM)
         dbm = w["dbm"]
         if dbm is None:
@@ -156,6 +163,8 @@ class Main(appkit.App):
     def cell(self, c):
         self.dirty = True
         radio = c["radio"]
+        want = switches.on("cell")
+        self.sw["cell"].set(want)
         self.cell_bar.set(*cell_strength(c))
         if radio is None:
             text = {"on": "Reading...", "booting": "Starting", "off": "Modem off"}.get(c["modem"], "No modem")
@@ -170,7 +179,7 @@ class Main(appkit.App):
             state = "Roaming" if c["roaming"] else "Connected" if good else "No service"
             self.cell_state.set(state, GOOD if state == "Connected" else WARN)
         else:
-            self.cell_net.set("Radio off" if radio == "low power" else "Radio: " + radio, DIM)
+            self.cell_net.set("Turning on..." if want else "Radio off" if radio == "low power" else "Radio: " + radio, DIM)
             self.cell_state.set("", DIM)
         parts = []
         if c["tech"]:
@@ -184,7 +193,10 @@ class Main(appkit.App):
             parts.append("SNR %.0f" % c["snr"])
         if not parts:
             parts.append("Modem calibrated" if c["calibrated"] else "Modem not calibrated")
-        self.cell_signal.set("  ".join(parts), FG if dbm is not None else DIM)
+        if c.get("error"):
+            self.cell_signal.set(c["error"], BAD)
+        else:
+            self.cell_signal.set("  ".join(parts), FG if dbm is not None else DIM)
         parts = [c["sim"]]
         if c["cell"] is not None:
             parts.append("cell %d" % c["cell"])
@@ -193,6 +205,8 @@ class Main(appkit.App):
 
     def gps(self, g):
         self.g = g
+        on = switches.on("gps")
+        self.sw["gps"].set(on)
         self.dirty = True
         if g is None:
             self.gps_state.set("No daemon", DIM)
@@ -200,6 +214,8 @@ class Main(appkit.App):
             self.gps_detail.set("", DIM)
             self.gps_age.set("", DIM)
             return
+        if not on:
+            g = {"state": "off"}
         state = g.get("state") or "?"
         if g.get("fix") and g.get("lat") is not None:
             self.gps_state.set("Fix (%s sats)" % (g.get("sats_used") or "?"), GOOD)
@@ -209,7 +225,7 @@ class Main(appkit.App):
         else:
             color = WARN if state in ("searching", "starting", "modem booting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
             self.gps_state.set((state[0].upper() + state[1:]) if state else "?", color)
-            self.gps_pos.set("Waiting for satellites...", DIM)
+            self.gps_pos.set("Waiting for satellites..." if on else "", DIM)
         parts = []
         if g.get("sats_seen") is not None:
             parts.append("%d in view" % g["sats_seen"])
@@ -221,7 +237,7 @@ class Main(appkit.App):
         self._gps_age()
 
     def _gps_age(self):
-        upd = self.g.get("updated") if self.g else None
+        upd = self.g.get("updated") if self.g and self.sw["gps"].on else None
         self.gps_age.set(("%ds ago" % max(0, int(time.time() - upd))) if upd else "", DIM)
 
     def system(self, s):
@@ -252,6 +268,19 @@ class Main(appkit.App):
             self.sys_app.set("ui   %d ms" % self.frame_ms, DIM)
         self.dirty = True
 
+    def flip(self, name):
+        want = not self.sw[name].on
+        switches.set(name, want)
+        self.sw[name].set(want)
+        self.dirty = True
+        services.poke(name)
+
     def on_tap(self, x, y):
-        if y is not None and y >= H - 140:
+        if x is None or y is None:
+            return
+        for name, sw in self.sw.items():
+            if sw.hit(x, y):
+                self.flip(name)
+                return
+        if y >= H - 140:
             self.ctx.back()

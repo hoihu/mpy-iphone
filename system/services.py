@@ -90,6 +90,13 @@ def _demand(topic, wanted):
             _stop(s)
 
 
+def poke(topic):
+    """Read a topic now: something changed it."""
+    s = _all.get(topic)
+    if s and s.on:
+        s.due = time.ticks_ms()
+
+
 def run():
     """Read what is due and publish what changed. Returns the milliseconds
     until the next reading, or None when no service runs."""

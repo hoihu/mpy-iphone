@@ -237,7 +237,9 @@ The apps:
   of the full picture (rear at 2x: 1632x1224). The camera runs only while
   the pane is in front.
 - **Status** (`shade`, top edge): battery, Wi-Fi, cellular, GPS, memory, storage,
-  ambient light.
+  ambient light. Wi-Fi, the cellular radio and GPS have a switch each
+  (`switches.py`): Wi-Fi and GPS stay off over a restart, the radio is off
+  after every start.
 - **Apps** (`launcher`, bottom edge).
 
 ### Buttons

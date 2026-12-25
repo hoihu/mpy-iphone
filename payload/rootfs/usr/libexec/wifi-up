@@ -3,7 +3,45 @@
 # comes from /run/wpa_supplicant.conf (pushed at runtime) or, failing that,
 # /etc/wpa_supplicant.conf (baked into the image from secrets/). Re-run it
 # after pushing a new config: it stops the old supplicant first.
+#   wifi-up        join, unless Wi-Fi is switched off (init runs this)
+#   wifi-up on     switch it on, and join
+#   wifi-up off    leave the network and stay off, over a restart too
 set -u
+off() { [ -e /data/var/wifi.off ] || [ -e /run/wifi.off ]; }
+stop() {
+    stopped=0
+    for p in /run/wpa_supplicant.pid /run/udhcpc.pid; do
+        [ ! -f "$p" ] || { kill "$(cat "$p")" 2>/dev/null; rm -f "$p"; stopped=1; }
+    done
+    [ "$stopped" = 0 ] || sleep 0.3
+}
+case "${1:-}" in
+on)
+    rm -f /data/var/wifi.off /run/wifi.off
+    echo joining > /run/net/wifi-state
+    ;;
+off)
+    if [ "$(cat /run/storage.state 2>/dev/null)" = ready ]; then touch /data/var/wifi.off; else touch /run/wifi.off; fi
+    echo off > /run/net/wifi-state
+    p=/run/orchard/dropbear-wifi.pid
+    [ ! -f "$p" ] || { kill "$(cat "$p")" 2>/dev/null; rm -f "$p"; }
+    stop
+    ifc=$(cat /run/net/wifi-ifc 2>/dev/null) || exit 0
+    rm -f "/run/net/$ifc"
+    ip addr flush dev "$ifc"
+    ip link set "$ifc" down
+    # its name servers went with it; those of a mobile data call stay
+    sed -n 's/.*"dns": \[\([^]]*\)\].*/\1/p' /run/cellular.json 2>/dev/null | tr -d '" ' | tr , '\n' |
+        sed -n 's/^\(..*\)$/nameserver \1/p' > /etc/resolv.conf
+    echo "wifi-up: off"
+    exit 0
+    ;;
+*)
+    # the switch is on /data, which is being mounted at the same time
+    i=0
+    while [ ! -e /run/storage.state ] && [ "$i" -lt 60 ]; do sleep 0.05; i=$((i + 1)); done
+    ;;
+esac
 conf=
 for c in /run/wpa_supplicant.conf /data/secrets/wpa_supplicant.conf /etc/wpa_supplicant.conf; do
     [ -f "$c" ] && { conf=$c; break; }
@@ -18,6 +56,11 @@ if [ -z "$ifc" ]; then
     exit 1
 fi
 echo "$ifc" > /run/net/wifi-ifc
+if off; then
+    echo "wifi-up: switched off"
+    echo off > /run/net/wifi-state
+    exit 0
+fi
 ip link set "$ifc" up
 
 if [ -z "$conf" ]; then
@@ -26,16 +69,14 @@ if [ -z "$conf" ]; then
     exit 0
 fi
 
-stopped=0
-[ ! -f /run/wpa_supplicant.pid ] || { kill "$(cat /run/wpa_supplicant.pid)" 2>/dev/null || true; stopped=1; }
-[ ! -f /run/udhcpc.pid ] || { kill "$(cat /run/udhcpc.pid)" 2>/dev/null || true; stopped=1; }
-[ "$stopped" = 0 ] || sleep 0.3
+stop
 echo joining > /run/net/wifi-state
 wpa_supplicant -B -i "$ifc" -c "$conf" -P /run/wpa_supplicant.pid
 # -b: keep retrying in the background; the script records the address.
 udhcpc -i "$ifc" -b -S -p /run/udhcpc.pid -s /usr/share/udhcpc/default.script
 i=0
-while [ ! -s "/run/net/$ifc" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+while [ ! -s "/run/net/$ifc" ] && ! off && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+! off || exit 0
 [ -s "/run/net/$ifc" ] || { echo "wifi-up: no address yet; udhcpc keeps trying"; exit 0; }
 echo connected > /run/net/wifi-state
 ip=$(cat "/run/net/$ifc")

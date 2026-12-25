@@ -81,7 +81,8 @@ Read over QMI BSP (service `0xE2`), without and with the files:
 data call and adds a default route that Wi-Fi's wins over. It refuses without
 the calibration files, without a ready SIM (it never enters a PIN) and when
 roaming, and turns the radio off again if any step fails. Nothing starts it by
-itself, and a sleep ends the call, as the modem is off meanwhile.
+itself, and a sleep ends the call, as the modem is off meanwhile. The switch
+in the shade is for the radio alone; a data call needs `up`.
 
 Packets go through `rmnet0` on top of `wwan0`: QMAP frames, with Apple's
 16-byte trailer on each uplink packet. The driver is `kernel/patches/0014`,
@@ -89,7 +90,13 @@ the message sequence is Yojx21's for the iPhone SE (`cellular-mav10`).
 
 The status shade shows the same state: while it is open, `/run/cell.on` exists
 and `gpsd.py`, the one reader of `/dev/cdc-wdm0`, asks the modem every 5 s
-(`cell.py`) and writes `/run/cell.json`. That never turns the radio on. The
+(`cell.py`) and writes `/run/cell.json`. That never turns the radio on; the
+switch on the card does: it makes `/run/cell.radio`, and `gpsd.py` sets the
+modem online or back to low power (ending a data call). It needs the
+calibration files, but no SIM. If the modem refuses, the switch goes back and
+the card says why. After a sleep the radio comes back as the switch is; after
+a start of the phone it is off. Turning it on is only tested against a made-up
+modem. The
 signal, band and cell id are parsed as libqmi documents them, and not yet
 seen from this modem.
 

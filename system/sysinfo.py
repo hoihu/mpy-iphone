@@ -81,11 +81,12 @@ def _iw_link(ifc, now):
 
 
 def wifi(now):
-    """dict: state (nodev/noconfig/joining/connected/down/starting), ifc, ssid, dbm, ip, bitrate."""
+    """dict: state (off/nodev/noconfig/joining/connected/down/starting), ifc, ssid, dbm, ip, bitrate."""
     ifc = read(NET + "/wifi-ifc")
     state = read(NET + "/wifi-state", "starting")
     out = {"state": state, "ifc": ifc, "ssid": None, "dbm": None, "ip": None, "bitrate": None}
-    if not ifc:
+    if not ifc or state == "off":
+        _iw_cache["at"] = -1e9
         return out
     oper = read("/sys/class/net/%s/operstate" % ifc)
     out["ip"] = read(NET + "/" + ifc)

@@ -24,5 +24,5 @@ PY
 fi
 if "$ORCHARD" devices 2>/dev/null | grep -q '^│ linux'; then
     phone_push "$conf" /run/wpa_supplicant.conf
-    phone_run 'chmod 600 /run/wpa_supplicant.conf; (/usr/libexec/wifi-up >/run/wifi.log 2>&1 &); echo "applied on the phone"'
+    phone_run 'chmod 600 /run/wpa_supplicant.conf; (/usr/libexec/wifi-up on >/run/wifi.log 2>&1 &); echo "applied on the phone"'
 fi

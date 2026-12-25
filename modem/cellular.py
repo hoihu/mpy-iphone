@@ -29,6 +29,7 @@ from qmi import CTL, DMS, NAS, UIM, WDS, Qmi, QmiError, result
 DEV = "/dev/cdc-wdm0"
 PARENT, IFACE, MUX = "wwan0", "rmnet0", 1
 STATE = "/run/cellular.json"
+SWITCH = "/run/cell.radio"  # the app's switch, which gpsd.py obeys: exists while the radio is on
 METRIC = 700
 BSP = 0xE2  # Apple's own service
 
@@ -310,6 +311,7 @@ def up(q, apn, user=None, password=None, roaming=False):
             with open("/etc/resolv.conf", "w") as f:
                 for d in cfg["dns"]:
                     f.write("nameserver %s\n" % d)
+        open(SWITCH, "w").close()
         # The call lives as long as its client: Qmi.close() must not release it.
         q.cids.pop(WDS)
         print("up: %s on %s, mtu %d, dns %s" % (cfg["ip"], IFACE, cfg["mtu"], " ".join(cfg["dns"])))
@@ -326,7 +328,9 @@ def undo(q, dms, wds, handle):
         attempt(q.release, WDS, wds)
     attempt(link_down)
     attempt(set_op_mode, q, dms, LOW_POWER)
-    attempt(os.remove, STATE) if exists(STATE) else None
+    for path in (STATE, SWITCH):
+        if exists(path):
+            attempt(os.remove, path)
 
 
 def attempt(f, *a):
@@ -336,13 +340,13 @@ def attempt(f, *a):
         print("cellular: %s" % e)
 
 
-def down(q):
+def down(q, dms=None):
     cid = handle = None
     if is_up():
         with open(STATE) as f:
             s = json.load(f)
         cid, handle = s["cid"], s["handle"]
-    undo(q, q.alloc(DMS), cid, handle)
+    undo(q, q.alloc(DMS) if dms is None else dms, cid, handle)
     print("down")
 
 

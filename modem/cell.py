@@ -1,12 +1,12 @@
 # What the modem says about the cellular side, for gpsd.py (which writes it to
-# /run/cell.json for the app) and to look at by hand. Only asks: it changes
-# nothing in the modem, starts no scan, and turns no radio on.
+# /run/cell.json for the app), and the radio's switch. Reading only asks: it
+# changes nothing in the modem, starts no scan, and turns no radio on.
 #
 #   {"radio": "online" | "low power" | ..., "calibrated": bool, "sim": str,
 #    "reg": str, "roaming": bool, "net": operator's name or number, "tech": "LTE" | "UMTS" | "GSM",
 #    "band": LTE band, "channel":, "rssi":, "rsrp":, "rsrq":, "snr":,
 #    "cell": cell id, "tac":, "data": IP address of the data call,
-#    "updated": unix time}
+#    "error": why the switch failed, "updated": unix time}
 #
 # What the modem doesn't tell is None. The phone's own numbers (IMEI, IMSI,
 # phone number) stay out of it.
@@ -80,6 +80,23 @@ class Cell:
         self.dms = q.alloc(DMS)
         self.nas = q.alloc(NAS)
         self.calibrated = None
+
+    def switch(self, on):
+        """Turn the radio on or off. Returns None, or why it stays off."""
+        q = self.q
+        try:
+            if not on:
+                if cellular.op_mode(q, self.dms) == cellular.ONLINE:
+                    cellular.down(q, self.dms)
+            elif not cellular.calibrated(q):
+                return "Modem not calibrated"
+            else:
+                cellular.set_op_mode(q, self.dms, cellular.ONLINE)
+        except QmiError as e:
+            if on:
+                cellular.attempt(cellular.set_op_mode, q, self.dms, cellular.LOW_POWER)
+            return "Modem refused (%s)" % str(e).split()[-1]
+        return None
 
     def _ask(self, msgid, parse):
         t = self.q.request(NAS, self.nas, msgid, timeout_ms=2000, check=False)
