@@ -32,8 +32,8 @@ Working end-to-end on this iPhone 6:
     SHA-1 to SFP item #0 and `0xA501FBD0` to SFP item #3, sends `0xA5`, and
     expects a 12-byte `0xA6` ack with nonzero status (`struct.pack("<III", 0xA6, 12, 1)`).
   - Once SFP is updated, normal `sbl1.mbn` boots directly using the saved
-    `bbticket.der`, loads `tz.mbn`, `rpm.mbn`, empty 40-byte MBN headers for
-    optional `efs1`/`PROV`/`CAL`, `bbcfg.mbn`, `acdb.mbn`, `mba.mbn`,
+    `bbticket.der`, loads `tz.mbn`, `rpm.mbn`, `efs1`/`PROV`/`CAL` (this phone's
+    own, or empty 40-byte MBN headers, see below), `bbcfg.mbn`, `acdb.mbn`, `mba.mbn`,
     `qdsp6sw.mbn` (46 MB), `dsp3.mbn`, and `apps.mbn`, and returns
     `DONE_RESP complete`.
 - **AMSS / QMI online**: after `reset_det` drops to 0 and EHCI2 re-enumerates
@@ -45,6 +45,54 @@ Working end-to-end on this iPhone 6:
   `gpsd.py` enables NMEA reporting (`0x0001`), GPS service (`0x0021`), and auto
   tracking (`0x0031`), streaming live NMEA (`$GPGGA`, `$GPGSV`/`$GLGSV`,
   `$GPRMC`, `$GPVTG`, `$GPGSA`) into `/run/gps.json` for the MicroPython app.
+
+## Calibration and IMEI (2026-12-25)
+
+With empty `efs1`/`PROV`/`CAL` images the modem boots and does GPS, but it is
+uncalibrated and has no IMEI. It needs three files made for this one phone,
+which no IPSW contains:
+
+| File in `/data/secrets/modem` | Sahara image | Where iOS 12 keeps it |
+|---|---|---|
+| `efs1.bin` | 16 | volume `Baseband Data`, `/bbfs/efs1.bin` |
+| `bbcl.mbn` | `0x43414C00` (`CAL`) | volume `System`, `/System/Library/Caches/com.apple.factorydata/bbcl-*` |
+| `bbpv.mbn` | `0x50524F56` (`PROV`) | same directory, `bbpv-*` |
+
+`tools/modem/wrap-unit.py` makes them from iOS's files. `modem-up` uses all
+three or none. Back them up, and never commit them.
+
+Read over QMI BSP (service `0xE2`), without and with the files:
+
+| | Without | With |
+|---|---|---|
+| RF calibration (`0xE009`, `0xE018`, TLV 1) | 0, 0 | 1, 1 |
+| IMEI (DMS `0x0025`) | none | this phone's |
+| Activation state (`0xB003`, TLV 3; 0 is activated) | `0x01020002` | `0x01020001` |
+
+`modem-up` leaves the radio in low power (DMS operating mode 1).
+
+## Mobile data (2026-12-25, not tested on a network)
+
+    micropython /usr/share/mpy-modem/cellular.py status
+    micropython /usr/share/mpy-modem/cellular.py up APN [--user=U --password=P] [--roaming]
+    micropython /usr/share/mpy-modem/cellular.py down
+
+`status` changes nothing. `up` turns the radio on, registers, starts an IPv4
+data call and adds a default route that Wi-Fi's wins over. It refuses without
+the calibration files, without a ready SIM (it never enters a PIN) and when
+roaming, and turns the radio off again if any step fails. Nothing starts it by
+itself, and a sleep ends the call, as the modem is off meanwhile.
+
+Packets go through `rmnet0` on top of `wwan0`: QMAP frames, with Apple's
+16-byte trailer on each uplink packet. The driver is `kernel/patches/0014`,
+the message sequence is Yojx21's for the iPhone SE (`cellular-mav10`).
+
+Tested here without a SIM: both modules load, QMI, GPS and a power cycle of the
+modem still work, packets leave `wwan0` with the trailer (`cellular.py link`
+makes only the network devices), and `up` refuses with the radio still off.
+
+Not tested: registering, a data call, SMS. Apple's activation state is not 0,
+which on the SE kept SMS from working; whether it matters for data here is open.
 
 Tools: `sahara.py` (MicroPython Sahara host with Apple's messages, 64 KB
 streaming, `--tss=template`), `tss.py` (live TSS ticket on the phone),

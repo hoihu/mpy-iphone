@@ -34,6 +34,12 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   networking Orchard added for containers and VPNs). The RAM image has to
   stay under 20 MB, and with all of Orchard's modules it was 21.9 MB; it is
   19.3 MB now.
+- `0014` and `0015`, mobile data over the modem: Orchard's defconfig asks for
+  the `rmnet` driver but never gets it, because the Ethernet menu it is in is
+  off; and `qmi_wwan` sets DTR on the modem's control interface, which the
+  same modem in the iPhone SE needs before it passes data (found by Yojx21,
+  `cellular-mav10`). Both only change modules: the kernel image stays as it is
+  (`modem/README.md`, "Mobile data").
 
 GPL-2.0, as the kernel.
 

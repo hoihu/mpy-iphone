@@ -1,0 +1,66 @@
+From b532d9498336171b5e8248abbb177fe68850bc75 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Fri, 25 Dec 2026 21:50:25 +0100
+Subject: [PATCH 15/15] net: usb: qmi_wwan: set DTR on paired vendor interfaces
+
+Yojx21 found that the MDM9625M of the iPhone SE passes no data until the
+host has set DTR on its control interface (cellular-mav10). The iPhone 6
+has the same modem with the same split interfaces, without a CDC Union.
+
+Set DTR when binding such a pair and clear it on the way out. Unlike
+QMI_WWAN_QUIRK_DTR this leaves the power management alone.
+
+On the iPhone 6, QMI, GPS and a power cycle of the modem work as before,
+and the modem takes the packets. A data call is not tested yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/net/usb/qmi_wwan.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/usb/qmi_wwan.c b/drivers/net/usb/qmi_wwan.c
+index 41eeb038e..69aaa604b 100644
+--- a/drivers/net/usb/qmi_wwan.c
++++ b/drivers/net/usb/qmi_wwan.c
+@@ -59,6 +59,7 @@ enum qmi_wwan_flags {
+ 	QMI_WWAN_FLAG_RAWIP = 1 << 0,
+ 	QMI_WWAN_FLAG_MUX = 1 << 1,
+ 	QMI_WWAN_FLAG_PASS_THROUGH = 1 << 2,
++	QMI_WWAN_FLAG_DTR = 1 << 3,
+ };
+ 
+ enum qmi_wwan_quirks {
+@@ -788,8 +789,11 @@ static int qmi_wwan_bind(struct usbnet *dev, struct usb_interface *intf)
+ 		if (next &&
+ 		    next->cur_altsetting->desc.bInterfaceClass == USB_CLASS_VENDOR_SPEC &&
+ 		    next->cur_altsetting->desc.bInterfaceSubClass == 0x01 &&
+-		    next->cur_altsetting->desc.bNumEndpoints == 2)
++		    next->cur_altsetting->desc.bNumEndpoints == 2) {
+ 			info->data = next;
++			/* these pass no data until DTR is set */
++			info->flags |= QMI_WWAN_FLAG_DTR;
++		}
+ 	}
+ 
+ 	/* errors aren't fatal - we can live with the dynamic address */
+@@ -832,6 +836,8 @@ static int qmi_wwan_bind(struct usbnet *dev, struct usb_interface *intf)
+ 	    le16_to_cpu(dev->udev->descriptor.bcdUSB) >= 0x0201) {
+ 		qmi_wwan_manage_power(dev, 1);
+ 		qmi_wwan_change_dtr(dev, true);
++	} else if (status >= 0 && info->flags & QMI_WWAN_FLAG_DTR) {
++		qmi_wwan_change_dtr(dev, true);
+ 	}
+ 
+ 	/* Never use the same address on both ends of the link, even if the
+@@ -869,6 +875,8 @@ static void qmi_wwan_unbind(struct usbnet *dev, struct usb_interface *intf)
+ 	if (le16_to_cpu(dev->udev->descriptor.bcdUSB) >= 0x0201) {
+ 		qmi_wwan_change_dtr(dev, false);
+ 		qmi_wwan_manage_power(dev, 0);
++	} else if (info->flags & QMI_WWAN_FLAG_DTR) {
++		qmi_wwan_change_dtr(dev, false);
+ 	}
+ 
+ 	/* allow user to unbind using either control or data */
+-- 
+2.50.1 (Apple Git-155)
+

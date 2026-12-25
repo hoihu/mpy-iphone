@@ -38,6 +38,8 @@ wake)
 esac
 fw=/lib/firmware/apple/mav10
 share=/usr/share/mpy-modem
+# This phone's own EFS, calibration and provisioning (modem/README.md).
+unit=/data/secrets/modem
 BB=/sys/bus/platform/devices/baseband
 EHCI_DRV=/sys/bus/platform/drivers/ehci-platform
 EHCI_DEV=20c500000.usb-ehci
@@ -106,18 +108,18 @@ boot_modem() {
     if [ ! -f "$fw/bbticket.der" ] && [ -n "$tss" ] && [ -f "$fw/restoresbl1.mbn" ]; then
         echo "modem-up: programming baseband SFP via restoresbl1 + TSS"
         power_sahara || return 1
-        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --map=21=restoresbl1.mbn --tss="$tss" || true
+        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
     fi
     power_sahara || return 1
-    if ! SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0; then
+    if ! SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit"; then
         [ -n "$tss" ] && [ -f "$fw/restoresbl1.mbn" ] || return 1
         echo "modem-up: normal sbl1 failed; updating SFP via restoresbl1 + TSS and retrying"
         power_sahara || return 1
-        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --map=21=restoresbl1.mbn --tss="$tss" || true
+        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
         power_sahara || return 1
-        SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 || return 1
+        SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" || return 1
     fi
     i=0
     while [ "$i" -lt 75 ]; do
