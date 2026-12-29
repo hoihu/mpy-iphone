@@ -1,8 +1,8 @@
-From b74d3f96cde789f34bd674d68cc1533ccb9c6222 Mon Sep 17 00:00:00 2001
+From db2fa259a2c3fae2d315c912befe02e744e8c7cf Mon Sep 17 00:00:00 2001
 From: Tom Ballard <tom.ballard08@googlemail.com>
 Date: Wed, 2 Dec 2026 07:14:49 +0000
-Subject: [PATCH 04/13] arm64: configs: orchard_apple4k_defconfig: enable HSIC
- PHY, baseband, and QMI WWAN
+Subject: [PATCH] arm64: configs: orchard_apple4k_defconfig: enable HSIC PHY,
+ baseband, and QMI WWAN
 
 Enable PHY_APPLE_HSIC, APPLE_BASEBAND, USB_NET_QMI_WWAN, RMNET, USB_WDM,
 and USB serial Qualcomm/option drivers for cellular baseband bring-up.
@@ -13,10 +13,10 @@ Assisted-by: LLM
  1 file changed, 8 insertions(+)
 
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 01f28bc4e..6b8b592f7 100644
+index d3fd6f109..3e544b87f 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
-@@ -285,6 +285,8 @@ CONFIG_USB_NET_CDC_EEM=m
+@@ -282,6 +282,8 @@ CONFIG_USB_NET_CDC_EEM=m
  CONFIG_USB_NET_RNDIS_HOST=m
  # CONFIG_USB_NET_CDC_SUBSET is not set
  # CONFIG_USB_NET_ZAURUS is not set
@@ -25,10 +25,10 @@ index 01f28bc4e..6b8b592f7 100644
  CONFIG_BRCMFMAC=m
  CONFIG_BRCMFMAC_USB=y
  CONFIG_BRCMFMAC_PCIE=y
-@@ -407,6 +409,10 @@ CONFIG_USB_OHCI_HCD_PLATFORM=y
- CONFIG_APPLE_A7_WLAN=m
+@@ -418,6 +420,10 @@ CONFIG_APPLE_A7_WLAN=m
  CONFIG_USB_STORAGE=m
  CONFIG_USB_UAS=m
+ CONFIG_USB_DWC3=y
 +CONFIG_USB_WDM=m
 +CONFIG_USB_SERIAL=m
 +CONFIG_USB_SERIAL_OPTION=m
@@ -36,18 +36,18 @@ index 01f28bc4e..6b8b592f7 100644
  CONFIG_USB_DWC2=y
  CONFIG_USB_ULPI=y
  CONFIG_USB_GADGET=y
-@@ -444,6 +450,7 @@ CONFIG_APPLE_SIO=m
- CONFIG_APPLE_T8010_WLAN=y
- CONFIG_APPLE_SART=y
+@@ -459,6 +465,7 @@ CONFIG_APPLE_SART=y
+ CONFIG_APPLE_SEP_A9=y
+ CONFIG_APPLE_MESA_A9=y
  CONFIG_APPLE_MCC_S5L8960X=y
 +CONFIG_APPLE_BASEBAND=m
  CONFIG_PM_DEVFREQ=y
  CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND=y
  CONFIG_IIO=m
-@@ -454,6 +461,7 @@ CONFIG_APPLE_D2333_ADC=m
- CONFIG_APPLE_OSCAR=m
- CONFIG_TSL2583=m
+@@ -471,6 +478,7 @@ CONFIG_TSL2583=m
  CONFIG_PHY_APPLE_AUSB=y
+ CONFIG_PHY_EXYNOS5_USBDRD=y
+ CONFIG_PHY_SAMSUNG_UFS=m
 +CONFIG_PHY_APPLE_HSIC=y
  # CONFIG_ARM64_BRBE is not set
  CONFIG_APPLE_M1_CPU_PMU=y

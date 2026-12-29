@@ -1,7 +1,7 @@
 # Kernel
 
-Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
-2026-12-20) plus `patches/`:
+Orchard's apple-4k kernel (OrchardLinux/linux `ce692f892`, its `main` of
+2026-12-29, Linux 7.4) plus `patches/`:
 
 - `0001` to `0005`, the iPhone 6 (N61) cellular modem work by Tom Ballard
   (tcballard/linux, branch `n61-cellular`, 2026-12-02): HSIC PHY driver,
@@ -32,8 +32,8 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
 - `0013`: Orchard's defconfig without modules the iPhone 6 never loads (the
   NFS client, mac80211, USB audio, NVMe, FUSE, exFAT, IOSM, and the
   networking Orchard added for containers and VPNs). The RAM image has to
-  stay under 20 MB, and with all of Orchard's modules it was 21.9 MB; it is
-  19.3 MB now.
+  stay under 20 MB, and with all of Orchard's modules it was 21.9 MB; this
+  brought it to 19.3 MB.
 - `0014` and `0015`, mobile data over the modem: Orchard's defconfig asks for
   the `rmnet` driver but never gets it, because the Ethernet menu it is in is
   off; and `qmi_wwan` sets DTR on the modem's control interface, which the
@@ -44,14 +44,25 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   so that a frame is drawn where the panel is not reading and the page turned
   at its next refresh (`micropython/modules/fbdev/pages.c`). `fbdev` runs
   without it too: it then waits for the refresh and copies.
-- `0017` and `0018`, USB host mode through a Lightning to USB camera adapter:
-  Orchard's fix (linux#550, merged a day after our base) for the revision the
-  iPhone 6's Lightning port chip reports, 0x89, without which the adapter is
-  silently ignored; and log lines, once per plug, with the accessory's digital
-  ID and the step at which an adapter is turned away, to tell why a
-  third-party one does not work (`dmesg | grep -E 'accessory|camera adapter'`).
-  Only the kernel image changes. Drop `0017` when the base moves past
-  2026-12-21.
+- `0017`, for USB host mode through a Lightning to USB camera adapter: log
+  lines, once per plug, with the accessory's digital ID and the step at which
+  an adapter is turned away, to tell why a third-party one does not work
+  (`dmesg | grep -E 'accessory|camera adapter'`).
+- `0018`, the motion sensors: how the accelerometer and the gyroscope sit in
+  the iPhone 6, measured by Daniele Zotta (linux#701, not merged yet; drop it
+  when the base has it). The matrices give the axes Linux desktops expect, x to
+  the left and y to the bottom; `system/motion.py` turns them to the phone's. The driver, `apple-oscar`, is Orchard's. It sends
+  Apple's firmware to the M8 coprocessor at every boot,
+  `apple/n61-oscar.bin`, which `tools/motion-fw.sh` fetches. The compass's
+  mounting is not known.
+- `0019`: like `0013`, for what Orchard has added since: the drivers of the
+  Samsung Exynos boards, the Secure Enclave and Touch ID. The image is at
+  19.7 MB with it.
+
+A new base with another kernel version means a new kernel, new modules in the
+initrd and a new device tree, all three: `tools/install-boot.sh` writes them
+together. Build the device tree with `DTC_FLAGS=-@`, as Orchard does (its
+build does it by itself).
 
 GPL-2.0, as the kernel.
 
@@ -81,6 +92,11 @@ interrupt, the rear camera's autofocus supply, the A8's ISP and the iPhone
 dropped those. The speaker's device tree patch and the microphone driver
 became `0008` to `0010`, as Orchard had by then written its own for the
 same chips.
+
+From 2026-12-20 to 2026-12-29 the base was `b2dfb67a1` (7.3.0-rc1) with 18
+patches. Orchard's `main` then moved to Linux 7.4 and got the motion
+coprocessor's driver. The rebase dropped the fix for the revision of the
+iPhone 6's Lightning port chip (linux#550), which `main` has.
 
 `tools/kernel.sh` prepares the tree in `build/linux`; `tools/build.sh` and
 `tools/boot.sh` then build and boot it instead of the published kernel.

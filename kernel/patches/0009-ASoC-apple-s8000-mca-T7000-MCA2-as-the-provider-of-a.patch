@@ -1,7 +1,7 @@
-From 1ec3739d4b4d7b79202ccc0593c52b9b5e1ce61b Mon Sep 17 00:00:00 2001
+From 7a90d9c8a9e6d598cc8147b37b02d203192fe0f6 Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Sun, 20 Dec 2026 18:49:31 +0100
-Subject: [PATCH 09/13] ASoC: apple: s8000-mca: T7000 MCA2 as the provider of a
+Subject: [PATCH] ASoC: apple: s8000-mca: T7000 MCA2 as the provider of a
  shared TDM bus
 
 On the iPhone 6 (N61) the CS42L67's XSP shares the CS35L19 speaker
@@ -16,21 +16,21 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  1 file changed, 44 insertions(+)
 
 diff --git a/sound/soc/apple/s8000-mca.c b/sound/soc/apple/s8000-mca.c
-index 5387eb555..7c54cbcaf 100644
+index cea244a98..0ed49e7b7 100644
 --- a/sound/soc/apple/s8000-mca.c
 +++ b/sound/soc/apple/s8000-mca.c
-@@ -1045,6 +1045,10 @@ static int mca_attenuate(struct snd_pcm_substream *substream, int channel,
- 	s16 *sample = (s16 *)(substream->runtime->dma_area + hwoff);
- 	unsigned long i;
+@@ -1364,6 +1364,10 @@ static int mca_attenuate(struct snd_pcm_substream *substream, int channel,
+ 	int div = mca->hw->attenuation, max = mca->hw->haptic_max;
+ 	unsigned long flags;
  
 +	/* the bound is for the speakers; recorded samples pass unchanged */
 +	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
 +		return 0;
 +
- 	for (i = 0; i < bytes / sizeof(*sample); i++)
- 		sample[i] /= (int)mca->hw->attenuation;
- 	return 0;
-@@ -1686,6 +1690,45 @@ static const struct s8000_mca_hw t7000_tdm_mca_hw = {
+ 	if (!mca_is_wide(mca, substream)) {
+ 		for (i = 0; i < n; i++)
+ 			sample[i] /= div;
+@@ -2064,6 +2068,45 @@ static const struct s8000_mca_hw t7000_tdm_mca_hw = {
  	.sio_trigger = 0xac,
  };
  
@@ -76,8 +76,8 @@ index 5387eb555..7c54cbcaf 100644
  /*
   * S5L8960X (A7) MCA0 to the CS42L81 on the iPad Air (J72): the ADT's
   * /arm-io/mca0/audio-codec iisConfig (iOS 12.5.7 16H81)
-@@ -1889,6 +1932,7 @@ static const struct of_device_id s8000_mca_of_match[] = {
- 	{ .compatible = "apple,s8001-mca-i2s", .data = &s8001_i2s_mca_hw },
+@@ -2282,6 +2325,7 @@ static const struct of_device_id s8000_mca_of_match[] = {
+ 	{ .compatible = "apple,s8001-mca-mclk", .data = &s8001_mclk_mca_hw },
  	{ .compatible = "apple,s8001-mca-tdm", .data = &s8001_tdm_mca_hw },
  	{ .compatible = "apple,t7000-mca-tdm", .data = &t7000_tdm_mca_hw },
 +	{ .compatible = "apple,t7000-mca-tdm-provider", .data = &t7000_tdm_provider_mca_hw },

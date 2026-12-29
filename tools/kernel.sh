@@ -3,8 +3,8 @@
 # names plus kernel/patches.
 set -eu
 . "$(dirname "$0")/env.sh"
-base=b2dfb67a1e8de318942ad45c8e872a2cda32bd6e
-if [ ! -d "$KERNEL_DIR/.git" ]; then
+base=ce692f892d822aabec43c700fb1f0bcb65619eb1
+if [ ! -e "$KERNEL_DIR/.git" ]; then
     git init -q "$KERNEL_DIR"
     git -C "$KERNEL_DIR" remote add orchard https://github.com/OrchardLinux/linux.git
 fi

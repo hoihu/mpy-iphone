@@ -1,7 +1,7 @@
-From b532d9498336171b5e8248abbb177fe68850bc75 Mon Sep 17 00:00:00 2001
+From 96163a8d1df0ffaf005b123c0889686f3d3aa596 Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Fri, 25 Dec 2026 21:50:25 +0100
-Subject: [PATCH 15/15] net: usb: qmi_wwan: set DTR on paired vendor interfaces
+Subject: [PATCH] net: usb: qmi_wwan: set DTR on paired vendor interfaces
 
 Yojx21 found that the MDM9625M of the iPhone SE passes no data until the
 host has set DTR on its control interface (cellular-mav10). The iPhone 6
@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/usb/qmi_wwan.c b/drivers/net/usb/qmi_wwan.c
-index 41eeb038e..69aaa604b 100644
+index 2620e5e65..b68bb2bf2 100644
 --- a/drivers/net/usb/qmi_wwan.c
 +++ b/drivers/net/usb/qmi_wwan.c
 @@ -59,6 +59,7 @@ enum qmi_wwan_flags {

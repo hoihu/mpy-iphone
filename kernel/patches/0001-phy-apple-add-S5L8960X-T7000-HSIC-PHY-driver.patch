@@ -1,7 +1,7 @@
-From 558b64a8ca8cab2a7af4082da8b0b4abef0c99b8 Mon Sep 17 00:00:00 2001
+From 039c24f73763fcbea6c7efcc553164406f268816 Mon Sep 17 00:00:00 2001
 From: Tom Ballard <tom.ballard08@googlemail.com>
 Date: Wed, 2 Dec 2026 07:14:48 +0000
-Subject: [PATCH 01/13] phy: apple: add S5L8960X/T7000 HSIC PHY driver
+Subject: [PATCH] phy: apple: add S5L8960X/T7000 HSIC PHY driver
 
 Add a generic PHY driver for the Apple HSIC PHY inside the S5L8960X and
 T7000 USB complex, following AppleS5L8960XUSBHSICPort's power-on and

@@ -1,0 +1,51 @@
+From 3bff8904655445ea353bb9225106052a5cea5ad3 Mon Sep 17 00:00:00 2001
+From: Daniele Zotta <danielezotta@gmail.com>
+Date: Sun, 27 Dec 2026 17:03:17 +0100
+Subject: [PATCH] arm64: dts: apple: t7000-n61: Set the measured M8 mount
+ matrices
+
+Add the accelerometer and gyroscope mount matrices measured on live
+iPhone 6 (N61) hardware running Omarchy A (7.4.0-orchard-apple-4k).
+
+The accelerometer was held flat screen-up (+z, 9.73 m/s^2), upright
+with the Home button at the bottom (+y, 8.36 m/s^2, tilted back),
+landscape with the Home button on the right (+x, 9.30 m/s^2) and on
+the left (-x, 7.97 m/s^2), upside down (-y, 8.96 m/s^2) and face down
+(-z, 9.60 m/s^2). This gives the same matrix as N56. With it,
+iio-sensor-proxy reports normal, right-up, left-up and bottom-up for
+those poses, and the desktop rotates the display upright in all four
+orientations.
+
+The gyroscope was fitted against df/dt = -omega x f over simultaneous
+accelerometer and gyroscope samples of pose transitions and hand
+motion. The best proper signed-permutation mapping from gyroscope to
+accelerometer axes was [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+(correlation 0.796, next candidate 0.562); composed with the
+accelerometer mount matrix it gives the same gyro-mount-matrix as N56.
+
+Assisted-by: LLM
+Signed-off-by: Daniele Zotta <danielezotta@gmail.com>
+---
+ arch/arm64/boot/dts/apple/t7000-n61.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
+index f2f568c51..3bbb7a2ea 100644
+--- a/arch/arm64/boot/dts/apple/t7000-n61.dts
++++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
+@@ -114,6 +114,12 @@
+ 
+ &oscar {
+ 	firmware-name = "apple/n61-oscar.bin";
++	mount-matrix = "-1", "0", "0",
++		       "0", "-1", "0",
++		       "0", "0", "1";
++	gyro-mount-matrix = "0", "-1", "0",
++			    "1", "0", "0",
++			    "0", "0", "1";
+ };
+ 
+ /*
+-- 
+2.50.1 (Apple Git-155)
+

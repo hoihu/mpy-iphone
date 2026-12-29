@@ -33,7 +33,7 @@ default mpy-iphone
 EOF
 cat > "$tmp/loader/entries/mpy-iphone.conf" <<'EOF'
 title mpy-iphone
-version 7.3.0-rc1-orchard-apple-4k
+version 7.4.0-orchard-apple-4k
 sort-key mpy-iphone
 linux /mpy-iphone/linux
 initrd /mpy-iphone/initrd

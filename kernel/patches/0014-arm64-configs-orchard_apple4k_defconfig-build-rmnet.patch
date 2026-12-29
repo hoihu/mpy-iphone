@@ -1,7 +1,7 @@
-From 493be8c7c5b6e476ee39f77aea00c4b9f87b98a8 Mon Sep 17 00:00:00 2001
+From 7eb3ac1d1da9910e6bf6df2ace34522e3b26186d Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Fri, 25 Dec 2026 21:50:25 +0100
-Subject: [PATCH 14/15] arm64: configs: orchard_apple4k_defconfig: build rmnet
+Subject: [PATCH] arm64: configs: orchard_apple4k_defconfig: build rmnet
 
 CONFIG_RMNET=m has been in the defconfig, but had no effect: the driver sits
 in the Ethernet vendors' menu, and CONFIG_ETHERNET is off. The iPhone 6's
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 6acfd799f..c3ed217ad 100644
+index 9bc7f7ff0..9d4029c69 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
-@@ -255,7 +255,6 @@ CONFIG_NETDEVICES=y
+@@ -252,7 +252,6 @@ CONFIG_NETDEVICES=y
  CONFIG_NETCONSOLE=m
  CONFIG_NETCONSOLE_DYNAMIC=y
  CONFIG_TUN=y
@@ -29,7 +29,7 @@ index 6acfd799f..c3ed217ad 100644
  CONFIG_USB_RTL8152=m
  CONFIG_USB_USBNET=m
  CONFIG_USB_NET_CDC_EEM=m
-@@ -297,6 +296,7 @@ CONFIG_SPI_APPLE=y
+@@ -296,6 +295,7 @@ CONFIG_SPI_APPLE=y
  CONFIG_SPI_SPIDEV=m
  CONFIG_SPMI=y
  CONFIG_SPMI_APPLE=y

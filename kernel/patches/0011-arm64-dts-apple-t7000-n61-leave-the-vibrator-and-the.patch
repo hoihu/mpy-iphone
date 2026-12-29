@@ -1,8 +1,8 @@
-From 843c85a7e54ea259d0d48815b8b6d2f780a9512f Mon Sep 17 00:00:00 2001
+From b4aee2a3d7351c3e530062fab548ec746e56cbea Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Sun, 20 Dec 2026 18:49:43 +0100
-Subject: [PATCH 11/13] arm64: dts: apple: t7000-n61: leave the vibrator and
- the light sensor to userspace
+Subject: [PATCH] arm64: dts: apple: t7000-n61: leave the vibrator and the
+ light sensor to userspace
 
 t7000-6.dtsi now describes the DRV2604 vibrator and the CT819 ambient
 light sensor, and the kernel's drivers bind them. On this phone both are
@@ -17,10 +17,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  1 file changed, 16 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
-index c9b6b7385..97b848de5 100644
+index 5353cb0e4..f2f568c51 100644
 --- a/arch/arm64/boot/dts/apple/t7000-n61.dts
 +++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
-@@ -188,3 +188,19 @@ &cs42l67 {
+@@ -192,3 +192,19 @@
  	compatible = "cirrus,cs42l67-xsp-mics";
  	spi-max-frequency = <1000000>;
  };

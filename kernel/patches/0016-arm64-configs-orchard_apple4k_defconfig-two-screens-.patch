@@ -1,4 +1,4 @@
-From 84194315df414d8ea88508e9b50f8e191f7558a8 Mon Sep 17 00:00:00 2001
+From b3a12eff2fa61afe49a26b12c8ecd020d5ea6c6b Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Fri, 25 Dec 2026 22:00:23 +0100
 Subject: [PATCH] arm64: configs: orchard_apple4k_defconfig: two screens' worth
@@ -16,11 +16,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+)
 
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 6acfd79..3933df4 100644
+index 9d4029c69..242300fff 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
-@@ -339,6 +339,7 @@ CONFIG_VIDEO_APPLE_VXD=m
- CONFIG_VIDEO_APPLE_AVD=m
+@@ -348,6 +348,7 @@ CONFIG_VIDEO_APPLE_JPEG=m
+ CONFIG_VIDEO_APPLE_AVE=m
  CONFIG_VIDEO_APPLE_MSR=m
  CONFIG_DRM=y
 +CONFIG_DRM_FBDEV_OVERALLOC=200

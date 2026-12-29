@@ -1,7 +1,7 @@
-From 20a4c1285899eb50ac96a0b80acaf1b53ece2b79 Mon Sep 17 00:00:00 2001
+From 425e18f81df7c53e3dca6a3179060d41e720ae67 Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Sun, 20 Dec 2026 18:49:31 +0100
-Subject: [PATCH 08/13] ASoC: cs42l67-mics: the iPhone 6 codec's three built-in
+Subject: [PATCH] ASoC: cs42l67-mics: the iPhone 6 codec's three built-in
  microphones
 
 A capture-only driver for the Cirrus Logic CS42L67 of the iPhone 6 (N61),
@@ -27,10 +27,10 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  create mode 100644 sound/soc/codecs/cs42l67-mics.c
 
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 6b8b592f7..5ab6ab921 100644
+index 3e544b87f..1227495b5 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
-@@ -384,6 +384,7 @@ CONFIG_SND_SOC=m
+@@ -394,6 +394,7 @@ CONFIG_SND_SOC=m
  CONFIG_SND_SOC_APPLE_S8000_MCA=m
  CONFIG_SND_SOC_CS35L19=m
  CONFIG_SND_SOC_CS42L67=m
@@ -39,7 +39,7 @@ index 6b8b592f7..5ab6ab921 100644
  CONFIG_SND_SOC_MAX98357A=m
  CONFIG_SND_SOC_MAX98721=m
 diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
-index 241a2d2bd..4bcc02065 100644
+index 3b109445b..0a7b68641 100644
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
 @@ -88,6 +88,7 @@ config SND_SOC_ALL_CODECS
@@ -50,7 +50,7 @@ index 241a2d2bd..4bcc02065 100644
  	imply SND_SOC_CS42L71
  	imply SND_SOC_CS42L73
  	imply SND_SOC_CS42L81
-@@ -1087,6 +1088,16 @@ config SND_SOC_CS42L67
+@@ -1101,6 +1102,16 @@ config SND_SOC_CS42L67
  	  supported: the built-in microphone on AIN1 through ADC1A, out on
  	  the XSP serial port as I2S, with the codec a clock consumer.
  
@@ -68,10 +68,10 @@ index 241a2d2bd..4bcc02065 100644
  	tristate "Cirrus Logic CS42L56 CODEC"
  	depends on I2C && INPUT
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
-index 7fef57ce3..64d850bf7 100644
+index c01abfb64..327a3d96f 100644
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
-@@ -100,6 +100,7 @@ snd-soc-cs42l51-i2c-y := cs42l51-i2c.o
+@@ -101,6 +101,7 @@ snd-soc-cs42l51-i2c-y := cs42l51-i2c.o
  snd-soc-cs42l52-y := cs42l52.o
  snd-soc-cs42l56-y := cs42l56.o
  snd-soc-cs42l67-y := cs42l67.o
@@ -79,7 +79,7 @@ index 7fef57ce3..64d850bf7 100644
  snd-soc-cs42l71-y := cs42l71.o
  snd-soc-cs42l73-y := cs42l73.o
  snd-soc-cs42l81-y := cs42l81.o
-@@ -554,6 +555,7 @@ obj-$(CONFIG_SND_SOC_CS42L51_I2C)	+= snd-soc-cs42l51-i2c.o
+@@ -561,6 +562,7 @@ obj-$(CONFIG_SND_SOC_CS42L51_I2C)	+= snd-soc-cs42l51-i2c.o
  obj-$(CONFIG_SND_SOC_CS42L52)	+= snd-soc-cs42l52.o
  obj-$(CONFIG_SND_SOC_CS42L56)	+= snd-soc-cs42l56.o
  obj-$(CONFIG_SND_SOC_CS42L67)	+= snd-soc-cs42l67.o

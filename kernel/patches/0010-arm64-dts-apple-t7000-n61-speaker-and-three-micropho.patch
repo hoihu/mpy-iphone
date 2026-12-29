@@ -1,8 +1,8 @@
-From 590df2abdf8f04a98b2339d06714480aef8fdf7a Mon Sep 17 00:00:00 2001
+From 9ff615152aea6505cbfa7fd01502bc00fc92d3cb Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Sun, 20 Dec 2026 18:49:42 +0100
-Subject: [PATCH 10/13] arm64: dts: apple: t7000-n61: speaker and three
- microphones on one TDM bus
+Subject: [PATCH] arm64: dts: apple: t7000-n61: speaker and three microphones
+ on one TDM bus
 
 Keep the iPhone 6's audio as it was brought up on the phone, in place of
 the two cards t7000-6.dtsi now gives the iPhone 6 and 6 Plus: one card,
@@ -21,12 +21,12 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  1 file changed, 77 insertions(+)
 
 diff --git a/arch/arm64/boot/dts/apple/t7000-n61.dts b/arch/arm64/boot/dts/apple/t7000-n61.dts
-index 4a17b56b5..c9b6b7385 100644
+index 0ec7f3d49..5353cb0e4 100644
 --- a/arch/arm64/boot/dts/apple/t7000-n61.dts
 +++ b/arch/arm64/boot/dts/apple/t7000-n61.dts
-@@ -111,3 +111,80 @@ &isp {
- 	pinctrl-1 = <&isp_refclk_f1 &isp_i2c0_pins>;
- 	pinctrl-2 = <&isp_refclk_f2 &isp_i2c0_pins>;
+@@ -115,3 +115,80 @@
+ &oscar {
+ 	firmware-name = "apple/n61-oscar.bin";
  };
 +
 +/*

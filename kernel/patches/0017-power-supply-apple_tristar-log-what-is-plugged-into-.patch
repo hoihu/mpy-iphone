@@ -1,8 +1,8 @@
-From 7afa5177a1ce178ff7f98d452315e35b8b22dcf0 Mon Sep 17 00:00:00 2001
+From d76d923dcdbfc5640d5f2cc65554013841ec7da8 Mon Sep 17 00:00:00 2001
 From: Martin Fischer <fischerfm@siemens.com>
 Date: Fri, 25 Dec 2026 22:38:02 +0100
-Subject: [PATCH 18/18] power: supply: apple_tristar: log what is plugged into
- the Lightning port
+Subject: [PATCH] power: supply: apple_tristar: log what is plugged into the
+ Lightning port
 
 Whether a third-party USB adapter puts the port in host mode depends on the
 digital ID it reports and on its answers to the exchange after the ID. All
@@ -147,10 +147,10 @@ index 13a06aac1..13985206a 100644
  	case TRISTAR_AUTO_TO_DEVICE:
  		tristar_accessory_busy(acc, true);
 diff --git a/drivers/power/supply/apple_tristar_idbus.c b/drivers/power/supply/apple_tristar_idbus.c
-index d3888d152..e854505c7 100644
+index 1c97719da..1d77e181f 100644
 --- a/drivers/power/supply/apple_tristar_idbus.c
 +++ b/drivers/power/supply/apple_tristar_idbus.c
-@@ -576,13 +576,18 @@ int tristar_idbus_accessory_info(struct tristar_idbus *ib,
+@@ -592,13 +592,18 @@ int tristar_idbus_accessory_info(struct tristar_idbus *ib,
  
  	ib->io_error = 0;
  	ib->break_pending = false;
@@ -172,18 +172,18 @@ index d3888d152..e854505c7 100644
  }
  
 diff --git a/drivers/power/supply/apple_tristar_idbus.h b/drivers/power/supply/apple_tristar_idbus.h
-index d47a7b176..4e7be7a39 100644
+index 63604bb4e..37a9a8168 100644
 --- a/drivers/power/supply/apple_tristar_idbus.h
 +++ b/drivers/power/supply/apple_tristar_idbus.h
-@@ -29,6 +29,7 @@ struct i2c_client;
-  * @last_ctrl: the control register as last read
+@@ -30,6 +30,7 @@ struct i2c_client;
   * @last_event: the event register as last read
+  * @cbtl1612: use combined reads and stop on a pin fault
   * @system_id: the host's system ID in GetID; 0 for the usual 0x0002
 + * @info_cmd: the command tristar_idbus_accessory_info() last sent, or 0
   *
   * The caller serializes all use of one instance with the other users of the
   * Tristar.
-@@ -40,6 +41,7 @@ struct tristar_idbus {
+@@ -42,6 +43,7 @@ struct tristar_idbus {
  	u8 last_ctrl;
  	u8 last_event;
  	u16 system_id;

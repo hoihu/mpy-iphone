@@ -1,7 +1,7 @@
-From 064dc1d00def506f9b85f7c262a2b528dcfa9a58 Mon Sep 17 00:00:00 2001
+From 26ce5ab5d8a4d729f54a11a5e2c05fe60a6ec3da Mon Sep 17 00:00:00 2001
 From: Tom Ballard <tom.ballard08@googlemail.com>
 Date: Wed, 2 Dec 2026 07:14:48 +0000
-Subject: [PATCH 03/13] arm64: dts: apple: t7000: enable HSIC1 PHY, EHCI2, and
+Subject: [PATCH] arm64: dts: apple: t7000: enable HSIC1 PHY, EHCI2, and
  baseband on iPhone 6
 
 Describe the T7000 HSIC1 PHY and EHCI2 host controller inside the USB
@@ -10,32 +10,33 @@ and describe the internal MDM9625M baseband control GPIOs.
 
 Assisted-by: LLM
 ---
- arch/arm64/boot/dts/apple/t7000-6.dtsi | 38 ++++++++++++++++++++++++--
+ arch/arm64/boot/dts/apple/t7000-6.dtsi | 38 +++++++++++++++++++++++---
  arch/arm64/boot/dts/apple/t7000.dtsi   | 12 +++++++-
- 2 files changed, 47 insertions(+), 3 deletions(-)
+ 2 files changed, 45 insertions(+), 5 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/apple/t7000-6.dtsi b/arch/arm64/boot/dts/apple/t7000-6.dtsi
-index c8af8e51b..49010c1d5 100644
+index 3ad067559..13c2c11d0 100644
 --- a/arch/arm64/boot/dts/apple/t7000-6.dtsi
 +++ b/arch/arm64/boot/dts/apple/t7000-6.dtsi
-@@ -211,8 +211,12 @@ pmu_gpio: gpio {
- 			compatible = "apple,d2186-pmic-gpio";
+@@ -213,11 +213,11 @@
  			gpio-controller;
  			#gpio-cells = <2>;
--			/* Only Bluetooth (8) and Wi-Fi (10) REG_ON are used; the others stay as iBoot left them. */
--			gpio-reserved-ranges = <0 8>, <9 1>, <11 10>;
-+			/*
-+			 * Unreserved: baseband PMU_EXTON (1), BB_ON (2),
-+			 * Bluetooth REG_ON (8), Wi-Fi REG_ON (10), BB_LDO (14).
-+			 * All others stay as iBoot left them.
-+			 */
-+			gpio-reserved-ranges = <0 1>, <3 5>, <9 1>, <11 3>, <15 6>;
+ 			/*
+-			 * Lines 5, 8 and 10 are the M8 reset and the Bluetooth
+-			 * and Wi-Fi REG_ON; the reserved ones stay as iBoot
+-			 * left them.
++			 * Unreserved: baseband PMU_EXTON (1), BB_ON (2), the M8
++			 * reset (5), Bluetooth REG_ON (8), Wi-Fi REG_ON (10),
++			 * BB_LDO (14). All others stay as iBoot left them.
+ 			 */
+-			gpio-reserved-ranges = <0 5>, <6 2>, <9 1>, <11 10>;
++			gpio-reserved-ranges = <0 1>, <3 2>, <6 2>, <9 1>, <11 3>, <15 6>;
  		};
  
- 		/* Rear camera autofocus VCM LDO (ADT isp function-focus_ldo, pmuL(0x413)). */
-@@ -403,3 +407,33 @@ &dart_isp {
- &mcc {
- 	apple,power-config = <0x15>;
+ 		/* The M8 motion coprocessor's supplies, see &serial8. */
+@@ -447,3 +447,33 @@
+ 		reset-gpios = <&pmu_gpio 5 GPIO_ACTIVE_LOW>;
+ 	};
  };
 +
 +/*
@@ -68,10 +69,10 @@ index c8af8e51b..49010c1d5 100644
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/apple/t7000.dtsi b/arch/arm64/boot/dts/apple/t7000.dtsi
-index 04526a2ce..1446dcfda 100644
+index f177e8af9..6641874b7 100644
 --- a/arch/arm64/boot/dts/apple/t7000.dtsi
 +++ b/arch/arm64/boot/dts/apple/t7000.dtsi
-@@ -673,14 +673,24 @@ ehci1: usb-ehci@20c400000 {
+@@ -710,14 +710,24 @@
  				interrupts = <AIC_IRQ 185 IRQ_TYPE_LEVEL_HIGH>;
  				power-domains = <&ps_usb2host1>;
  			};
@@ -96,7 +97,7 @@ index 04526a2ce..1446dcfda 100644
 -#endif
  		};
  
- 		pmgr: power-management@20e000000 {
+ 		/*
 -- 
 2.50.1 (Apple Git-155)
 
