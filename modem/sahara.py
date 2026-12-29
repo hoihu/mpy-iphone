@@ -53,6 +53,9 @@ for a in sys.argv[1:]:
         a3 = a[5:]
 
 f = open(dev, "r+b")
+# The modem says HELLO as soon as the port is open. Until setraw() Linux echoes
+# it back, and now and then that garbles the start: status 1 (invalid command)
+# at once, or half a HELLO. Only a power cycle helps; modem-up does that.
 saved = termios.tcgetattr(f.fileno())
 termios.setraw(f.fileno())
 poller = select.poll()
@@ -90,7 +93,7 @@ def read_exact(n, timeout):
     while len(out) < n:
         if not poller.poll(timeout):
             raise OSError("timeout after %d of %d bytes" % (len(out), n))
-        out += f.read(n - len(out))
+        out += f.read(1)    # read(n) would wait for all n, whatever the timeout
     return out
 
 
@@ -125,9 +128,11 @@ def poke():
 
 
 def run(timeout=int(os.getenv("SAHARA_TIMEOUT") or 60000)):
+    wait = min(timeout, 5000)       # for the first HELLO, which comes at once
     while True:
-        cmd, ln = struct.unpack("<II", read_exact(8, timeout))
-        body = read_exact(ln - 8, timeout) if ln > 8 else b""
+        cmd, ln = struct.unpack("<II", read_exact(8, wait))
+        body = read_exact(ln - 8, wait) if ln > 8 else b""
+        wait = timeout
         if cmd == HELLO:
             version, compat, maxlen, mode = struct.unpack_from("<IIII", body)
             log("HELLO version=%d max_cmd=%d mode=%#x" % (version, maxlen, mode))

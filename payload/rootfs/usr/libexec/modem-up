@@ -105,6 +105,17 @@ rblob=
 for b in /run/restoresbl1.blob /data/secrets/restoresbl1.blob "$image/restoresbl1.blob"; do [ -f "$b" ] && { rblob=$b; break; }; done
 [ -n "$rblob" ] && [ -f "$fw/restoresbl1.mbn" ] && micropython "$share/personalize.py" "$fw/restoresbl1.mbn" "$rblob" || true
 
+# About one start in ten is garbled (sahara.py says why) and the next one is
+# fine, so try again before believing that the SFP needs an update.
+normal_sbl1() {
+    n=1
+    until power_sahara && SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit"; do
+        echo "modem-up: modem start failed ($n)"
+        [ "$n" -lt 4 ] || return 1
+        n=$((n + 1))
+    done
+}
+
 boot_modem() {
     if [ -e /dev/cdc-wdm0 ] && grep -q '^powered=1' "$BB/status" 2>/dev/null && grep -q '^reset_det=in=0' "$BB/status" 2>/dev/null; then
         echo "modem-up: modem already online (/dev/cdc-wdm0)"
@@ -116,8 +127,7 @@ boot_modem() {
         SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
     fi
-    power_sahara || return 1
-    if ! SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit"; then
+    if ! normal_sbl1; then
         [ -n "$tss" ] && [ -f "$fw/restoresbl1.mbn" ] || return 1
         echo "modem-up: normal sbl1 failed; updating SFP via restoresbl1 + TSS and retrying"
         power_sahara || return 1
@@ -143,19 +153,11 @@ boot_modem() {
 }
 
 gps "modem booting"
-# Now and then the modem does not answer, or turns its first file down, and
-# starts on the next try. With a TSS request a failed try reprograms the SFP:
-# do not repeat that.
-tries=0
-until boot_modem; do
-    tries=$((tries + 1))
-    echo "modem-up: modem boot failed ($tries)"
-    if [ -n "$tss" ] || [ "$tries" -ge 4 ]; then
-        gps "modem boot failed"
-        exit 1
-    fi
-    sleep 2
-done
+if ! boot_modem; then
+    echo "modem-up: modem boot failed"
+    gps "modem boot failed"
+    exit 1
+fi
 [ "${1:-}" = boot ] && exit 0
 
 # Keep the GPS daemon running, and take the modem down and up again around
