@@ -1,0 +1,98 @@
+From 1140108b930ada808476fb1bd48c9e06f274b682 Mon Sep 17 00:00:00 2001
+From: ricktav <82380971+ricktav@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:23:40 +0000
+Subject: [PATCH 17/18] power: supply, usb: roles: apple: Accept the A7/A8
+ Tristar revision 0x89
+
+The iPhone 6 Plus (N56) Tristar reads 0x89 in its revision register
+(0x0f), and so does the iPad mini 2's (J85). The ID-bus and role-switch
+code accepts only 0x8a, so every status poll returns -ENODEV, the
+accessory policy never sees a plug and the Lightning camera adapter
+stays dark, with nothing logged, although the status register reads
+0xa0 (plug present) with the adapter in.
+
+Accept 0x89 as well. On the N56 it takes the 0x8a encoding unchanged:
+the adapter identifies as 11 f0, the ACC route and accessory power come
+up and a mouse works behind the adapter's hub.
+
+Signed-off-by: ricktav <82380971+ricktav@users.noreply.github.com>
+Assisted-by: LLM
+(cherry picked from commit 22649fd2e86f15d8fd5ebff7bb65c86acc9f402d)
+---
+ drivers/power/supply/apple_tristar_idbus.c | 16 +++++++++++++---
+ drivers/usb/roles/apple-s8000-usb-role.c   |  9 +++++++--
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/apple_tristar_idbus.c b/drivers/power/supply/apple_tristar_idbus.c
+index 5dee9a101..d3888d152 100644
+--- a/drivers/power/supply/apple_tristar_idbus.c
++++ b/drivers/power/supply/apple_tristar_idbus.c
+@@ -49,8 +49,18 @@
+ #define TRISTAR_IDBUS_REG_TX_END	0x60
+ #define TRISTAR_IDBUS_REG_GO		0x61
+ #define TRISTAR_IDBUS_TX_PREPARE	0x01
+-/* The revision whose ID-bus engine this file drives */
++/*
++ * The revisions whose ID-bus engine this file drives: 0x8a (iPhone 6s, iPhone
++ * SE, iPhone 7) and 0x89 (iPhone 6 Plus, iPad mini 2).
++ */
+ #define TRISTAR_IDBUS_CBTL1610_REV	0x8a
++#define TRISTAR_IDBUS_CBTL1610_REV_A8	0x89
++
++static bool tristar_idbus_known_revision(int rev)
++{
++	return rev == TRISTAR_IDBUS_CBTL1610_REV ||
++	       rev == TRISTAR_IDBUS_CBTL1610_REV_A8;
++}
+ 
+ #define TRISTAR_IDBUS_EV_RESET		0x04
+ #define TRISTAR_IDBUS_EV_DIGITAL_ID	0x08
+@@ -275,7 +285,7 @@ static int tristar_idbus_check_revision(struct tristar_idbus *ib)
+ 
+ 	if (ret < 0)
+ 		return ret;
+-	return ret == TRISTAR_IDBUS_CBTL1610_REV ? 0 : -ENODEV;
++	return tristar_idbus_known_revision(ret) ? 0 : -ENODEV;
+ }
+ 
+ /* ---- Transfers ---- */
+@@ -446,7 +456,7 @@ int tristar_idbus_status(struct tristar_idbus *ib)
+ 
+ 	if (ret < 0)
+ 		return ret;
+-	if (ret != TRISTAR_IDBUS_CBTL1610_REV)
++	if (!tristar_idbus_known_revision(ret))
+ 		return -ENODEV;
+ 	return tristar_idbus_reg_read(ib->client, TRISTAR_IDBUS_REG_STATUS);
+ }
+diff --git a/drivers/usb/roles/apple-s8000-usb-role.c b/drivers/usb/roles/apple-s8000-usb-role.c
+index c4d47f9c7..1e6960a8b 100644
+--- a/drivers/usb/roles/apple-s8000-usb-role.c
++++ b/drivers/usb/roles/apple-s8000-usb-role.c
+@@ -146,8 +146,12 @@ static const struct of_device_id apple_usb_role_pmic_match[] = {
+ #define TRISTAR_ACC_CTRL		0x02
+ #define TRISTAR_STATUS			0x0c
+ #define TRISTAR_REVISION		0x0f
+-/* The revision whose ACC and route encoding is implemented here. */
++/*
++ * The revisions whose ACC and route encoding is implemented here: 0x8a, and
++ * 0x89 on the A7 and A8 boards, which uses the same registers.
++ */
+ #define TRISTAR_CBTL1610_REVISION	0x8a
++#define TRISTAR_CBTL1610_REVISION_A8	0x89
+ #define TRISTAR_ROUTE_SETTLE_MS		5
+ /* How long host entry waits for a controller whose PHY driver is still loading */
+ #define APPLE_USB_ROLE_BIND_MS		5000
+@@ -321,7 +325,8 @@ static int apple_usb_role_acc_config(struct apple_usb_role *ur)
+ 	ret = apple_usb_role_tristar_read(ur, TRISTAR_REVISION);
+ 	if (ret < 0)
+ 		return ret;
+-	if (ret != TRISTAR_CBTL1610_REVISION)
++	if (ret != TRISTAR_CBTL1610_REVISION &&
++	    ret != TRISTAR_CBTL1610_REVISION_A8)
+ 		return -ENODEV;
+ 	status = apple_usb_role_tristar_read(ur, TRISTAR_STATUS);
+ 	if (status < 0)
+-- 
+2.50.1 (Apple Git-155)
+

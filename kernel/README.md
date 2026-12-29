@@ -44,6 +44,14 @@ Orchard's apple-4k kernel (OrchardLinux/linux `b2dfb67a1`, its `main` of
   so that a frame is drawn where the panel is not reading and the page turned
   at its next refresh (`micropython/modules/fbdev/pages.c`). `fbdev` runs
   without it too: it then waits for the refresh and copies.
+- `0017` and `0018`, USB host mode through a Lightning to USB camera adapter:
+  Orchard's fix (linux#550, merged a day after our base) for the revision the
+  iPhone 6's Lightning port chip reports, 0x89, without which the adapter is
+  silently ignored; and log lines, once per plug, with the accessory's digital
+  ID and the step at which an adapter is turned away, to tell why a
+  third-party one does not work (`dmesg | grep -E 'accessory|camera adapter'`).
+  Only the kernel image changes. Drop `0017` when the base moves past
+  2026-12-21.
 
 GPL-2.0, as the kernel.
 

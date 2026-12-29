@@ -105,6 +105,8 @@ camera driver, among much else.
 - `0013` ours: modules the phone never loads left out, for the 20 MB limit.
 - `0014`–`0015` ours: the `rmnet` driver, and DTR, for mobile data.
 - `0016` ours: `/dev/fb0` has room for two screens, to turn pages without tearing.
+- `0017` Orchard's fix that lets the iPhone 6 be a USB host through a camera
+  adapter; `0018` ours: the kernel log says what is plugged into the port.
 
 Details: `kernel/README.md`, `modem/README.md`.
 
