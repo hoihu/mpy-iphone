@@ -12,8 +12,11 @@ KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
 # The camera ISP's firmware, fetched by tools/camera-fw.sh (shared by all
 # checkouts of this repository).
 CAMERA_FW=${CAMERA_FW:-$HOME/Library/Caches/mpy-iphone/isp-s5l8960x.bin}
+# A kernel that tools/kernel-build.sh has built already goes in as it is, when
+# KERNEL_OUT names it (tools/provision.sh does that).
 kernel_args() {
-    if [ -e "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
+    if [ -n "${KERNEL_OUT:-}" ]; then echo --kernel-dir "$KERNEL_OUT"
+    elif [ -e "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
 }
 
 # How to reach the running phone:
@@ -46,6 +49,17 @@ phone_push() {
     usb) "$ORCHARD" push "$1" "$2" >/dev/null ;;
     wifi) "$ORCHARD" push --host "$MPY_HOST" --ram "$1" "$2" >/dev/null ;;
     serial) "$ORCHARD" push --serial "$1" "$2" >/dev/null ;;
+    *) echo "unknown MPY_TRANSPORT=$MPY_TRANSPORT" >&2; return 2 ;;
+    esac
+}
+
+# phone_pull REMOTE LOCAL (over serial at most 16 MiB)
+phone_pull() {
+    pick_transport
+    case "$MPY_TRANSPORT" in
+    usb) "$ORCHARD" pull "$1" "$2" >/dev/null ;;
+    wifi) "$ORCHARD" pull --host "$MPY_HOST" --ram "$1" "$2" >/dev/null ;;
+    serial) "$ORCHARD" pull --serial "$1" "$2" >/dev/null ;;
     *) echo "unknown MPY_TRANSPORT=$MPY_TRANSPORT" >&2; return 2 ;;
     esac
 }

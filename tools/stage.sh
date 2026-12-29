@@ -21,10 +21,12 @@ if [ -x "$repo/build/n61-sahara" ]; then
     install -m 755 "$repo/modem/n61-baseband-boot" "$root/usr/libexec/"
     mkdir -p "$root/usr/share/mpy-modem"
     cp "$repo"/modem/*.py "$repo"/modem/*.json "$root/usr/share/mpy-modem/"
-    # per-device files from Apple (tools/modem/bbticket.py), git-ignored
+    # per-device files from Apple (tools/modem/bbticket.py), git-ignored. They
+    # fit one phone only: UNIT_SECRETS= (empty) leaves them out of the image.
+    unit_secrets=${UNIT_SECRETS-$repo/secrets}
     for f in bbticket.der sbl1.blob tss-request.plist; do
-        if [ -f "$repo/secrets/$f" ]; then
-            install -m 600 "$repo/secrets/$f" "$root/usr/share/mpy-modem/$f"
+        if [ -n "$unit_secrets" ] && [ -f "$unit_secrets/$f" ]; then
+            install -m 600 "$unit_secrets/$f" "$root/usr/share/mpy-modem/$f"
         else
             rm -f "$root/usr/share/mpy-modem/$f"
         fi

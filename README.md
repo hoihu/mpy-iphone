@@ -21,9 +21,39 @@ DFU (USB) ─► gaster (checkm8) ─► patched iBSS / iBEC ─► m1n1
 
 | Partition | Format | Role |
 |---|---|---|
-| `asp0n1p1` | APFS | Apple's boot container, untouched |
+| `asp0n1p1` | APFS | Apple's boot container, untouched; a phone set up by `tools/provision.sh` has none |
 | `asp0n1p2` | FAT32 | Kernel, initrd, device tree, boot entry (read-only after install) |
 | `asp0n1p3` | ext4 | `/data` (56.5 GB): modem firmware, secrets, app data under `/data/var` |
+
+## A new phone
+
+`tools/provision.sh` takes an iPhone 6 (n61, no other model) from iOS to
+mpy-iphone. **It erases iOS and everything on the phone.** Connect that one
+phone, run the script, and put the phone in DFU mode when it says so: once at
+the start, once for the first start from flash.
+
+```sh
+tools/wifi.sh SSID_FILE PASSWORD_FILE   # once: Wi-Fi settings for every phone
+tools/provision.sh                      # asks for the serial number before erasing
+```
+
+1. Builds what is missing: kernel, MicroPython, system, partitioning tools.
+2. Starts Linux from RAM; nothing is written yet.
+3. Saves what only this phone has (modem calibration and firmware, partition
+   table) to `~/iPhone6-modem-files-ECID` and checks the copy. Without it the
+   phone would never have GPS or mobile data again, so the script stops if a
+   file is missing. Keep the folder, and keep it private.
+4. Erases, partitions, installs the modem files, Wi-Fi settings, the apps that
+   have a release, and the boot files; reads the boot files back.
+5. Starts the phone from its own flash and checks storage and Wi-Fi.
+
+Run it again if it was interrupted: it goes on where it was. On a phone that
+has mpy-iphone it keeps the data and renews the system. `--help` lists the
+options, among them `--yes` (does not ask) and `--apps`.
+
+A boot partition must be of type `BC13C2FF-…`, and the partition named by
+`root=PARTUUID=` of type `B921B045-…` (arm64 root), or `m1n1` refuses to start
+the phone.
 
 ## Hardware: who drives what
 
@@ -396,10 +426,13 @@ tools/shell.sh 'CMD'       # run a command on the phone (no argument: SSH shell)
 tools/screenshot.sh        # the phone's screen to build/phone-screen.png
 tools/sim.sh               # render the app without a phone: build/screen.png
 tools/sim.sh tools/sim/tour.txt   # play a script of taps, swipes and buttons: pictures in build/sim/
+tools/provision.sh         # a new iPhone 6, from iOS to mpy-iphone (erases it)
 tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
+tools/kernel-build.sh      # build that kernel from the patches, into build/kernel (3 min)
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
+tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 ```
@@ -524,6 +557,8 @@ MIT (`LICENSE`), except for what is not ours to license:
   Ballard's.
 - `modem/n61-sahara.c`, `modem/n61-qmi-probe.c` and `modem/n61-baseband-boot`
   come unchanged from tcballard/omarchy-a, whose licence applies.
+- `tools/provision/apfs*`: GPL-2.0 (`LICENSE` beside them), the APFS reader of
+  Yojx21/cellular-mav10 with fixes.
 - `micropython/patches/`: MicroPython's MIT licence.
 - `micropython/modules/fbdev/fonts_data.h` holds glyphs drawn from Nunito Sans
   (SIL Open Font License) and DejaVu Sans Mono (Bitstream Vera licence); see

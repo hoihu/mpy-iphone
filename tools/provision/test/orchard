@@ -1,0 +1,36 @@
+#!/bin/bash
+# Stands in for `orchard` in tools/test-provision.sh: the "phone" is the
+# container $BOX, and the file $FAKE/mode says what the cable shows.
+set -euo pipefail
+cmd=$1; shift
+mode=$(cat "$FAKE/mode")
+echo "$cmd $*" >>"$FAKE/calls"
+args=()
+while [ $# -gt 0 ]; do case "$1" in --serial | --) ;; *) args+=("$1") ;; esac; shift; done
+set -- ${args[@]+"${args[@]}"}
+case "$cmd" in
+devices)
+    one='{"mode":"'$mode'","board":"'$(cat "$FAKE/board")'","ecid":"'$(cat "$FAKE/ecid")'","location":"0x1"}'
+    case "$mode" in
+    none) echo '{"devices":[]}' ;;
+    two) echo '{"devices":['"$one,$one"']}' ;;
+    *) echo '{"devices":['"$one"']}' ;;
+    esac ;;
+build) ;;
+run) echo linux >"$FAKE/mode" ;;                    # Linux from RAM
+launch)                                             # Linux from flash
+    podman exec -e PATH=/bb "$BOX" /bb/sh /fake/boot.sh || { echo "Nothing to start on this iPhone"; exit 6; }
+    echo linux >"$FAKE/mode" ;;
+push)
+    [ "$(stat -f %z "$1")" -le 16777216 ] || { echo "over 16 MiB"; exit 1; }
+    podman cp "$1" "$BOX:$2" ;;
+pull) podman cp "$BOX:$1" "$2" ;;
+exec)
+    [ "$mode" = linux ] || exit 1
+    shift                                           # sh
+    # shutting the container down would take the disk along
+    podman exec "$BOX" sh -c "sed -e 's#/proc/cmdline#/fake/cmdline#g; s#poweroff -f#:#' $1 >/run/cmd.x"
+    if podman exec "$BOX" grep -q '; :) >/dev/null' /run/cmd.x; then echo dfu >"$FAKE/mode"; fi
+    podman exec -e PATH=/bb -e DT=/fake/dt "$BOX" /bb/sh /run/cmd.x ;;
+*) echo "test: orchard $cmd?" >&2; exit 2 ;;
+esac

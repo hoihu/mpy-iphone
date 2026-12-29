@@ -42,7 +42,7 @@ fetch() {       # fetch NAME VERSION: a release, to build/apps/NAME
     named "$1"
     local t; t=$(mktemp -d)
     echo "$1 $2: fetching the release"
-    curl -fL --progress-bar -o "$t/p.tar.gz" "$(releases)/download/$1-v$2/$1-$2.tar.gz" || die "there is no release $1-v$2"
+    curl -fL $([ -t 2 ] && echo --progress-bar || echo -sS) -o "$t/p.tar.gz" "$(releases)/download/$1-v$2/$1-$2.tar.gz" || die "there is no release $1-v$2"
     rm -rf "${PKG:?}/${1:?}"; mkdir -p "$PKG"
     tar -xzf "$t/p.tar.gz" -C "$PKG"; rm -rf "${t:?}"
     (cd "$PKG/$1" && while read -r m f; do [ "$(openssl md5 -r "$f" | cut -d' ' -f1)" = "$m" ] || exit 1; done <files.md5) || die "$1: a file is damaged"

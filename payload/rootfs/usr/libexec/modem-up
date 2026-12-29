@@ -53,6 +53,11 @@ if [ "$(cat /run/storage.state 2>/dev/null)" = ready ] && [ -d /data/firmware/ma
     fw=/data/firmware/mav10
 fi
 
+# A phone set up by tools/provision.sh has the ticket and firmware its own iOS
+# had. What the image carries was made for another phone: leave it alone.
+image=$share
+[ ! -e "$unit/from-ios" ] || image=/nonexistent
+
 wait_path() {
     i=0
     while [ "$i" -lt "$2" ]; do [ -e "$1" ] && return 0; sleep 0.2; i=$((i + 1)); done
@@ -75,9 +80,9 @@ power_sahara() {
 for mod in apple-baseband qcserial qmi_wwan; do modprobe "$mod" 2>/dev/null || true; done
 
 ticket=
-for t in /run/bbticket.der /data/secrets/bbticket.der "$share/bbticket.der" "$fw/bbticket.der"; do [ -f "$t" ] && { ticket=$t; break; }; done
+for t in /run/bbticket.der /data/secrets/bbticket.der "$image/bbticket.der" "$fw/bbticket.der"; do [ -f "$t" ] && { ticket=$t; break; }; done
 tss=
-for t in /run/tss-request.plist /data/secrets/tss-request.plist "$share/tss-request.plist"; do [ -f "$t" ] && { tss=$t; break; }; done
+for t in /run/tss-request.plist /data/secrets/tss-request.plist "$image/tss-request.plist"; do [ -f "$t" ] && { tss=$t; break; }; done
 if [ -z "$ticket" ] && [ -z "$tss" ]; then echo "modem-up: no bbticket.der or tss-request.plist"; gps "no ticket"; exit 0; fi
 
 while [ ! -f "$fw/sbl1.mbn" ]; do
@@ -92,12 +97,12 @@ done
 [ -n "$ticket" ] && [ "$ticket" != "$fw/bbticket.der" ] && cp "$ticket" "$fw/bbticket.der"
 
 blob=
-for b in /run/sbl1.blob /data/secrets/sbl1.blob "$share/sbl1.blob"; do [ -f "$b" ] && { blob=$b; break; }; done
+for b in /run/sbl1.blob /data/secrets/sbl1.blob "$image/sbl1.blob"; do [ -f "$b" ] && { blob=$b; break; }; done
 if [ -n "$blob" ]; then
     micropython "$share/personalize.py" "$fw/sbl1.mbn" "$blob" || { echo "modem-up: sbl1 not personalized"; gps "no sbl1 signature"; exit 1; }
 fi
 rblob=
-for b in /run/restoresbl1.blob /data/secrets/restoresbl1.blob "$share/restoresbl1.blob"; do [ -f "$b" ] && { rblob=$b; break; }; done
+for b in /run/restoresbl1.blob /data/secrets/restoresbl1.blob "$image/restoresbl1.blob"; do [ -f "$b" ] && { rblob=$b; break; }; done
 [ -n "$rblob" ] && [ -f "$fw/restoresbl1.mbn" ] && micropython "$share/personalize.py" "$fw/restoresbl1.mbn" "$rblob" || true
 
 boot_modem() {
@@ -138,11 +143,19 @@ boot_modem() {
 }
 
 gps "modem booting"
-if ! boot_modem; then
-    echo "modem-up: modem boot failed"
-    gps "modem boot failed"
-    exit 1
-fi
+# Now and then the modem does not answer, or turns its first file down, and
+# starts on the next try. With a TSS request a failed try reprograms the SFP:
+# do not repeat that.
+tries=0
+until boot_modem; do
+    tries=$((tries + 1))
+    echo "modem-up: modem boot failed ($tries)"
+    if [ -n "$tss" ] || [ "$tries" -ge 4 ]; then
+        gps "modem boot failed"
+        exit 1
+    fi
+    sleep 2
+done
 [ "${1:-}" = boot ] && exit 0
 
 # Keep the GPS daemon running, and take the modem down and up again around
