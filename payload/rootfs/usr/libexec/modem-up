@@ -135,6 +135,12 @@ boot_modem() {
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
         power_sahara || return 1
         SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" || return 1
+        # The modem takes only this ticket from now on. Keep it where the next
+        # start looks first, or that one would bring the old ticket back.
+        if [ -d /data/secrets ] && ! cmp -s "$fw/bbticket.der" /data/secrets/bbticket.der; then
+            cp "$fw/bbticket.der" /data/secrets/bbticket.new && chmod 600 /data/secrets/bbticket.new \
+                && mv /data/secrets/bbticket.new /data/secrets/bbticket.der && sync
+        fi
     fi
     i=0
     while [ "$i" -lt 75 ]; do

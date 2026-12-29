@@ -36,6 +36,9 @@ Working end-to-end on this iPhone 6:
     own, or empty 40-byte MBN headers, see below), `bbcfg.mbn`, `acdb.mbn`, `mba.mbn`,
     `qdsp6sw.mbn` (46 MB), `dsp3.mbn`, and `apps.mbn`, and returns
     `DONE_RESP complete`.
+  - From then on the modem takes only that ticket: with an older one normal
+    `sbl1` goes silent after `0xA3`. `modem-up` then asks Apple for a new one,
+    which needs Wi-Fi, and keeps it in `/data/secrets/bbticket.der`.
 - **AMSS / QMI online**: after `reset_det` drops to 0 and EHCI2 re-enumerates
   with the `hsic_ready`/`host_ready` handshake, `05c6:9011` appears with
   `/dev/cdc-wdm0` and `wwan0`. QMI services available: `WDS`, `DMS`
