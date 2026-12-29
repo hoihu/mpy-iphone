@@ -378,6 +378,7 @@ tools/app.sh install pyramid@1.0.0   # a release: nothing to build
 | Package | |
 |---|---|
 | `pyramid` | Lost Pyramid: a labyrinth in 3D, on the GPU |
+| `bramble` | Bramble Deep: from the wood down through a mine, eight levels in one big world |
 | `highroad` | High Road: mountain driving in 3D, on the GPU |
 | `nebula` | Nebula Strike: a shooter with a story |
 | `prism` | Prism Break: a breakout, sixteen levels |
