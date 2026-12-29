@@ -136,7 +136,11 @@ with motion.Stream("accel", hz=10) as s:
 check("with: buffer off at the end", get(d1 + "/buffer0/enable"), "0")
 
 # Fusion: a phone in the earth's field (40 uT, 63 degrees down), with magnets of
-# its own ten times as strong, and a gyroscope that reads 3 degrees/s at rest
+# its own ten times as strong, and a gyroscope that reads a few degrees/s at rest
+MAGNETS = (-12, 46, -445)
+REST = (3, -0.5, 1)
+
+
 def near(a, b, by):
     return abs((a - b + 180) % 360 - 180) <= by
 
@@ -153,49 +157,105 @@ def pose(heading, pitch, roll):
     return rows
 
 
-MAGNETS = (-12, 46, -445)
+class Hand:
+    """Moves a made-up phone, and tells a Fusion what its sensors read. Its
+    gyroscope is worked out from the movement itself."""
+
+    def __init__(self, f, *at):
+        self.f, self.at, self.t, self.now = f, at, 0, pose(*at)
+
+    def sample(self, at, extra=(0, 0, 0), compass=True):
+        last, self.now, self.at = self.now, pose(*at), at
+        w = [0, 0, 0]           # the world turns the other way, seen from the phone
+        for a, b in zip(self.now, last):
+            for k in range(3):
+                w[k] += a[k - 2] * b[k - 1] - a[k - 1] * b[k - 2]
+        n = math.sqrt(sum(v * v for v in w)) / 2        # the sine of the angle
+        k = math.asin(min(1, n)) / n / 0.04 * 180 / math.pi if n > 1e-9 else 0
+        self.t += 20000
+        _, north, up = self.now
+        self.f.feed([(self.t,) + up],
+                    [(self.t,) + tuple(v * k + b for v, b in zip(w, REST))],
+                    [(self.t,) + tuple(18.2 * a - 35.6 * b + c + d
+                                       for a, b, c, d in zip(north, up, MAGNETS, extra))] if compass else ())
+
+    def error(self):
+        """Degrees between the attitude found and the true one."""
+        return max(math.acos(max(-1, min(1, sum(a * b for a, b in zip(self.f.to_phone(e), t))))) * 180 / math.pi
+                   for e, t in zip(((1, 0, 0), (0, 1, 0), (0, 0, 1)), self.now))
+
+    def along(self, path, n, **how):
+        """n samples of path(i); returns the greatest error on the way."""
+        worst = 0
+        for i in range(n):
+            e = how["extra"](i) if "extra" in how else (0, 0, 0)
+            self.sample(path(i), e, how.get("compass", True))
+            worst = max(worst, self.error())
+        return worst
+
+    def go(self, *to, n=50, still=200, **how):
+        """To a pose in n samples, and stay there."""
+        a = self.at
+        self.along(lambda i: [x + (y - x) * (i + 1) / n for x, y in zip(a, to)], n, **how)
+        return self.along(lambda i: to, still, **how)
+
+
+def wave(i):
+    return i * 1.3, 60 * math.sin(i / 23), 80 * math.sin(i / 31)
+
+
+def magnet(i):          # a loudspeaker the phone moves around
+    return 110 * math.sin(i / 7), 70 * math.cos(i / 11), 90 * math.sin(i / 17)
+
+
 f = motion.Fusion()
-clock = 0
-
-
-def hold(heading, pitch, roll, n=1, turn=0.0, extra=(0, 0, 0)):
-    """n samples like that; turn is what the gyroscope sees around the vertical."""
-    global clock
-    for _ in range(n):
-        clock += 20000
-        _, north, up = pose(heading, pitch, roll)
-        field = [18.2 * a - 35.6 * b + c + d for a, b, c, d in zip(north, up, MAGNETS, extra)]
-        f.feed([(clock,) + up], [(clock,) + tuple(turn * u + b for u, b in zip(up, (3, -0.5, 0)))],
-               [(clock,) + tuple(field)])
-
-
-hold(0, 0, 0, 60)
+hand = Hand(f, 0, 0, 0)
+hand.along(lambda i: (0, 0, 0), 60)
 check("fusion: nothing known yet", [f.state, f.heading], ["learning", None])
-check("fusion: the gyroscope's rest", tuple(round(v, 1) for v in f.bias), (3, -0.5, 0))
-hold(0, 0, 0, extra=(300, 0, 80), n=1)       # past a loudspeaker
-for i in range(300):
-    hold(i * 7, 80 * math.sin(i / 11), 170 * math.sin(i / 17))
+check("fusion: the gyroscope's rest", tuple(round(v, 1) for v in f.bias), REST)
+hand.sample((0, 0, 0), (300, 0, 80))        # past a loudspeaker
+hand.along(wave, 600)
 check("fusion: magnets found", [f.state, f.progress], ["ok", 1.0])
 check("fusion: the right ones", max(abs(a - b) for a, b in zip(f.offset, MAGNETS)) < 1, True)
+check("fusion: the dip", abs(f.dip - 62.9) < 2, True)
 for h, p, r in ((0, 0, 0), (90, 0, 0), (225, 40, 0), (310, 85, 0), (45, 20, 30), (170, -20, -35)):
-    hold(h, p, r, 400)
-    check("fusion: heading %d, pitch %d, roll %d" % (h, p, r), near(f.heading, h, 2), True)
-hold(100, 0, 0, 400)
-before = f.turned
-for i in range(50):
-    hold(100 + 1.8 * i, 0, 0, turn=-90)      # clockwise, 90 degrees in a second
-check("fusion: heading follows a turn at once", near(f.heading, 190, 5), True)
-check("fusion: turned", near(f.turned - before, -90, 3), True)
-hold(190, 0, 0, 100, extra=(0, 60, 0))
+    hand.go(h, p, r)
+    check("fusion: heading %d, pitch %d, roll %d" % (h, p, r), near(f.heading, h, 1.5), True)
+    check("fusion: and the attitude", hand.error() < 1.5, True)
+hand.go(100, 0, 0)
+hand.go(190, 0, 0, n=15, still=0)           # 300 degrees a second
+check("fusion: heading follows a turn at once", near(f.heading, 190, 1.5), True)
+hand.go(0, 0, 0)
+check("fusion: follows, all axes", hand.along(wave, 500) < 1.5, True)
+v = f.to_phone(f.to_world((0.1, -0.7, 0.7)))
+check("fusion: there and back", v, (0.1, -0.7, 0.7))
+hand.go(0, 0, 0)
+check("fusion: 20 s near a magnet, on the gyroscope", hand.along(wave, 1000, extra=magnet) < 3, True)
+hand.go(190, 0, 0, still=60, extra=lambda i: (0, 60, 0))
 check("fusion: a magnet nearby", f.state, "disturbed")
-hold(190, 0, 0, 200)
-check("fusion: and gone", [f.state, near(f.heading, 190, 3)], ["ok", True])
-for i in range(300):                         # a magnetic case goes on
-    hold(i * 7, 80 * math.sin(i / 11), 170 * math.sin(i / 17), extra=(80, -40, 60))
-hold(75, 10, 0, 300, extra=(80, -40, 60))
+hand.go(190, 0, 0)
+check("fusion: and gone", [f.state, near(f.heading, 190, 1.5)], ["ok", True])
+# as strong as the earth's field, but the wrong way: a table with a magnet in it
+hand.go(190, 0, 0, extra=lambda i: (20, 0, 14))
+check("fusion: a field that dips wrong", [f.state, near(f.heading, 190, 5)], ["disturbed", True])
+# a door frame: a quarter weaker, and 20 degrees off north
+hand.go(190, 0, 0)
+frame = lambda i: tuple(-0.25 * a + 5 * b for a, b in zip([18.2 * a - 35.6 * b for a, b in zip(hand.now[1], hand.now[2])], hand.now[0]))
+check("fusion: 10 s at a door frame", [hand.go(190, 80, 0, still=500, extra=frame) < 3, max(abs(a - b) for a, b in zip(f.bias, REST)) < 0.45], [True, True])
+case = lambda i: (80, -40, 60)
+hand.go(0, 0, 0, extra=case)
+hand.along(wave, 700, extra=case)
+hand.go(75, 10, 0, extra=case)
 check("fusion: a magnetic case", [f.state, near(f.heading, 75, 3)], ["ok", True])
 f.relearn()
 check("fusion: relearn", [f.state, f.heading, f.progress], ["learning", None, 0.0])
+
+f = motion.Fusion()                         # never at rest
+f.offset, f.field, f.dip = list(MAGNETS), 40.0, 62.9
+hand = Hand(f, 0, 0, 0)
+hand.along(wave, 1500)
+check("fusion: the gyroscope's error, learned in motion",
+      max(abs(a - b) for a, b in zip(f.bias or f._guess, REST)) < 0.5, True)
 
 print("%d failed" % bad if bad else "all good")
 sys.exit(1 if bad else 0)

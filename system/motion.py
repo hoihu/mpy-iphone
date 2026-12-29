@@ -34,8 +34,17 @@
 #       o.heading       # degrees clockwise from magnetic north, or None
 #       o.up            # where up is, on the phone's axes: a steadier accel()
 #       o.rate          # gyro() less what it reads at rest
+#       o.q             # the whole attitude, a quaternion (w, x, y, z)
+#       o.to_world(v)   # a direction on the phone's axes as (east, north, up)
+#       o.to_phone(v)   # and back, e.g. where north is: o.to_phone((0, 1, 0))
 #       o.state         # "learning": turn the phone every way; "ok"; or
 #                       # "disturbed": something magnetic is near
+#
+# The gyroscope turns the attitude, at once and without noise; the accelerometer
+# pulls it level and the compass to the north, slowly, and what they keep having
+# to correct is the gyroscope's error, which is learned. Next to a magnet the
+# compass is left out, and heading stays None if that is so from the start.
+# Until heading is known, "north" is where the phone pointed at the start.
 #
 # heading is where the top edge points; for a phone that stands, where its back
 # points. The phone's magnets are found by turning it (progress goes to 1.0) and
@@ -274,18 +283,22 @@ class _Magnets:
 
     def reset(self):
         self.pts = []
+        self.ups = []
         self.count = 0
         self.progress = 0.0
 
-    def add(self, p):
-        """Take in a reading. (offset, field) when the fit is good, else None."""
+    def add(self, p, up=None):
+        """Take in a reading, and where up was. (offset, field, dip) when the fit
+        is good, else None."""
         if self.pts:
             q = self.pts[-1]
             if (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2 < self.STEP ** 2:
                 return None
             if len(self.pts) >= self.KEEP:
                 self.pts.pop(0)
+                self.ups.pop(0)
         self.pts.append(p)
+        self.ups.append(up)
         self.count += 1
         if len(self.pts) < 24 or self.count % 8:
             return None
@@ -298,7 +311,9 @@ class _Magnets:
             c, field, noise, sure = f
             if noise < 3 and sure < self.SURE and 15 < field < 90:
                 self.progress = 1.0
-                return c, field
+                dips = sorted([_dip((q[0] - c[0], q[1] - c[1], q[2] - c[2]), u, field)
+                               for q, u in zip(self.pts, self.ups) if u])
+                return c, field, dips[len(dips) // 2] if dips else None
             off = [abs(math.sqrt((q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2 + (q[2] - c[2]) ** 2) - field)
                    for q in pts]
             cut = sorted(off)[len(off) * 4 // 5]
@@ -356,24 +371,50 @@ def _sphere(pts):
     return (sol[0] + ox, sol[1] + oy, sol[2] + oz), field, noise, sure
 
 
+def _qmul(a, b):
+    aw, ax, ay, az = a
+    bw, bx, by, bz = b
+    return (aw * bw - ax * bx - ay * by - az * bz, aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw)
+
+
+def _qturn(x, y, z):
+    """The quaternion of a turn about (x, y, z), as many radians as it is long."""
+    a = math.sqrt(x * x + y * y + z * z)
+    k = math.sin(a / 2) / a if a > 1e-9 else 0.5
+    return math.cos(a / 2), x * k, y * k, z * k
+
+
+def _rotate(q, v):
+    w, x, y, z = q
+    a, b, c = v
+    tx, ty, tz = 2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)
+    return (a + w * tx + y * tz - z * ty, b + w * ty + z * tx - x * tz, c + w * tz + x * ty - y * tx)
+
+
 class Fusion:
     """The arithmetic of Orientation, fed with rows of (t_us, x, y, z)."""
-    WRONG = 0.35    # a field this much off the earth's is not the earth's
+    WRONG = 0.25    # a field this much off the earth's is not the earth's
+    DIP = 20.0      # nor is one that dips so many degrees more or less
 
     def __init__(self):
+        self.q = None           # turns the phone's axes to east, north, up
         self.up = None
         self.heading = None
         self.rate = (0.0, 0.0, 0.0)
-        self.turned = 0.0       # degrees counterclockwise around the vertical, ever
         self.offset = None      # what the phone's magnets add, uT
         self.field = None       # the strength of what is left
-        self.strength = None    # the same, now
+        self.dip = None         # and how far below the horizon it points, degrees
+        self.strength = None    # the strength now
         self.bias = None        # what the gyroscope reads at rest
         self.magnets = _Magnets()
         self._other = _Magnets()
+        self._off = 0.0         # how wrong the field has been lately, 1.0: too much
         self._t = None
         self._rest = None
         self._jump = True       # take the next heading as it is
+        self._sure = 0.0        # good compass readings that made the heading
+        self._still = None      # the gyroscope's error when it last lay still
 
     @property
     def progress(self):
@@ -383,24 +424,68 @@ class Fusion:
     def state(self):
         if not self.offset:
             return "learning"
-        if self.strength is not None and abs(self.strength - self.field) > self.WRONG * self.field:
-            return "disturbed"
-        return "ok"
+        return "disturbed" if self._off > 0.9 else "ok"
 
     def relearn(self):
         """Forget the phone's magnets and find them again."""
-        self.offset = self.field = self.strength = self.heading = None
+        self.offset = self.field = self.dip = self.strength = self.heading = None
         self.magnets.reset()
         self._other.reset()
+        self._off = 0.0
         self._jump = True
 
+    def to_world(self, v):
+        """A direction on the phone's axes, as (east, north, up)."""
+        return _rotate(self.q, v) if self.q else None
+
+    def to_phone(self, v):
+        """A direction (east, north, up), on the phone's axes."""
+        if self.q is None:
+            return None
+        w, x, y, z = self.q
+        return _rotate((w, -x, -y, -z), v)
+
     def feed(self, accel=(), gyro=(), compass=()):
-        for t, x, y, z in gyro:
-            self._gyro(t, x, y, z)
-        for t, x, y, z in accel:
-            self._accel(x, y, z)
-        for t, x, y, z in compass:
-            self._compass((x, y, z))
+        rows = [(r[0], 0, r) for r in gyro] + [(r[0], 1, r) for r in accel] + [(r[0], 2, r) for r in compass]
+        rows.sort(key=lambda r: r[0] * 4 + r[1])
+        for _, kind, (t, x, y, z) in rows:
+            if kind == 0:
+                self._gyro(t, x, y, z)
+            elif kind == 1:
+                self._accel(x, y, z)
+            else:
+                self._compass((x, y, z))
+        if self.q and self.offset and not self._jump:
+            self._head()
+
+    def _set(self, q):
+        n = math.sqrt(q[0] ** 2 + q[1] ** 2 + q[2] ** 2 + q[3] ** 2)
+        self.q = tuple([v / n for v in q])
+        self.up = self.to_phone((0, 0, 1))
+
+    def _head(self):
+        t, b = ahead(self.up)
+        e, n, _ = self.to_world((0, t, -b))
+        if e * e + n * n > 0.02:        # else it points up or down: no heading in that
+            self.heading = math.atan2(e, n) * 180 / math.pi % 360
+
+    def _learn(self, x, y, z, k):
+        """The other sensors had to turn the attitude by that (radians, on the
+        phone's axes): the gyroscope reads that much too little."""
+        k *= (0.05 if self.bias else 1.2) * 0.02 * 180 / math.pi
+        n = math.sqrt(x * x + y * y + z * z)
+        if n > 0.15:
+            k *= 0.15 / n           # that much is not the gyroscope's doing
+        b = self.bias or self._guess
+        b = [max(-10.0, min(10.0, v - k * d)) for v, d in zip(b, (x, y, z))]
+        if self.bias:
+            # held another way it changes by some tenths, no more
+            r = self._still
+            self.bias = [max(v - 0.4, min(v + 0.4, d)) for v, d in zip(r, b)] if r else b
+        else:
+            self._guess = b             # not yet worth remembering
+
+    _guess = (0.0, 0.0, 0.0)
 
     def _gyro(self, t, *g):
         # still for half a second: that is what it reads at rest
@@ -414,80 +499,102 @@ class Fusion:
             r[3][i] += g[i]
         if r[0] >= 25:
             if all(r[2][i] - r[1][i] < 0.8 and abs(r[3][i]) < 8 * r[0] for i in range(3)):
-                self.bias = [v / r[0] for v in r[3]]
+                self.bias = self._still = [v / r[0] for v in r[3]]
             self._rest = None
-        b = self.bias or (0.0, 0.0, 0.0)
+        b = self.bias or self._guess
         self.rate = w = (g[0] - b[0], g[1] - b[1], g[2] - b[2])
         dt = 0 if self._t is None else min(0.1, (t - self._t) / 1e6)
         self._t = t
-        u = self.up
-        if u is None or dt <= 0:
+        if self.q is None or dt <= 0:
             return
         k = dt * math.pi / 180
-        self._up(u[0] + k * (u[1] * w[2] - u[2] * w[1]),
-                 u[1] + k * (u[2] * w[0] - u[0] * w[2]),
-                 u[2] + k * (u[0] * w[1] - u[1] * w[0]))
-        yaw = (w[0] * u[0] + w[1] * u[1] + w[2] * u[2]) * dt
-        self.turned += yaw
-        if self.heading is not None:
-            self.heading = (self.heading - yaw) % 360
+        self._set(_qmul(self.q, _qturn(k * w[0], k * w[1], k * w[2])))
 
-    def _up(self, x, y, z):
-        n = math.sqrt(x * x + y * y + z * z)
-        if n > 1e-6:
-            self.up = (x / n, y / n, z / n)
+    def _calm(self):
+        """How far to trust the others, whose samples come a little late: less
+        the faster the phone turns."""
+        w = self.rate
+        return 1 / (1 + (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) / 8000)
 
     def _accel(self, x, y, z):
         n = math.sqrt(x * x + y * y + z * z)
         if n < 0.2:
             return              # falling
-        if self.up is None:
-            self._up(x, y, z)
+        x, y, z = x / n, y / n, z / n
+        if self.q is None:
+            # up is there; "ahead" is north, for now
+            c = math.sqrt(max(0.0, (1 + z) / 2))
+            q = (c, y / (2 * c), -x / (2 * c), 0.0) if c > 0.01 else (0.0, 1.0, 0.0, 0.0)
+            self._set(q)
+            t, b = ahead(self.up)
+            e, n, _ = self.to_world((0, t, -b))
+            self._set(_qmul(_qturn(0, 0, math.atan2(e, n)), self.q))
             return
-        k = 0.05 if 0.93 < n < 1.07 else 0.005      # a shaken phone: trust the gyroscope
+        k = (0.05 if 0.93 < n < 1.07 else 0.005) * self._calm()  # shaken: trust the gyroscope
         u = self.up
-        self._up(u[0] + k * (x / n - u[0]), u[1] + k * (y / n - u[1]), u[2] + k * (z / n - u[2]))
+        dx, dy, dz = y * u[2] - z * u[1], z * u[0] - x * u[2], x * u[1] - y * u[0]
+        self._set(_qmul(self.q, _qturn(k * dx, k * dy, k * dz)))
+        self._learn(dx, dy, dz, k / 0.05)
 
     def _compass(self, p):
-        off = 0.0       # how wrong the strength is, 1.0: too much
+        off = 0.0       # how wrong the field is, 1.0: too much
+        u = self.up
         if self.offset:
             o = self.offset
             m = (p[0] - o[0], p[1] - o[1], p[2] - o[2])
             now = math.sqrt(m[0] ** 2 + m[1] ** 2 + m[2] ** 2)
             self.strength = now if self.strength is None else self.strength + 0.1 * (now - self.strength)
             off = abs(now - self.field) / (self.WRONG * self.field)
-        if off < 1:
-            found = self.magnets.add(p)
+            if self.dip is not None and u and now > 1:
+                off = max(off, abs(_dip(m, u, now) - self.dip) / self.DIP)
+            self._off += 0.1 * (min(off, 3.0) - self._off)
+        if off < 1 and self._off < 0.9:
+            found = self.magnets.add(p, u)
             if found and self.offset:       # go along with small changes, slowly
                 self.offset = [a + 0.4 * (b - a) for a, b in zip(self.offset, found[0])]
                 self.field += 0.4 * (found[1] - self.field)
+                if found[2] is not None:
+                    self.dip = found[2] if self.dip is None else self.dip + 0.4 * (found[2] - self.dip)
+        elif off < 1:
+            return              # right by chance, among wrong ones
         else:
             # Something else is magnetic here. If it moves along with the phone
             # (a case, say), these readings make a sphere of their own.
-            found = self._other.add(p)
+            found = self._other.add(p, u)
         if found and (off >= 1 or not self.offset):
-            self.offset, self.field = found
+            self.offset, self.field, self.dip = found
             self.strength = None
+            self._off = 0.0
             if off >= 1:
                 self.magnets, self._other = self._other, self.magnets
             self._other.reset()
             self._jump = True
             return
-        if off >= 1 or not self.offset or self.up is None:
+        if off >= 1:
+            self._sure = max(0.0, self._sure - 0.1)
+        if off >= 1 or not self.offset or self.q is None:
             return
-        u = self.up
-        d = m[0] * u[0] + m[1] * u[1] + m[2] * u[2]
-        n = (m[0] - d * u[0], m[1] - d * u[1], m[2] - d * u[2])     # north, level
-        e = (n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0])
-        t, b = ahead(u)
-        x, y = t * n[1] - b * n[2], t * e[1] - b * e[2]
-        if x * x + y * y < 4:
+        e, n, _ = self.to_world(m)
+        if e * e + n * n < 25:
             return
-        h = math.atan2(y, x) * 180 / math.pi
-        if self.heading is None or self._jump:
-            self.heading, self._jump = h % 360, False
-        else:
-            self.heading = (self.heading + 0.04 * (1 - off) * ((h - self.heading + 180) % 360 - 180)) % 360
+        a = math.atan2(e, n)        # the field points that far east of our north
+        if self._jump:
+            self._jump = False
+            self._sure = 0.0
+            self._set(_qmul(_qturn(0, 0, a), self.q))
+            return
+        k = ((1 - off) * max(0.0, 1 - self._off)) ** 2 * self._calm()
+        self._sure = min(500.0, self._sure + k)
+        if abs(a) > 0.3:
+            self._sure *= 0.95      # one of the two is quite wrong: find out soon
+        self._set(_qmul(_qturn(0, 0, max(0.008, 0.04 / (1 + self._sure / 50)) * k * a), self.q))
+        self._learn(a * u[0], a * u[1], a * u[2], k)
+
+
+def _dip(m, up, n):
+    """How far below the horizon a field m of strength n points, in degrees."""
+    d = (m[0] * up[0] + m[1] * up[1] + m[2] * up[2]) / n
+    return -math.asin(max(-1.0, min(1.0, d))) * 180 / math.pi
 
 
 class Orientation(Fusion):
@@ -502,6 +609,7 @@ class Orientation(Fusion):
             with open(file) as f:
                 d = json.load(f)
             self.offset, self.field, self.bias = d["offset"], d["field"], d["bias"]
+            self.dip = d.get("dip")
         except (OSError, ValueError, KeyError, TypeError):
             pass
         self._saved = self.offset
@@ -528,7 +636,7 @@ class Orientation(Fusion):
         if self.offset and self.offset is not self._saved:
             try:
                 with open(self.file + ".tmp", "w") as f:
-                    json.dump({"offset": self.offset, "field": self.field, "bias": self.bias}, f)
+                    json.dump({"offset": self.offset, "field": self.field, "dip": self.dip, "bias": self.bias}, f)
                 os.rename(self.file + ".tmp", self.file)
                 self._saved = self.offset
             except OSError:

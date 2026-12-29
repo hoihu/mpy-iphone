@@ -237,12 +237,21 @@ with motion.Orientation() as o:
     while looking:
         o.update(50)                 # all three sensors' samples, waits up to 50 ms
         print(o.heading, o.up, o.rate)   # degrees from magnetic north; up; degrees per second
+        print(o.q)                       # the whole attitude, a quaternion (w, x, y, z)
+        o.to_world((0, 0, 1))            # where the glass faces, as (east, north, up)
+        o.to_phone((0, 1, 0))            # where north is, on the phone's axes
 ```
 
 - `heading` is None until the phone has been turned every way for some seconds
   (`o.state`, `o.progress`): its own magnets are ten times as strong as the
   earth's field at the compass, and are found that way. They are remembered in
   `/data/var/compass.json`.
+- The gyroscope turns the attitude, at once; the accelerometer and the compass
+  only correct it, slowly. What they keep correcting is the gyroscope's own
+  error (up to 3 degrees per second at rest), which is learned from that, also
+  while the phone moves. A field too strong, too weak or too steep to be the
+  earth's (`o.state == "disturbed"`: a table with a magnet in it, a steel door
+  frame) corrects nothing, and `heading` stays None if it began there.
 - A sensor is on while a `Stream` is open, or for 3 s after a single reading.
 - Each module's source starts with its full API (`micropython/modules/*/*.c`,
   `system/*.py`).
@@ -288,7 +297,8 @@ The apps:
   microphone levels, background recording to `/data/var/recordings`,
   playback.
 - **Compass** (`compass`): a compass rose, the phone's attitude as a small 3D
-  model, and the gyroscope as bars and a graph of the last three seconds. The
+  model that stands as the phone does, seen from the south with north marked,
+  and the gyroscope as bars and a graph of the last three seconds. The
   first time it asks to be turned every way, to find the phone's own magnets;
   a tap on the rose starts that over. The pill says how strong the field is
   (the earth's: 25 to 65 uT), or that a magnet is near.

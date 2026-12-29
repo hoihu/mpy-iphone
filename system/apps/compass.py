@@ -22,13 +22,14 @@ AXES = (("Tilt", RED), ("Roll", GOOD), ("Turn", ACCENT))
 CX, CY, R = W // 2, 408, 292      # the rose
 FACE = 0x0B1426                   # its colour
 HUB = 174                         # radius of the disc with the number
-DIAL = (CX - R - 14, CY - R - 24, 2 * R + 28, 2 * R + 40)
+DIAL = (CX - R - 34, CY - R - 34, 2 * R + 68, 2 * R + 68)      # with the glow at north
 POINTS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
 CARDS_Y, CARDS_H = 734, 256
 HALF = (W - 2 * MARGIN - 16) // 2
 X2 = MARGIN + HALF + 16
 MODEL = (MARGIN + 116, CARDS_Y + 148)      # where the small phone turns
+SIZE = 162                                  # pixels for 150 mm
 GRAPH_Y, GRAPH_H = CARDS_Y + CARDS_H + 16, 250
 PLOT = (MARGIN + 20, GRAPH_Y + 52, W - 2 * MARGIN - 40, GRAPH_H - 72)
 SAMPLES = 162           # of the graph: 3 s at 50 a second, 4 pixels each
@@ -53,6 +54,9 @@ def _soft_line(fb, x0, y0, x1, y1, color, width, alpha=255):
 def _soft_ring(fb, x, y, r, t, color, alpha=255):
     fb.ring(x, y, r + 0.7, t + 1.4, color, alpha * 90 // 255)
     fb.ring(x, y, r, t, color, alpha)
+
+
+FAR = 420                # mm from the eye to the small phone
 
 
 class _Phone:
@@ -101,6 +105,12 @@ class _Phone:
         self.home = 2 * (rows + 1)
         v += (-6, 60.5, hz, 6, 60.5, hz)            # the earpiece
         self.glass = self._mesh(v, f, c, fl)
+        v = []                                      # the camera on the back, as anchors
+        for i in range(12):
+            a = i * 30 * _RAD
+            v += (24.5 + 4.2 * math.cos(a), 60.5 + 4.2 * math.sin(a), -hz)
+        v += (14.5, 60.5, -hz, 0, 28, -hz)          # the flash, and a mark
+        self.lens = self._mesh(v, [], [], [])
         self.mat = array("f", [0.0] * 12)
         self.light = array("f", (-0.35, 0.75, -0.56, 0.38))
 
@@ -109,31 +119,29 @@ class _Phone:
         n = len(v) // 3
         return (array("f", v), bytes(n), array("H", f), array("I", c), bytes(fl), array("f", [0.0] * (n * 3)))
 
-    def draw(self, fb, x, y, size, up, yaw):
-        """The phone as one sees it from behind and a little above; yaw turns
-        it counterclockwise around the vertical, in degrees."""
+    def draw(self, fb, x, y, size, east, north, up):
+        """The phone as one sees it looking north and down by 38 degrees; the
+        three directions are on its own axes."""
+        rx, ry, rz = east
+        ax, ay, az = north
         ux, uy, uz = up
-        top, back = motion.ahead(up)
-        d = top * uy - back * uz
-        ax, ay, az = -d * ux, top - d * uy, -back - d * uz
-        n = math.sqrt(ax * ax + ay * ay + az * az)
-        if n < 0.05:
-            return
-        ax, ay, az = ax / n, ay / n, az / n
-        rx, ry, rz = ay * uz - az * uy, az * ux - ax * uz, ax * uy - ay * ux
-        c, s = math.cos(yaw * _RAD), math.sin(yaw * _RAD)
-        rx, ry, rz, ax, ay, az = (rx * c - ax * s, ry * c - ay * s, rz * c - az * s,
-                                  rx * s + ax * c, ry * s + ay * c, rz * s + az * c)
-        cp, sp = 0.788, 0.616       # looking down by 38 degrees
+        cp, sp = 0.788, 0.616
         m = self.mat
         for i, v in enumerate((rx, ry, rz, 0,
                                ux * cp + ax * sp, uy * cp + ay * sp, uz * cp + az * sp, 0,
-                               ax * cp - ux * sp, ay * cp - uy * sp, az * cp - uz * sp, 420)):
+                               ax * cp - ux * sp, ay * cp - uy * sp, az * cp - uz * sp, FAR)):
             m[i] = v
-        cam = array("f", (size * 420 / 150, x, y, 10))
+        cam = array("f", (size * FAR / 150, x, y, 10))
         for v, g, f, col, fl, out in (self.body, self.glass):
             seen = fb.mesh(v, g, m, f, col, fl, self.light, cam, out)
-        if seen:                    # the glass faces us
+        if not seen:                # its back does
+            v, g, f, col, fl, out = self.lens
+            fb.mesh(v, g, m, f, col, fl, self.light, cam, out)
+            for i in range(1, 11):
+                fb.tri(out[0], out[1], out[i * 3], out[i * 3 + 1], out[i * 3 + 3], out[i * 3 + 4], 0x141B2A)
+            fb.disc(out[36], out[37], 2.2, 0xF6E7B8)
+            fb.disc(out[39], out[40], 7, 0x6B7890)
+        else:                       # the glass faces us
             p = [out[(self.home + i // 2) * 3 + i % 2] for i in range(24)]
             for i in range(12):
                 j = (i + 1) % 12
@@ -150,11 +158,8 @@ class Main(appkit.App):
         self.trace = [(0.0, 0.0, 0.0)] * SAMPLES
         self.rates = [0.0, 0.0, 0.0]
         self.scale = SCALES[0]
-        self.yaw = 0.0          # of the model: it turns along and comes back
-        self.turned = 0.0
         self.due = time.ticks_ms()
         self.pill = None
-        self.last = None        # when the last frame was
         self.static = fbdev.FB(None, W, H)
         self._draw_static(self.static)
         self.fb.blit(self.static, 0, 0)
@@ -168,10 +173,8 @@ class Main(appkit.App):
         try:
             self.o = motion.Orientation()
             self.error = None
-            self.turned = 0.0
         except OSError as e:
             self.error = "In use" if e.errno == 16 else "No sensors"
-        self.last = None
         self.due = time.ticks_ms()
         self.dirty = True
 
@@ -212,10 +215,6 @@ class Main(appkit.App):
             self.trace.append((x, y, z))
         if len(self.trace) > SAMPLES:
             self.trace = self.trace[-SAMPLES:]
-        dt = 0 if self.last is None else min(0.2, time.ticks_diff(now, self.last) / 1000)
-        self.last = now
-        self.yaw = (self.yaw + o.turned - self.turned) * math.exp(-dt / 1.6)
-        self.turned = o.turned
         for i in range(3):
             self.rates[i] += 0.4 * (o.rate[i] - self.rates[i])
         self._draw()
@@ -295,7 +294,11 @@ class Main(appkit.App):
         if o is None:
             self._center(self.error or "", CY - 26, DIM, "sans_lg")
         elif heading is None:
-            self._draw_lesson(o.progress)
+            if o.offset is None:
+                self._draw_lesson(o.progress)
+            elif o.state == "disturbed":        # and has been from the start
+                self._center("Lift me up", CY - 30, FG, "sans")
+                self._center("too magnetic here", CY + 4, DIM, "sans")
         else:
             deg = int(heading + 0.5) % 360
             text = "%d" % deg
@@ -370,9 +373,11 @@ class Main(appkit.App):
         x, y, w, h = MARGIN + 2, CARDS_Y + 48, HALF - 4, CARDS_H - 50
         self._back(x, y, w, h)
         up = self.o.up if self.o else None
-        self.phone.draw(fb, MODEL[0], MODEL[1], 180, up or (0.0, 0.3, 0.954), self.yaw)
+        self._draw_floor(self.o is not None and self.o.heading is not None)
         if up is None:
+            self.phone.draw(fb, MODEL[0], MODEL[1], SIZE, (1, 0, 0), (0, 0.954, -0.3), (0, 0.3, 0.954))
             return
+        self.phone.draw(fb, MODEL[0], MODEL[1], SIZE, *[self.o.to_phone(v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))])
         # both from the level: steady in every attitude, unlike motion.tilt()
         for i, (name, v) in enumerate((("pitch", up[1]), ("roll", up[0]))):
             ty = y + 26 + i * 82
@@ -383,6 +388,30 @@ class Main(appkit.App):
             _soft_ring(fb, right + 9, ty + 14, 5, 2, FG)
             tw, _ = fb.measure(name, "mono")
             fb.text(name, right - tw, ty + 46, DIM, 1, None, "mono")
+
+    def _draw_floor(self, known):
+        """A ring on the ground around the small phone, north at the far side."""
+        fb = self.fb
+        k = SIZE / 150 * FAR
+
+        def at(r, a):
+            x, y = r * math.sin(a), r * math.cos(a)
+            d = k / (FAR + y * 0.788)
+            return MODEL[0] + x * d, MODEL[1] - y * 0.616 * d
+
+        last = at(84, 0)
+        for i in range(1, 49):
+            p = at(84, i * math.pi / 24)
+            _soft_line(fb, last[0], last[1], p[0], p[1], 0x33476E, 1.6)
+            last = p
+        if not known:
+            return              # this north is a guess
+        for i in range(4):
+            a, b = at(78, i * math.pi / 2), at(90, i * math.pi / 2)
+            _soft_line(fb, a[0], a[1], b[0], b[1], MUTED if i else RED, 3)
+        x, y = at(108, 0)
+        tw, th = fb.measure("N", "mono")
+        fb.text("N", int(x - tw / 2), int(y - th / 2), RED, 1, None, "mono")
 
     def _draw_rates(self):
         fb = self.fb
