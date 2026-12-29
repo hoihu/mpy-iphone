@@ -75,15 +75,15 @@ and nothing else. The card says what happened.
 ## A program of its own
 
 Python draws some 750x1334 at 60 frames a second as long as `fbdev` does the
-work. For 3D, High Road, Lost Pyramid and Magnetar bring a program in C that
+work. For 3D, High Road and Lost Pyramid bring a program in C that
 uses the GPU through Vulkan. `sdk/gpu/driver.sh` builds the driver once for
 all; `package.sh` puts program, libraries and driver into `bin/`. Two ways to
 join it to the arcade:
 
 - High Road's program draws into a file, and `main.py` shows it and draws the
   dials on top.
-- Lost Pyramid and Magnetar set `external = True` and draw on the screen
-  themselves. `main.py` starts the program, says every second that it is still
+- Lost Pyramid sets `external = True` and draws on the screen
+  itself. `main.py` starts the program, says every second that it is still
   there, and closes it. `/dev/fb0` may hold two pages: draw on the one in
   front when the program starts (`yoffset`). The arcade makes sure that it is
   the first one and stays in front, and leaves the screen alone.
