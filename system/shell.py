@@ -51,7 +51,7 @@ import ui
 from ui import W, H
 
 DEFAULT_LAYOUT = {
-    "strip": ["light", "home", "graphics", "sound", "arcade", "fractals", "camera"],
+    "strip": ["light", "home", "compass", "graphics", "sound", "arcade", "fractals", "camera"],
     "start": "home",
     "top": "shade",
     "bottom": "launcher",

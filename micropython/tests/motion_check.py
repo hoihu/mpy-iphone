@@ -1,6 +1,7 @@
 # Checks system/motion.py and pmu.adc() against a made-up /sys and /dev
 # (tools/test-motion.sh). The numbers are the apple-oscar driver's: 1/65536 g,
 # degree/s and microtesla per count, and the iPhone 6's mounting matrices.
+import math
 import os
 import struct
 import sys
@@ -95,7 +96,7 @@ raw("iio:device2", "in_anglvel", (10, 20, 30))
 g = motion.gyro()
 check("gyro: chip axes to phone axes", tuple(round(v, 1) for v in g), (20, -10, 30))
 raw("iio:device3", "in_magn", (20, -30, 40))
-check("compass", tuple(round(v) for v in motion.compass()), (20, -30, 40))
+check("compass", tuple(round(v) for v in motion.compass()), (-20, -30, -40))
 
 # a stream: the FIFO stands in for the character device
 d1 = T + "/sys/iio:device1"
@@ -133,6 +134,68 @@ check("read after close", s.read(), [])
 with motion.Stream("accel", hz=10) as s:
     pass
 check("with: buffer off at the end", get(d1 + "/buffer0/enable"), "0")
+
+# Fusion: a phone in the earth's field (40 uT, 63 degrees down), with magnets of
+# its own ten times as strong, and a gyroscope that reads 3 degrees/s at rest
+def near(a, b, by):
+    return abs((a - b + 180) % 360 - 180) <= by
+
+
+def pose(heading, pitch, roll):
+    """East, north and up on the phone's axes: turned to the heading, then the
+    top edge raised, then rolled about it."""
+    h, p, r = [math.radians(v) for v in (heading, pitch, roll)]
+    rows = []
+    for e, n, u in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+        x, y = e * math.cos(h) - n * math.sin(h), e * math.sin(h) + n * math.cos(h)
+        y, z = y * math.cos(p) + u * math.sin(p), u * math.cos(p) - y * math.sin(p)
+        rows.append((x * math.cos(r) - z * math.sin(r), y, x * math.sin(r) + z * math.cos(r)))
+    return rows
+
+
+MAGNETS = (-12, 46, -445)
+f = motion.Fusion()
+clock = 0
+
+
+def hold(heading, pitch, roll, n=1, turn=0.0, extra=(0, 0, 0)):
+    """n samples like that; turn is what the gyroscope sees around the vertical."""
+    global clock
+    for _ in range(n):
+        clock += 20000
+        _, north, up = pose(heading, pitch, roll)
+        field = [18.2 * a - 35.6 * b + c + d for a, b, c, d in zip(north, up, MAGNETS, extra)]
+        f.feed([(clock,) + up], [(clock,) + tuple(turn * u + b for u, b in zip(up, (3, -0.5, 0)))],
+               [(clock,) + tuple(field)])
+
+
+hold(0, 0, 0, 60)
+check("fusion: nothing known yet", [f.state, f.heading], ["learning", None])
+check("fusion: the gyroscope's rest", tuple(round(v, 1) for v in f.bias), (3, -0.5, 0))
+hold(0, 0, 0, extra=(300, 0, 80), n=1)       # past a loudspeaker
+for i in range(300):
+    hold(i * 7, 80 * math.sin(i / 11), 170 * math.sin(i / 17))
+check("fusion: magnets found", [f.state, f.progress], ["ok", 1.0])
+check("fusion: the right ones", max(abs(a - b) for a, b in zip(f.offset, MAGNETS)) < 1, True)
+for h, p, r in ((0, 0, 0), (90, 0, 0), (225, 40, 0), (310, 85, 0), (45, 20, 30), (170, -20, -35)):
+    hold(h, p, r, 400)
+    check("fusion: heading %d, pitch %d, roll %d" % (h, p, r), near(f.heading, h, 2), True)
+hold(100, 0, 0, 400)
+before = f.turned
+for i in range(50):
+    hold(100 + 1.8 * i, 0, 0, turn=-90)      # clockwise, 90 degrees in a second
+check("fusion: heading follows a turn at once", near(f.heading, 190, 5), True)
+check("fusion: turned", near(f.turned - before, -90, 3), True)
+hold(190, 0, 0, 100, extra=(0, 60, 0))
+check("fusion: a magnet nearby", f.state, "disturbed")
+hold(190, 0, 0, 200)
+check("fusion: and gone", [f.state, near(f.heading, 190, 3)], ["ok", True])
+for i in range(300):                         # a magnetic case goes on
+    hold(i * 7, 80 * math.sin(i / 11), 170 * math.sin(i / 17), extra=(80, -40, 60))
+hold(75, 10, 0, 300, extra=(80, -40, 60))
+check("fusion: a magnetic case", [f.state, near(f.heading, 75, 3)], ["ok", True])
+f.relearn()
+check("fusion: relearn", [f.state, f.heading, f.progress], ["learning", None, 0.0])
 
 print("%d failed" % bad if bad else "all good")
 sys.exit(1 if bad else 0)

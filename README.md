@@ -230,6 +230,19 @@ with motion.Stream("accel", hz=100) as s:   # or "gyro", "compass"; 1 to 100 Hz
 
 - Axes, the Home button at the bottom: x to the right, y to the top, z out of
   the glass. Flat on a table `accel()` is (0, 0, 1), upright (0, 1, 0).
+- Which way the phone points, tilted or not:
+
+```python
+with motion.Orientation() as o:
+    while looking:
+        o.update(50)                 # all three sensors' samples, waits up to 50 ms
+        print(o.heading, o.up, o.rate)   # degrees from magnetic north; up; degrees per second
+```
+
+- `heading` is None until the phone has been turned every way for some seconds
+  (`o.state`, `o.progress`): its own magnets are ten times as strong as the
+  earth's field at the compass, and are found that way. They are remembered in
+  `/data/var/compass.json`.
 - A sensor is on while a `Stream` is open, or for 3 s after a single reading.
 - Each module's source starts with its full API (`micropython/modules/*/*.c`,
   `system/*.py`).
@@ -274,6 +287,11 @@ The apps:
 - **Sound** (`sound`): synth pads, chord, melody, waveform scope;
   microphone levels, background recording to `/data/var/recordings`,
   playback.
+- **Compass** (`compass`): a compass rose, the phone's attitude as a small 3D
+  model, and the gyroscope as bars and a graph of the last three seconds. The
+  first time it asks to be turned every way, to find the phone's own magnets;
+  a tap on the rose starts that over. The pill says how strong the field is
+  (the earth's: 25 to 65 uT), or that a magnet is near.
 - **Arcade** (`arcade`): the installed games, with live previews and best
   scores (kept on `/data`). A running game takes the whole screen; Home
   pauses it. Music and effects play at the system volume: ten steps of 3 dB,
@@ -341,7 +359,7 @@ tools/app.sh install pyramid@1.0.0   # a release: nothing to build
 Which app is where. Built in (`DEFAULT_LAYOUT` in `shell.py`):
 
 ```json
-{"strip": ["light", "home", "graphics", "sound", "arcade", "fractals", "camera"],
+{"strip": ["light", "home", "compass", "graphics", "sound", "arcade", "fractals", "camera"],
  "start": "home", "top": "shade", "bottom": "launcher", "loaded": 4}
 ```
 

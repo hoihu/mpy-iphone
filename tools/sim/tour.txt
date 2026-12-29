@@ -7,29 +7,32 @@ shot 02-light
 swipe left
 swipe left
 wait 400
-shot 03-graphics
+shot 03-compass      # (no sensors here)
+swipe left
+wait 400
+shot 04-graphics
 swipe left
 wait 300
-shot 04-sound
+shot 05-sound
 swipe left
 wait 500
-shot 05-arcade
+shot 06-arcade
 swipe left
 wait 800
-shot 06-fractals
+shot 07-fractals
 drag 600 50 150 50   # above the picture: a touch on it is the fractal's
 wait 1500
-shot 07-camera
+shot 08-camera
 key home             # back to the home pane
 wait 400
 swipe down
 wait 400
-shot 08-shade
+shot 09-shade
 swipe up
 wait 300
 swipe up
 wait 400
-shot 09-launcher
+shot 10-launcher
 key home
 wait 300
-shot 10-home-again
+shot 11-home-again
