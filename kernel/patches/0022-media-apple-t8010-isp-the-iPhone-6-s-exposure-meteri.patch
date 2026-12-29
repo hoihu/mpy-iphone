@@ -1,0 +1,428 @@
+From 40c056aa6e85f05e038020d24db116f068802fe7 Mon Sep 17 00:00:00 2001
+From: mpy <mpy@localhost>
+Date: Tue, 29 Dec 2026 19:34:08 +0100
+Subject: [PATCH 22/22] media: apple: t8010-isp: the iPhone 6's exposure,
+ metering, light and look
+
+The A8's camera firmware takes the same 3A commands as the A10's, but the
+driver left the iPhone 6 at its defaults: exposures no longer than 1/16 s,
+no choice of where to meter or focus, limited-range pictures. A dim room
+came out dark.
+
+Give the T7000 the controls the A10 has (exposure, gain, bias, white
+balance, focus, locks) and add, for it:
+
+ - how slow the automatic exposure may get (a private control, 1..30
+   frames a second), and manual exposures up to 0.8 s
+ - windows for metering and for focus (private controls, in hundredths of
+   the picture; 0 is the firmware's own choice)
+ - V4L2's controls for saturation, sharpness and mains flicker
+ - the LED as V4L2's torch. The firmware finds the LM3564 only if its
+   enable line is high when the camera starts, which is up to userspace
+ - full-range YCbCr, and frame metadata (its layout is the A10's), from
+   which "exposure settled" is told by exposure times gain
+
+Measured on an iPhone 6: all of them take effect on both cameras (focus
+and light on the rear one).
+---
+ drivers/media/platform/apple/isp/t8010_isp.c | 216 +++++++++++++++++--
+ 1 file changed, 201 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/media/platform/apple/isp/t8010_isp.c b/drivers/media/platform/apple/isp/t8010_isp.c
+index 2ff25587f..06e95934e 100644
+--- a/drivers/media/platform/apple/isp/t8010_isp.c
++++ b/drivers/media/platform/apple/isp/t8010_isp.c
+@@ -159,6 +159,12 @@
+ #define CMD_CH_AWB_LOCK		0x30f
+ #define CMD_CH_AWB_UNLOCK	0x310
+ #define CMD_CH_AF_ONE_SHOT	0x407
++#define CMD_CH_AE_FLICKER	0x8208	/* u32: the mains' hertz, 0 none */
++#define CMD_CH_AE_WINDOW	0x8200	/* u32 window; u16 x, y, w, h in thousandths */
++#define CMD_CH_AE_METERING	0x8206	/* u32: 0 the set-file's, 2 the window alone */
++#define CMD_CH_AF_WINDOW	0x8401	/* as CMD_CH_AE_WINDOW */
++#define CMD_CH_SATURATION	0xa01	/* u32, 0x80 as tuned */
++#define CMD_CH_SHARPNESS	0xa09	/* u32, 0x80 as tuned; u32 tag */
+ #define CMD_CH_TORCH_OFF	0x602
+ #define CMD_CH_TORCH_ON		0x603	/* u32 level 1-255 of 50 mA per driver */
+ #define CMD_CH_FOCUS_POSITION	0x702	/* u8 0-255; u32 tag */
+@@ -369,6 +375,11 @@ struct isp_soc {
+ 	bool rate_cmds;
+ 	/* the frame metadata's layout is known, without the controls (A12) */
+ 	bool meta_known;
++	/*
++	 * An a8_stream firmware that is known to take the 3A commands and to
++	 * give full range pictures; not the A10's sizes and rates.
++	 */
++	bool controls_a8;
+ };
+ 
+ /* first-fit allocator over part of the window, units of 1 << order bytes */
+@@ -433,6 +444,7 @@ struct isp_video {
+ 	bool af_on;			/* continuous AF running (isp->lock) */
+ 	struct {			/* the controls as set (isp->lock): what is applied */
+ 		s32 exp_auto, exp_us, again, ev, awb, wb_temp, lock, focus_auto, focus;
++		s32 min_fps, ae_win, af_win, saturation, sharpness, mains;	/* controls_a8 */
+ 	} set;
+ 	struct v4l2_ctrl *af_status, *exp_us;
+ 	struct isp_meta md;		/* the newest frame's, kept after the stream (isp->lock) */
+@@ -511,6 +523,7 @@ struct t8010_isp {
+ 	const struct isp_board *board;	/* by the platform id, or none */
+ 	const char *fw_default;
+ 	struct isp_boot_seq boot_seq[MAX_CAM_CHANS];
++	u32 meta_rel;			/* the newest metadata buffer (debugfs) */
+ 	u32 pool_id[MAX_CAM_CHANS][2];	/* A9: each channel's metadata and frame pools */
+ 	u32 meta_size[MAX_CAM_CHANS];	/* A9: each channel's metadata size */
+ 
+@@ -927,6 +940,7 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
+ 	struct isp_meta *md;
+ 	u32 n, off[5] = { 0 }, i, size;
+ 
++	isp->meta_rel = b->rel;
+ 	if (!isp->soc->controls && !isp->soc->meta_known)	/* the A9's layout is not known */
+ 		return;
+ 	if (!isp->streaming)
+@@ -950,12 +964,22 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
+ 	md->frame = get_unaligned_le32(m + 0x0c);
+ 	isp_capture_time(isp, isp->streaming, md);
+ 	if (isp_meta_has(off[2], 0x28, size)) {	/* auto exposure */
++		u64 was = (u64)md->exp_us * md->again * md->isp_gain;
+ 		md->exp_us = get_unaligned_le32(m + off[2]);
+ 		md->again = get_unaligned_le16(m + off[2] + 0x04);
+ 		md->isp_gain = get_unaligned_le16(m + off[2] + 0x06);
+ 		md->sensor_gain = get_unaligned_le16(m + off[2] + 0x08);
+ 		md->lux = get_unaligned_le32(m + off[2] + 0x24);
+ 		md->ae_stable = get_unaligned_le32(m + off[2] + 0x10);
++		if (isp->soc->controls_a8) {
++			/*
++			 * That stays 0 here, always so in a scene too dim for
++			 * AE's target: stable is as bright as the frame before
++			 */
++			u64 is = (u64)md->exp_us * md->again * md->isp_gain;
++
++			md->ae_stable = abs_diff(is, was) <= was >> 4;
++		}
+ 	}
+ 	if (isp_meta_has(off[3], 0x1aa, size)) {	/* autofocus */
+ 		md->af_settled = get_unaligned_le16(m + off[3] + 0x18);
+@@ -2587,7 +2611,7 @@ static void isp_video_fmt(struct isp_video *v, const struct isp_mode *m, u32 pix
+ 			  struct v4l2_pix_format *f)
+ {
+ 	isp_fill_fmt(m, v->isp->soc->controls ? pixfmt : V4L2_PIX_FMT_NV12, f);
+-	if (v->isp->soc->a8_stream)
++	if (v->isp->soc->a8_stream && !v->isp->soc->controls_a8)
+ 		f->quantization = V4L2_QUANTIZATION_LIM_RANGE;
+ }
+ 
+@@ -2799,6 +2823,62 @@ static int isp_apply_focus(struct t8010_isp *isp, struct isp_video *v)
+ 	return ret;
+ }
+ 
++/*
++ * The slowest rate AE may go down to for a dim scene: the frames then get
++ * longer exposures instead of more gain
++ */
++static int isp_apply_min_fps(struct t8010_isp *isp, struct isp_video *v)
++{
++	u32 low = min_t(u32, v->set.min_fps, v->mode->max_fps) * 256;
++
++	return isp_ch_cmd(isp, v->ch, CMD_CH_AE_FPS_MIN, 0x10, &low, 1);
++}
++
++/*
++ * What AE measures (@af: what AF scans): a window of the picture, packed as
++ * x | y << 8 | w << 16 | h << 24 in hundredths of the frame as it leaves the
++ * sensor; 0 for the whole picture as the set-file weighs it.
++ */
++static int isp_apply_window(struct t8010_isp *isp, struct isp_video *v, bool af)
++{
++	u32 win = af ? v->set.af_win : v->set.ae_win, on = win ? 2 : 0;
++	u32 x = win & 0xff, y = win >> 8 & 0xff, w = win >> 16 & 0xff, h = win >> 24;
++	u32 args[3] = { 0 };
++	int ret;
++
++	if (!win) {		/* AF's own window, as the firmware starts with */
++		x = 5;
++		y = 5;
++		w = 90;
++		h = 90;
++	}
++	if (!w || !h || x + w > 100 || y + h > 100)
++		return -EINVAL;
++	args[1] = x * 10 | y * 10 << 16;
++	args[2] = w * 10 | h * 10 << 16;
++	if (af)
++		return isp_ch_cmd(isp, v->ch, CMD_CH_AF_WINDOW, 0x18, args, 3);
++	/* in this order: a new window alone changes nothing until the mode is set */
++	ret = win ? isp_ch_cmd(isp, v->ch, CMD_CH_AE_WINDOW, 0x18, args, 3) : 0;
++	return ret ?: isp_ch_cmd(isp, v->ch, CMD_CH_AE_METERING, 0x10, &on, 1);
++}
++
++static int isp_apply_look(struct t8010_isp *isp, struct isp_video *v)
++{
++	u32 sat = v->set.saturation, sharp[2] = { v->set.sharpness, 0 };
++
++	return isp_ch_cmd(isp, v->ch, CMD_CH_SATURATION, 0x10, &sat, 1) ?:
++	       isp_ch_cmd(isp, v->ch, CMD_CH_SHARPNESS, 0x14, sharp, 2);
++}
++
++/* exposures of whole periods of the mains' lamps: no bands in the picture */
++static int isp_apply_mains(struct t8010_isp *isp, struct isp_video *v)
++{
++	static const u32 hz[] = { 0, 50, 60 };
++
++	return isp_ch_cmd(isp, v->ch, CMD_CH_AE_FLICKER, 0x10, &hz[v->set.mains], 1);
++}
++
+ static int isp_apply_controls(struct t8010_isp *isp, struct isp_video *v)
+ {
+ 	int ret = isp_apply_exposure(isp, v);
+@@ -2807,6 +2887,12 @@ static int isp_apply_controls(struct t8010_isp *isp, struct isp_video *v)
+ 		ret = isp_apply_bias(isp, v);
+ 	if (!ret)
+ 		ret = isp_apply_wb(isp, v);
++	if (!ret && isp->soc->controls_a8) {
++		ret = isp_apply_min_fps(isp, v) ?: isp_apply_window(isp, v, false) ?:
++		      isp_apply_look(isp, v) ?: isp_apply_mains(isp, v);
++		if (!ret && v->focus_auto)
++			ret = isp_apply_window(isp, v, true);
++	}
+ 	v->af_on = false;
+ 	if (!ret && v->focus_auto)
+ 		ret = isp_apply_focus(isp, v);
+@@ -2927,8 +3013,8 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
+ 	u32 stride = v->fmt.bytesperline, ch = v->ch;
+ 	u32 sel[2] = { ch, m->preset }, on[2] = { ch, 1 };
+ 	u32 crop[5] = { ch, 0, 0, m->crop_w, m->crop_h };
+-	/* +0x14 range 1, +0x18 format 0 (two planes 4:2:0), the strides */
+-	u32 out[7] = { ch, m->width, m->height, 1, 0, stride, stride };
++	/* +0x14 the range, +0x18 format 0 (two planes 4:2:0), the strides */
++	u32 out[7] = { ch, m->width, m->height, !isp->soc->controls_a8, 0, stride, stride };
+ 	struct isp_vb *ivb, *batch[BUF_MSG_MAX];
+ 	unsigned int idx[BUF_MSG_MAX], i, n;
+ 	int ret;
+@@ -2989,6 +3075,11 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
+ 			dev_warn(isp->dev, "channel %u: AE rate %u..%u fps not taken\n", ch,
+ 				 photo ? m->max_fps : m->max_fps / 2, m->max_fps);
+ 	}
++	if (!ret && isp->soc->controls_a8) {
++		if (isp_apply_controls(isp, v))
++			dev_warn(isp->dev, "channel %u: a control was not taken\n", ch);
++		return 0;
++	}
+ 	if (!ret && v->cam->af) {
+ 		u32 af_en[2] = { ch, 1 };
+ 
+@@ -3886,6 +3977,9 @@ static int isp_torch_led_set(struct led_classdev *led, enum led_brightness b)
+ /* applied now while streaming, else when the stream starts */
+ #define ISP_CID_HIGH_FRAME_RATE	(V4L2_CID_USER_BASE | 0x1f00)
+ #define ISP_CID_UHD_VIDEO	(V4L2_CID_USER_BASE | 0x1f01)
++#define ISP_CID_AE_MIN_FPS	(V4L2_CID_USER_BASE | 0x1f02)
++#define ISP_CID_AE_WINDOW	(V4L2_CID_USER_BASE | 0x1f03)
++#define ISP_CID_AF_WINDOW	(V4L2_CID_USER_BASE | 0x1f04)
+ 
+ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+@@ -3941,6 +4035,24 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_FOCUS_ABSOLUTE:
+ 		v->set.focus = ctrl->val;
+ 		break;
++	case ISP_CID_AE_MIN_FPS:
++		v->set.min_fps = ctrl->val;
++		break;
++	case ISP_CID_AE_WINDOW:
++		v->set.ae_win = ctrl->val;
++		break;
++	case ISP_CID_AF_WINDOW:
++		v->set.af_win = ctrl->val;
++		break;
++	case V4L2_CID_SATURATION:
++		v->set.saturation = ctrl->val;
++		break;
++	case V4L2_CID_SHARPNESS:
++		v->set.sharpness = ctrl->val;
++		break;
++	case V4L2_CID_POWER_LINE_FREQUENCY:
++		v->set.mains = ctrl->val;
++		break;
+ 	}
+ 	if (isp->streaming == v && isp->booted) {
+ 		switch (ctrl->id) {
+@@ -3971,6 +4083,20 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		case V4L2_CID_AUTO_FOCUS_START:
+ 			ret = isp_ch_cmd(isp, v->ch, CMD_CH_AF_ONE_SHOT, 0xc, NULL, 0);
+ 			break;
++		case ISP_CID_AE_MIN_FPS:
++			ret = isp_apply_min_fps(isp, v);
++			break;
++		case ISP_CID_AE_WINDOW:
++		case ISP_CID_AF_WINDOW:
++			ret = isp_apply_window(isp, v, ctrl->id == ISP_CID_AF_WINDOW);
++			break;
++		case V4L2_CID_SATURATION:
++		case V4L2_CID_SHARPNESS:
++			ret = isp_apply_look(isp, v);
++			break;
++		case V4L2_CID_POWER_LINE_FREQUENCY:
++			ret = isp_apply_mains(isp, v);
++			break;
+ 		}
+ 	}
+ 	mutex_unlock(&isp->lock);
+@@ -4063,24 +4189,56 @@ static void isp_torch_ctrls(struct isp_video *v)
+ 				     1, max, 1, DIV_ROUND_UP(max, 2));
+ }
+ 
++/* the controls_a8 firmwares' own: see isp_apply_min_fps(), isp_apply_window() */
++static const struct v4l2_ctrl_config isp_a8_ctrls[] = {
++	{ .ops = &isp_ctrl_ops, .id = ISP_CID_AE_MIN_FPS, .name = "Auto Exposure, Lowest Rate",
++	  .type = V4L2_CTRL_TYPE_INTEGER, .min = 1, .max = 30, .step = 1, .def = 15 },
++	{ .ops = &isp_ctrl_ops, .id = ISP_CID_AE_WINDOW, .name = "Exposure Window",
++	  .type = V4L2_CTRL_TYPE_INTEGER, .min = 0, .max = S32_MAX, .step = 1, .def = 0 },
++	{ .ops = &isp_ctrl_ops, .id = ISP_CID_AF_WINDOW, .name = "Focus Window",
++	  .type = V4L2_CTRL_TYPE_INTEGER, .min = 0, .max = S32_MAX, .step = 1, .def = 0 },
++};
++
++static void isp_video_a8_ctrls(struct isp_video *v)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(isp_a8_ctrls) - !v->cam->af; i++)
++		v4l2_ctrl_new_custom(&v->ctrls, &isp_a8_ctrls[i], NULL);
++	v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_SATURATION, 0, 255, 1, 128);
++	v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_SHARPNESS, 0, 255, 1, 128);
++	v4l2_ctrl_new_std_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_POWER_LINE_FREQUENCY,
++			       V4L2_CID_POWER_LINE_FREQUENCY_60HZ, 0,
++			       V4L2_CID_POWER_LINE_FREQUENCY_50HZ);
++	/* its driver chip's enable line is userspace's: held high, or no light */
++	if (v->cam->torch)
++		isp_torch_ctrls(v);
++	v->set.min_fps = isp_a8_ctrls[0].def;
++	v->set.saturation = 128;
++	v->set.sharpness = 128;
++	v->set.mains = V4L2_CID_POWER_LINE_FREQUENCY_50HZ;
++}
++
+ /* the A10's controls: 3A, the rear's focus and torch, sizes and rates */
+ static int isp_video_ctrls(struct isp_video *v)
+ {
+ 	const struct isp_cam *cam = v->cam;
++	bool a8 = v->isp->soc->controls_a8;
++	s32 max_us = a8 ? 800000 : 340000;
+ 
+ 	v->exp_auto = v4l2_ctrl_new_std_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE_AUTO,
+ 					     V4L2_EXPOSURE_SHUTTER_PRIORITY,
+ 					     BIT(V4L2_EXPOSURE_APERTURE_PRIORITY),
+ 					     V4L2_EXPOSURE_AUTO);
+-	/* 100 us units, up to the longest frame (2.9 fps) */
++	/* 100 us units, up to the longest frame (2.9 fps; an A8 phone's rear sensor: 1.2) */
+ 	v->exp_abs = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE_ABSOLUTE,
+-				       1, 3400, 1, 333);
++				       1, max_us / 100, 1, 333);
+ 	/* the same in microseconds, for programs that look for "Exposure" (libmegapixels) */
+ 	v->exp_us = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE,
+-				      100, 340000, 1, 33300);
++				      100, max_us, 1, 33300);
+ 	/* the total gain, x256: up to 8x analogue, then ISP digital gain */
+ 	v->again = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+-				     0x100, 0x2000, 1, 0x100);
++				     0x100, a8 ? 0x4000 : 0x2000, 1, 0x100);
+ 	v->ev_bias = v4l2_ctrl_new_int_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_AUTO_EXPOSURE_BIAS,
+ 					    ARRAY_SIZE(isp_ev_mev) - 1, 6, isp_ev_mev);
+ 	v->awb = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_AUTO_WHITE_BALANCE,
+@@ -4103,12 +4261,16 @@ static int isp_video_ctrls(struct isp_video *v)
+ 						 V4L2_AUTO_FOCUS_STATUS_REACHED |
+ 						 V4L2_AUTO_FOCUS_STATUS_FAILED, 0, 0);
+ 	}
+-	if (cam->torch) {	/* the rear camera: the flash, high frame rates */
+-		if (isp_has_torch(v->isp))
+-			isp_torch_ctrls(v);
+-		v4l2_ctrl_new_custom(&v->ctrls, &isp_hfr_ctrl, NULL);
++	if (a8) {
++		isp_video_a8_ctrls(v);
++	} else {
++		if (cam->torch) {	/* the rear camera: the flash, high frame rates */
++			if (isp_has_torch(v->isp))
++				isp_torch_ctrls(v);
++			v4l2_ctrl_new_custom(&v->ctrls, &isp_hfr_ctrl, NULL);
++		}
++		v4l2_ctrl_new_custom(&v->ctrls, &isp_uhd_ctrl, NULL);
+ 	}
+-	v4l2_ctrl_new_custom(&v->ctrls, &isp_uhd_ctrl, NULL);
+ 	if (v->ctrls.error)
+ 		return v->ctrls.error;
+ 	/* reads give what the auto modes chose; writes still reach s_ctrl */
+@@ -4176,7 +4338,7 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
+ 	INIT_LIST_HEAD(&v->pending);
+ 	mutex_init(&v->lock);
+ 
+-	v4l2_ctrl_handler_init(&v->ctrls, 16);
++	v4l2_ctrl_handler_init(&v->ctrls, 24);
+ 	v4l2_ctrl_new_std_menu(&v->ctrls, NULL, V4L2_CID_CAMERA_ORIENTATION,
+ 			       V4L2_CAMERA_ORIENTATION_EXTERNAL, 0,
+ 			       cam->front ? V4L2_CAMERA_ORIENTATION_FRONT :
+@@ -4188,7 +4350,7 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
+ 	 * controls are known: userspace needs it to turn the picture.
+ 	 */
+ 	v4l2_ctrl_new_std(&v->ctrls, NULL, V4L2_CID_CAMERA_SENSOR_ROTATION, 270, 270, 1, 270);
+-	if (isp->soc->controls) {
++	if (isp->soc->controls || isp->soc->controls_a8) {
+ 		ret = isp_video_ctrls(v);
+ 	} else {
+ 		if (cam->torch && isp_has_torch(isp))	/* the A9: the torch only */
+@@ -4590,6 +4752,25 @@ static int isp_meta_show(struct seq_file *sf, void *unused)
+ }
+ DEFINE_SHOW_ATTRIBUTE(isp_meta);
+ 
++/* the newest metadata buffer as the firmware wrote it */
++static ssize_t isp_metaraw_read(struct file *f, char __user *ubuf, size_t len, loff_t *pos)
++{
++	struct t8010_isp *isp = file_inode(f)->i_private;
++	ssize_t ret = -ENODATA;
++
++	mutex_lock(&isp->lock);
++	if (isp->win && isp->streaming && isp->meta_rel)
++		ret = simple_read_from_buffer(ubuf, len, pos, isp->win + isp->meta_rel,
++					      isp_meta_size(isp, isp->streaming->ch));
++	mutex_unlock(&isp->lock);
++	return ret;
++}
++
++static const struct file_operations isp_metaraw_fops = {
++	.read = isp_metaraw_read,
++	.open = simple_open,
++};
++
+ static ssize_t isp_pins_write(struct file *f, const char __user *ubuf, size_t len, loff_t *pos)
+ {
+ 	struct t8010_isp *isp = file_inode(f)->i_private;
+@@ -4855,6 +5036,7 @@ static int isp_probe(struct platform_device *pdev)
+ 	debugfs_create_file("cmd", 0200, isp->dbg, isp, &isp_cmd_fops);
+ 	debugfs_create_file("regs", 0400, isp->dbg, isp, &isp_regs_fops);
+ 	debugfs_create_file("meta", 0400, isp->dbg, isp, &isp_meta_fops);
++	debugfs_create_file("metaraw", 0400, isp->dbg, isp, &isp_metaraw_fops);
+ 	debugfs_create_file("pins", 0200, isp->dbg, isp, &isp_pins_fops);
+ 	debugfs_create_file("queue", 0200, isp->dbg, isp, &isp_queue_fops);
+ 	debugfs_create_file("frame", 0400, isp->dbg, isp, &isp_frame_fops);
+@@ -5431,7 +5613,7 @@ static const struct isp_mode isp_t7000_n56_front_modes[] = {
+ };
+ 
+ static const struct isp_cam isp_t7000_n56_cams[] = {
+-	{ .name = "rear", .label = "Rear camera", .ch = 0, .shutdown = 0, .af = true,
++	{ .name = "rear", .label = "Rear camera", .ch = 0, .shutdown = 0, .af = true, .torch = true,
+ 	  .modes = isp_t7000_n56_rear_modes,
+ 	  .n_modes = ARRAY_SIZE(isp_t7000_n56_rear_modes) },
+ 	{ .name = "front", .label = "Front camera", .ch = 1, .shutdown = 2, .front = true,
+@@ -5479,6 +5661,10 @@ static const struct isp_soc isp_t7000 = {
+ 	.boards = isp_t7000_boards,
+ 	.n_boards = ARRAY_SIZE(isp_t7000_boards),
+ 	.a8_stream = true,
++	.controls_a8 = true,
++	.meta_known = true,
++	.meta_magic = 0x32c,
++	.torch_max = 16,
+ 	/* CH_BUFFER_POOL_CONFIG_GET: the A9's numbering, as on the A7 */
+ 	.chan_pools = 15,
+ 	.meta_pool = 1,
+-- 
+2.50.1 (Apple Git-155)
+

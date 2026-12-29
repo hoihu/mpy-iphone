@@ -4,6 +4,7 @@
 # where Orchard's build works through the Mac's and takes over an hour. The
 # result is the same. It goes to build/kernel, in the layout `orchard build
 # --kernel-dir` takes, and is reused until the patches change.
+# KERNEL_JOBS limits the compilers at work, for a small podman machine.
 # Prints the directory. Leaves the checkout in build/linux as it is.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -35,12 +36,12 @@ for p in "$repo"/kernel/patches/*.patch; do git -C "$KERNEL_DIR" apply --cached 
 git -C "$KERNEL_DIR" archive "$(git -C "$KERNEL_DIR" write-tree)" | gzip -1 >"$t/src.tgz"
 unset GIT_INDEX_FILE
 echo "kernel-build: compiling (about 3 minutes, log: build/kernel-build.log)" >&2
-podman run --rm -v "$t:/k" "$box" bash -euc '
+podman run --rm -e KERNEL_JOBS -v "$t:/k" "$box" bash -euc '
 mkdir -p /b/src /b/o /b/stage; tar xzf /k/src.tgz -C /b/src
 export KBUILD_BUILD_USER=orchard KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1 KBUILD_BUILD_TIMESTAMP="2026-10-22T00:00:00Z"
 m="make -C /b/src O=/b/o LLVM=-19 ARCH=arm64 LOCALVERSION=-orchard-apple-4k DTC_FLAGS=-@"
 $m orchard_apple4k_defconfig
-$m -j"$(nproc)" Image.gz modules dtbs
+$m -j"${KERNEL_JOBS:-$(nproc)}" Image.gz modules dtbs
 $m INSTALL_MOD_PATH=/b/stage INSTALL_MOD_STRIP=1 modules_install
 rm -f /b/stage/lib/modules/*/build /b/stage/lib/modules/*/source
 mkdir -p /k/out/dtbs; cp /b/o/arch/arm64/boot/Image.gz /b/o/include/config/kernel.release /k/out/

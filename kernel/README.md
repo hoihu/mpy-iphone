@@ -57,7 +57,20 @@ Orchard's apple-4k kernel (OrchardLinux/linux `ce692f892`, its `main` of
   mounting is not known.
 - `0019`: like `0013`, for what Orchard has added since: the drivers of the
   Samsung Exynos boards, the Secure Enclave and Touch ID. The image is at
-  19.7 MB with it.
+  19.8 MB with it.
+- `0020` and `0021`, the A8's JPEG codec, by kohei: backports of Orchard's
+  `a015cc584435` and `ac301671784e`, which came after our base (drop them
+  when the base has them). The driver, `apple_jpeg`, makes two V4L2
+  memory-to-memory devices, `apple-jpeg-enc` and `apple-jpeg-dec`. The
+  `v4l2` module does without them if they are missing, more slowly.
+- `0022`, ours: the controls of `t8010_isp` that Orchard has for the A10,
+  for the iPhone 6 too, and more: exposures longer than 1/16 s (the
+  automatic one may slow down to 1 frame a second, by hand up to 0.8 s),
+  windows to meter and focus in, saturation, sharpness, mains flicker, the
+  rear LED as a torch, full-range colours and the metadata of every frame.
+  Exposure, gain and colour temperature of the light are read from the
+  latter. The firmware finds the LED driver chip only if its enable line
+  (GPIO 8) is high when the camera starts; `system/camera.py` sees to it.
 
 A new base with another kernel version means a new kernel, new modules in the
 initrd and a new device tree, all three: `tools/install-boot.sh` writes them

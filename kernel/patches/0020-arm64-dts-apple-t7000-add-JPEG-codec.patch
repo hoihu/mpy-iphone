@@ -1,0 +1,70 @@
+From cee0fcacb1128d031a17b8e4a4819b47a7fbe61f Mon Sep 17 00:00:00 2001
+From: kohei <218933078+yamahei21python@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:41:53 +0900
+Subject: [PATCH 20/22] arm64: dts: apple: t7000: add JPEG codec
+
+Add the JPEG codec and its DART as the T7000 ADT describes them:
+jpeg@207b00000 (AIC 139, ps_jpg) through dart_jpeg@207b02000 (AIC 140,
+no SMMU front end), at the same addresses as on T7001. The node is in
+the shared SoC dtsi, so every T7000 board gets it.
+
+Verified on iPad mini 4 (j97): apple-jpeg probes, the DART initializes
+without faults, and the decoder and encoder devices encode/decode
+1920x1080 and 3264x2448 JPEG.
+
+Assisted-by: LLM
+Signed-off-by: kohei <218933078+yamahei21python@users.noreply.github.com>
+(backported from Orchard commit a015cc584435)
+---
+ arch/arm64/boot/dts/apple/t7000.dtsi | 35 ++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t7000.dtsi b/arch/arm64/boot/dts/apple/t7000.dtsi
+index 6641874b7..c5ac56a3d 100644
+--- a/arch/arm64/boot/dts/apple/t7000.dtsi
++++ b/arch/arm64/boot/dts/apple/t7000.dtsi
+@@ -330,6 +330,41 @@ cpufreq: performance-controller@202220000 {
+ 			#performance-domain-cells = <0>;
+ 		};
+ 
++		/*
++		 * JPEG codec: a single core in a 0x2000 MMIO window (no
++		 * RST-log SRAM) through dart-jpeg stream 0, ADT jpeg@207b00000
++		 * and dart-jpeg@207b02000 (AIC 139/140), on ps_jpg.
++		 */
++		jpeg: jpeg@207b00000 {
++			compatible = "apple,t7000-jpeg";
++			reg = <0x2 0x07b00000 0x0 0x2000>;
++			interrupt-parent = <&aic>;
++			interrupts = <AIC_IRQ 139 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&ps_jpg>;
++			iommus = <&dart_jpeg 0>;
++			status = "okay";
++		};
++
++		/*
++		 * ADT dart-jpeg ("dart,t7000", "dart,s5l8960x"): single 0x2000
++		 * DART register window with no SMMU front end, on the JPEG
++		 * core's power state. ADT lists IRQs 0x8c and 0x8d; the first
++		 * is the DART fault interrupt.
++		 */
++		dart_jpeg: iommu@207b02000 {
++			compatible = "apple,t7000-dart", "apple,s5l8960x-dart";
++			reg = <0x2 0x07b02000 0x0 0x2000>;
++			#iommu-cells = <1>;
++			interrupt-parent = <&aic>;
++			interrupts = <AIC_IRQ 140 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&ps_jpg>;
++			apple,runtime-pm;
++			apple,error-reflector = /bits/ 64 <0x20ffff000>;
++			apple,fetch-config = <0x000e0303>;
++			apple,diag-config = <0x00000100>;
++			status = "okay";
++		};
++
+ 		/*
+ 		 * Imagination MSVDX ("VXD393") H.264 decoder, ADT vxd@7F00000
+ 		 * (vxd-version 5). It has its own two-level GART, so no DART.
+-- 
+2.50.1 (Apple Git-155)
+
