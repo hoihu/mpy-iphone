@@ -1,116 +1,197 @@
-# The Fractals app: an explorer for six fractals, computed pixel by pixel in
-# @micropython.viper machine code (kernels.py).
+# The Fractals app: six fractals and their Julia sets over the whole display,
+# to fly into.
 #
-#   On the picture   one finger moves it, two zoom and turn it, a finger held
-#                    still dives in, a double tap zooms in; a tap on the
-#                    readout puts it away
+#   One finger       moves the picture; held still, it dives in there, and
+#                    follows the finger to wherever it goes next
+#   Two fingers      zoom and turn it; held still, they back out
+#   A double tap     zooms in
+#   A tap            shows the controls, or puts them away (they go by
+#                    themselves after a while)
 #   The dot          marks c on a fractal's map (where c is the pixel); the
-#                    inset shows the Julia set of that c. Drag the dot, or tap
-#                    the map to put it elsewhere
-#   JULIA            swaps the two: the Julia set large, the map in the inset,
+#                    inset shows the Julia set of that c. Drag the dot
+#   Julia / Map      swaps the two: the Julia set large, the map in the inset,
 #                    where a finger still moves the dot
-#   MORPH            the dot circles on its own (Newton: the method's step
+#   Morph            the dot circles on its own (Newton: the method's step
 #                    factor a does)
-#   COLORS, CYCLE    another palette; the colours run through it
-#   HOME             back to the whole picture
+#   Colours, Cycle   another palette; the colours drift through it, slowly
+#   Whole            back to the whole picture
 #   Volume buttons   the next and the previous fractal
 #
-# A touch that begins on the picture is the picture's (on_touch keeps it):
-# swipes to other panes start above or below it.
+# A touch that begins on the picture is the picture's. Swipes to other panes
+# start at a side of the glass, at its top or bottom, or on the controls.
 #
-# While something moves, the picture is drawn in blocks of 2 to 8 pixels,
-# whatever fits a frame; left alone it sharpens in bands, first to blocks of
-# 2 and then to every pixel of the screen.
-
-import array
+# The picture is not made here: src/ is a program in C that does it, on both
+# CPUs (see there). This file asks it for a frame, puts the controls on top
+# and knows where in the plane the picture is: exactly, however deep. The
+# middle is a pair of whole numbers in units of 2**-FRAC, and an offset from
+# it is a plain float times the scale.
 import cmath
 import math
+import os
+import select
+import struct
 import time
 
 import appkit
 import fbdev
 
-try:
-    from . import kernels as fk
-except SyntaxError:  # a MicroPython build without the native emitter
-    fk = None
-
 W, H = 750, 1334
-FG = 0xE8ECF2
-DIM = 0x7A869B
-BG = 0x070F0D
-CARD = 0x131824
-LINE = 0x263044
-ACCENT = 0x3DDC84  # viper green
-INK = 0x04060B
+FG = 0xF2F6FC
+DIM = 0xA9B6CC
+OFF = 0x5F6C84
+ACCENT = 0x3DDC84
+RED = 0xFF5A5F
 
-# The picture: the full width of the screen.
-CY0, CW, CH = 212, 750, 1000
-# The row of fractals to choose from, and the buttons.
-TS, TGAP, TX0, TY0 = 112, 10, 14, 90
-BUTTONS = ("JULIA", "MORPH", "COLORS", "CYCLE", "HOME")
-BW, BH, BGAP, BX0, BY0 = 136, 56, 10, 15, 1224
-# The inset, in the picture's bottom right corner.
-IN = 220
-IX, IY = CW - IN - 14, CY0 + CH - IN - 14
+HERE = __file__.rsplit("/", 1)[0]
+ENGINE = (HERE + "/bin/fractal", "/out/fractals/fractal")    # (the second: tools/sim.sh)
+RUN = "/run/fractals"
+ASK = "<8I7d2i144s144s24h"
+SAY = "<4I4f"
+MAGIC = 0x54435246
+FRAME, SMALL, PALETTE, PAUSE, END = 0, 1, 2, 3, 4
+SLOT = 256 * 256 * 4                    # bytes of a small picture's place
 
-Q = 1 << 28           # the kernels' fixed point
-A_MIN = 16 / Q        # plane units per pixel: as deep as Q28 shows cleanly
-A_MAX = 8 / CH
-C_MAX = 2.6           # how far the middle of the picture may leave the origin
-C_DOT = 2.5           # and the dot: beyond, the Julia sets are dust (and Q28 too small)
+FRAC = 1088                             # bits after the point
+K_MIN = 1e-285                          # plane units per pixel: as deep as those bits go
+K_MIN_NEWTON = 4e-14                    # Newton's stays with plain doubles
+K_MAX = 8 / H
+C_MAX = 2.6                             # how far the middle may leave the origin
+C_DOT = 2.5                             # and the dot: beyond, Julia sets are dust
 
-LEVELS = (2, 3, 4, 6, 8)   # block sizes of a moving picture
-FRAME_US = 36000      # the time a moving picture may take
-BAND_US = 22000       # and a band of a sharpening one
-PX_US = 0.12          # first guess of the time per pixel
+BUDGET = 9.0                            # ms the engine may take for a moving picture
+HOLD_MS = 380                           # a finger held still this long dives in
+HOLD2_MS = 600                          # and two back out
+SLOP = 12                               # a finger within this many pixels is still
+TWIST = 0.22                            # two fingers turn the picture once turned this far (radians)
+DIVE = 0.55                             # rate of a dive: twice as deep every 1.3 s
+DIVE_EASE = 1.2                         # seconds until it goes that fast
+SPIN = 0.3                              # radians per second of the morphing dot
+CYCLE_S = 150                           # seconds for the colours to go once round
+CYCLE_EASE = 2.5                        # seconds to get going, and to come to rest
+TAP_MS = 320                            # two taps within this are a double tap
+DOT = 48                                # a touch this near the dot takes hold of it
+UI_MS = 6000                            # the controls stay this long after the last touch on them
+EDGE_X, EDGE_TOP, EDGE_BOTTOM = 26, 60, 46      # touches from there on are the shell's
 
-HOLD_MS = 380         # a finger held still this long dives in
-SLOP = 12             # a finger within this many pixels is still
-TWIST = 0.22          # two fingers turn the picture once turned this far (radians)
-DIVE = 1.15           # zoom rate of a dive: twice as deep every 0.6 s
-SPIN = 0.3            # radians per second of the morphing dot
-EDGE_N = 96           # directions the set's edge is measured in
-EDGE_R = 2.6          # as far out as that looks
-CYCLE = 140           # palette entries per second
-TAP_MS = 350          # two taps within this are a double tap
-DOT = 46              # a touch this near the dot takes hold of it
+# The controls
+BAR = (24, 34, 702, 104, 30)            # the readout: x, y, w, h, corner
+DOCK = (24, 1022, 702, 244, 34)
+TS, TX0, TGAP, TY0 = 98, 44, 14, 1040   # the row of fractals
+BUTTONS = ("Julia", "Morph", "Colours", "Cycle", "Whole")
+BX0, BW, BY0, BH = 34, 136, 1154, 104
+IN = 208                                # the inset
+IX, IY = W - 24 - IN, 1022 - 20 - IN
 
+
+# --- numbers -------------------------------------------------------------------
+
+def fix(d):
+    """A float in units of 2**-FRAC, exactly."""
+    m, e = math.frexp(d)
+    n = int(m * 9007199254740992.0)
+    e += FRAC - 53
+    if e >= 0:
+        return n << e
+    return n >> -e if n >= 0 else -(-n >> -e)
+
+
+def flt(n):
+    """And back, rounded; for tiny ones as well."""
+    neg = n < 0
+    if neg:
+        n = -n
+    e = -FRAC
+    for s in (512, 256, 128, 64, 32):
+        if n >> (s + 64):
+            n >>= s
+            e += s
+    d = math.ldexp(float(n), e)
+    return -d if neg else d
+
+
+class View:
+    """Where a picture is: its middle (x, y), its scale k (plane units per
+    pixel) and u, the direction of the picture's right in the plane."""
+
+    def __init__(self, c, k, u):
+        self.x, self.y, self.k, self.u = fix(c.real), fix(c.imag), k, u
+
+    def copy(self):
+        v = View(0j, self.k, self.u)
+        v.x, v.y = self.x, self.y
+        return v
+
+    def point(self, w):
+        """The plane's point at w, a complex pixel offset from the middle."""
+        d = self.u * w
+        return self.x + fix(d.real * self.k), self.y + fix(d.imag * self.k)
+
+    def hold(self, p, w):
+        """Move so that the plane's point p is at w."""
+        d = self.u * w
+        self.x = p[0] - fix(d.real * self.k)
+        self.y = p[1] - fix(d.imag * self.k)
+
+    def where(self, x, y):
+        """The pixel offset of a point; far away it is just large."""
+        d = complex(flt(x - self.x), flt(y - self.y))
+        if abs(d.real) + abs(d.imag) > 1e6 * self.k:
+            return 1e6 + 0j
+        return complex(d.real / self.k, d.imag / self.k) / self.u
+
+    def centre(self):
+        return complex(flt(self.x), flt(self.y))
+
+
+# --- the fractals ----------------------------------------------------------------
 
 class Family:
     """A fractal: its map (the parameter plane) and its Julia sets."""
 
-    def __init__(self, name, formula, kernel, centre, height, turn, mirror, julia_height, orbit, angle, out=0.02):
+    def __init__(self, name, formula, centre, height, turn, mirror, julia_height, orbit, angle, edge=None):
         self.name = name
         self.formula = formula
-        self.kernel = kernel
-        # A view is its middle C and A, the plane's step per pixel to the
-        # right; a pixel down is A turned a quarter (mirror: which way). The
-        # canvas's height spans `height` plane units, turned by `turn` degrees.
-        self.C = centre
-        self.A = cmath.rect(height / CH, math.radians(turn))
-        self.sig = mirror
-        self.JA = cmath.rect(julia_height / CH, math.radians(turn))
-        # The morphing dot goes around `orbit`, a point inside the set, `out`
-        # outside the set's edge, starting in direction `angle`.
+        self.c = centre
+        # the display's height spans `height` plane units, turned by `turn` degrees
+        self.k = height / H
+        self.jk = julia_height / H
+        self.u = cmath.rect(1, math.radians(turn))
+        self.sig = mirror       # which way down the display is, a quarter turn from u
+        # The morphing dot goes around `orbit`, a point inside the set, just
+        # outside the set's edge, starting in direction `angle`. edge: how far
+        # that is in 96 directions, in hundredths.
         self.orbit = orbit
         self.angle = angle
-        self.out = out
-        # f(-z) = f(z): the Julia sets look the same turned half around
-        self.even = kernel not in ("cubic", "newton")
-        self.edge = None
+        self.edge = [int(edge[i:i + 2], 16) / 100 for i in range(0, len(edge), 2)] if edge else [0.45]
+
+    def path(self, ang):
+        """How far from orbit the morphing dot goes in direction ang."""
+        e = self.edge
+        t = (ang / (2 * math.pi)) % 1.0 * len(e)
+        k = int(t) % len(e)
+        return e[k] + (e[(k + 1) % len(e)] - e[k]) * (t - int(t))
 
 
 FAMILIES = (
-    Family("Mandelbrot", "z^2 + c", "mandelbrot", complex(-0.75, 0), 3.3, 90, -1, 3.7, 0j, 2.6),
-    Family("Burning Ship", "(|x| + i|y|)^2 + c", "ship", complex(-0.45, -0.55), 4.9, 0, 1, 4.6, complex(-0.6, -0.5), 0.5, 0.12),
-    Family("Tricorn", "conj(z)^2 + c", "tricorn", complex(-0.25, 0), 4.4, 90, -1, 4.2, 0j, 2.2),
-    Family("Celtic", "|Re z^2| + i Im z^2 + c", "celtic", complex(-0.7, 0), 3.8, 90, -1, 4.0, complex(-0.5, 0), 3.14, 0.12),
-    Family("Cubic", "z^3 + c", "cubic", 0j, 3.2, 0, -1, 3.4, 0j, 1.0),
+    Family("Mandelbrot", "z^2 + c", complex(-0.7, 0), 4.25, 90, -1, 3.9, 0j, 2.6,
+           "1f20222527292c2e2f3133353636373a3c3e3e3e3f4142434346484b4a4948494a4b4d4e4d4d4d4e4f4f4f4f4f4e5862"
+           "6d62584e4f4f4f4f4f4e4d4d4d4e4d4b4a4948494a4b4846434342413f3e3e3e3c3a3736363533312f2e2c2927252220"),
+    Family("Burning Ship", "(|x| + i|y|)^2 + c", complex(-0.45, -0.55), 5.6, 0, 1, 5.4, complex(-0.6, -0.5), 0.5,
+           "6b69676767686a6e7681898e8c8375675c544f4b4846454546464748494b4c4d4e505154575b61676b6b665d53494239"
+           "3d373634322f2e2c2b2929272625242526272727272727272727282a2b2d3135393d4249546271808b92918a817a746f"),
+    Family("Tricorn", "conj(z)^2 + c", complex(-0.25, 0), 5.2, 90, -1, 4.6, 0j, 2.2,
+           "1b1c1c1c1d1e1e1f2122242629344c6b796b4c3429262422211f1e1e1d1c1c1c1b1c1c1c1d1e1e1f2122242629344c6b"
+           "796b4c3429262422211f1e1e1d1c1c1c1b1c1c1c1d1e1e1f2122242629344c6b796b4c3429262422211f1e1e1d1c1c1c"),
+    Family("Celtic", "|Re z^2| + i Im z^2 + c", complex(-0.7, 0), 4.4, 90, -1, 4.4, complex(-0.5, 0), 3.14,
+           "5d5d5c5954504c49474544434343434445484b4f54595e646d767b786f61554b433d3733302e2c2b2b2a2f3a4c576164"
+           "696461574c3a2f2a2b2b2c2e3033373d434b55616f787b766d645e59544f4b48454443434343444547494c5054595c5d"),
+    Family("Cubic", "z^3 + c", 0j, 4.0, 0, -1, 4.2, 0j, 1.0,
+           "2e3033373a3d4042444545484a4d4d4e4e505050505053565a565350505050504e4e4d4d4a4845454442403d3a373330"
+           "2e3033373a3d4042444545484a4d4d4e4e505050505053565a565350505050504e4e4d4d4a4845454442403d3a373330"),
     # Newton has no map: its dot is the step factor a, circling 1
-    Family("Newton", "z - a (z^3 - 1) / 3z^2", "newton", 0j, 4.2, 90, -1, 0, complex(1, 0), 0.0),
+    Family("Newton", "z - a (z^3 - 1) / 3z^2", 0j, 5.2, 90, -1, 0, complex(1, 0), 0.0),
 )
-NEWTON_R = 0.45
+NEWTON = 5
 
 # The first colours are what lies far from the set: kept dark.
 PALETTES = (
@@ -119,220 +200,228 @@ PALETTES = (
     ("Ultra", (0x000210, 0x000764, 0x206BCB, 0xEDFFFF, 0xFFAA00, 0x301000)),
     ("Neon", (0x06000C, 0x1E0040, 0x5A00C8, 0xFF2BD6, 0xFFD0F0, 0x00E5FF, 0x004060, 0x100820)),
     ("Aurora", (0x01060A, 0x052A2E, 0x0B6A5A, 0x3DDC84, 0xE8FFB0, 0xFFE14D, 0x7A4DFF, 0x1A0B3A)),
+    ("Dusk", (0x05030C, 0x1C1238, 0x54306E, 0xB0568A, 0xF2A07E, 0xFFE6C0, 0x7FA6B8, 0x1C2C48)),
     ("Ink", (0x000000, 0x14161A, 0x30343C, 0xFFFFFF, 0xB0B8C8, 0x50586A, 0x101216)),
 )
 
 
-def _ramp(stops):
-    """A palette of fk.PAL colours through evenly spaced stops and back to the first."""
-    n = len(stops)
-    size = fk.PAL
-    pal = array.array("I", bytes(4 * size))
-    for i in range(size):
-        f = i * n / size
-        k = int(f)
-        u = f - k
-        u = u * u * (3 - 2 * u)
-        a, b = stops[k], stops[(k + 1) % n]
-        c = 0
-        for sh in (16, 8, 0):
-            ca, cb = (a >> sh) & 255, (b >> sh) & 255
-            c |= int(ca + (cb - ca) * u) << sh
-        pal[i] = c
-    return pal
-
-
-def _zoom_text(z):
+def zoom_text(z):
     if z < 10:
-        return "x%.2f" % z
-    if z < 1000:
+        return "x%.1f" % z
+    if z < 1e4:
         return "x%d" % z
-    return "x%.1fk" % (z / 1000)
+    for unit, name in ((1e6, "k"), (1e9, "M")):
+        if z < unit:
+            z /= unit / 1000
+            return ("x%.1f%s" if z < 100 else "x%d%s") % (z, name)
+    e = int(math.log(z) / math.log(10) + 1e-9)
+    m = z / math.pow(10, e)
+    if m >= 9.95:
+        m, e = 1.0, e + 1
+    return "x%.1f E%d" % (m, e)
 
+
+def ease(u):
+    return u * u * (3 - 2 * u)
+
+
+# --- the engine --------------------------------------------------------------------
+
+class Engine:
+    """The program that makes the pictures, and the talk with it."""
+
+    def __init__(self):
+        self.why = ""
+        self.ask_f = self.say_f = self.pic = self.small = None
+        self.buf = bytearray(struct.calcsize(SAY))
+        for p in ENGINE:
+            try:
+                os.stat(p)
+                break
+            except OSError:
+                pass
+        else:
+            self.why = "its engine is not installed"
+            return
+        # the FIFOs are opened both ways, so that neither side waits for the other here
+        os.system("mkdir -p %s && rm -f %s/* && mkfifo -m 600 %s/ask %s/say" % (RUN, RUN, RUN, RUN))
+        self.say_f = open(RUN + "/say", "r+b")
+        self.ask_f = open(RUN + "/ask", "r+b")
+        self.poll = select.poll()
+        self.poll.register(self.say_f, select.POLLIN)
+        # it must not outlive the app: END, or `ask` without a writer, ends it
+        os.system("%s --serve %s %d %d >%s/log 2>&1 </dev/null &" % (p, RUN, W, H, RUN))
+
+    @property
+    def ok(self):
+        return self.ask_f is not None
+
+    def ask(self, cmd, fi=0, julia=False, moving=False, shift=0, slot=0, size=0, view=None, sig=1.0, c=0j, zoom=1.0,
+            glass=(), stops=None):
+        """Returns what it says (a tuple, SAY), or None."""
+        if not self.ask_f:
+            return None
+        if view:
+            x, y, a = view.x, view.y, (view.u.real * view.k, view.u.imag * view.k)
+        else:
+            x, y, a = 0, 0, (1.0, 0.0)
+        if stops:
+            xs = b"".join([struct.pack("<Q", s) for s in stops])
+            xs += bytes(144 - len(xs))
+        else:
+            xs = abs(x).to_bytes(144, "little")
+        g = [int(v) for r in glass for v in r]
+        self.ask_f.write(struct.pack(ASK, MAGIC, cmd, fi, julia, moving, shift, slot, size, a[0], a[1], sig,
+                                     c.real, c.imag, zoom, BUDGET, x < 0, y < 0, xs, abs(y).to_bytes(144, "little"),
+                                     *(g + [0] * (24 - len(g)))))
+        if cmd == END:
+            return None
+        if not self.poll.poll(5000):
+            self.fail()
+            return None
+        self.say_f.readinto(self.buf)
+        s = struct.unpack(SAY, self.buf)
+        if s[0] != MAGIC:
+            self.fail()
+            return None
+        return s
+
+    def fail(self):
+        self.why = "its engine stopped"
+        try:
+            with open(RUN + "/log") as f:
+                print("fractals:", f.read()[-600:])
+        except OSError:
+            pass
+        self.end()
+
+    def picture(self, fb):
+        if self.pic is None:
+            self.pic = open(RUN + "/picture", "rb")
+        self.pic.seek(0)
+        self.pic.readinto(fb)
+
+    def small_one(self, slot, fb):
+        if self.small is None:
+            self.small = open(RUN + "/small", "rb")
+        self.small.seek(slot * SLOT)
+        self.small.readinto(fb)
+
+    def end(self):
+        if self.ask_f:
+            try:
+                self.ask(END)
+            except OSError:
+                pass
+        for f in (self.pic, self.small, self.ask_f, self.say_f):
+            if f:
+                f.close()
+        self.pic = self.small = self.ask_f = self.say_f = None
+
+
+# --- the app -------------------------------------------------------------------------
 
 class Main(appkit.App):
     def __init__(self, ctx):
         super().__init__(ctx)
+        self.engine = None
+        self.ins = fbdev.FB(None, IN, IN)
+        self.thumbs = [fbdev.FB(None, TS, TS) for _ in FAMILIES]
         self.fi = 0
         self.fam = FAMILIES[0]
-        self.julia = True
-        self.morph = True
+        self.julia = False
+        self.morph = False
         self.cycle = False
-        self.nf = 0            # fingers on the glass
-        self.grab = None       # what the touch holds: "view", "dot" or None
-        if fk is None:
-            return
-        self.cv = fbdev.FB(None, CW, CH)       # the picture, every pixel
-        self.idx = bytearray(CW * CH * 2)      # and its palette positions
-        self.lo = {}                           # block size -> (FB, w, h)
-        self.lo_idx = bytearray((CW // 2 + 1) * (CH // 2 + 1) * 2)
-        self.ins = fbdev.FB(None, IN, IN)
-        self.ins_lo = fbdev.FB(None, IN // 2, IN // 2)
-        self.ins_idx = bytearray(IN * IN * 2)
-        self.thumbs = [fbdev.FB(None, TS, TS) for _ in FAMILIES]
-        self.kernels = {}
-        # the palette position of each smooth iteration count: steep at
-        # first, so the far field has colour, and flatter the deeper it gets
-        self.lut = array.array("I", [int(110 * math.sqrt(max(0, i - 3))) for i in range(fk.LUT)])
+        self.flow = 0.0         # how fast the colours drift now, 0 to 1
+        self.shift = 0.0        # and where they are, of 65536
         self.pi = 0
-        self.pal = _ramp(PALETTES[0][1])
-        self.shift = 0.0
-        self.hud = True
+        self.fading = 0         # ticks_ms until which one palette becomes the next, or 0
+        self.nf = 0             # fingers on the glass
+        self.grab = None        # what the touch holds: "view", "dot" or None
+        self.anim = None
+        self.diving = 0         # 1 in, -1 out
+        self.moved = self.multi = self.quick = self.turning = False
+        self.t_down = self.t_land = 0
+        self.down_xy = (0, 0)
+        self.down_pts = []
+        self.tap = None         # a tap that may become a double one: (ticks_ms, x, y)
+        self.held_p = []
+        self.held_k = 0.0
+        self.held_u = 1 + 0j
+        self.cur_w = 0j
         self.toast = None
         self.toast_until = 0
-        self.hint = True       # the first frames shown explain the fingers
-        self.anim = None
-        self.diving = False
-        self.moved = False
-        self.multi = False
-        self.quick = False
-        self.tap_t = -10000
-        self.tap_xy = (0, 0)
-        self.t_down = 0
-        self.down_xy = (0, 0)
-        self.cur_w = 0j
-        self.a_P = (0j, 0j)
-        self.a_A = 0j
-        self.turning = False
-        self.redraw = False
-        self.status = ""
-        self.ticks = 0
+        self.ui = 1.0           # the controls: 0 away, 1 there
+        self.ui_want = True
+        self.ui_until = 0       # ticks_ms when they go, 0: not by themselves
+        self.hint = True        # the first time, a word about the fingers
+        self.redraw = True      # something on top of the picture changed
+        self.more = True        # the engine is not done with it
+        self.said = None
+        self.pace = 0.0         # how far a dive has got to its full speed
         self._t = time.ticks_ms()
-        self._enter(0, True)
-        self.morph = True
+        self._family(0, False)
 
-    # --- the fractal shown ----------------------------------------------------
+    # --- the fractal shown ----------------------------------------------------------
 
-    def _kernel(self):
-        name = self.fam.kernel
-        k = self.kernels.get(name)
-        if k is None:
-            k = self.kernels[name] = fk.kernel(name)
-        return k
+    def _home(self, julia):
+        f = self.fam
+        return View(0j, f.jk, f.u) if julia else View(f.c, f.k, f.u)
 
-    def _enter(self, fi, julia):
+    def _family(self, fi, julia):
         """Show a fractal's map or its Julia set (or Newton) from home."""
         self.fi = fi % len(FAMILIES)
         f = self.fam = FAMILIES[self.fi]
-        self.newton = f.kernel == "newton"
+        self.newton = self.fi == NEWTON
         self.julia = julia and not self.newton
-        self.morph = False
         self.ang = f.angle
-        self.out = 0.0   # the dot's distance beyond its path
-        # the dot (Newton: the step factor a)
-        self.c = self._c_home()
-        # the view not shown: (C, A) of the map or of the Julia set
-        self.other = (f.C, f.A) if self.julia else (0j, f.JA)
-        self.C, self.A = (0j, f.JA) if self.julia else (f.C, f.A)
-        self.cost = PX_US
+        self.out = 0.0          # the dot's distance beyond its path
+        self.c = complex(1, 0) if self.newton else f.orbit + cmath.rect(f.path(f.angle), f.angle)
+        self.view = self._home(self.julia)
+        self.other = self._home(not self.julia)     # the view not shown
         self.anim = None
-        self.diving = False
-        self.toast = None
-        self._changed()
+        self.diving = 0
         self.ins_dirty = True
-        self.ins_ok = False
+        self.redraw = True
 
-    def _c_home(self):
+    def _zoom(self):
         f = self.fam
-        return f.orbit if self.newton else f.orbit + cmath.rect(self._path(f.angle), f.angle)
-
-    def _path(self, ang):
-        """How far from fam.orbit the morphing dot goes in direction ang: just
-        past the first point outside the set."""
-        f = self.fam
-        e = f.edge
-        if e is None:
-            if self.newton:
-                e = [NEWTON_R]
-            else:
-                # the kernel draws EDGE_N rays from orbit as one-row pictures
-                fn, sm = self._kernel()
-                M = 256
-                ray = fbdev.FB(None, M, 1)
-                idx = self.ins_idx
-                raw = []
-                for k in range(EDGE_N):
-                    d = cmath.rect(EDGE_R / M, 2 * math.pi * k / EDGE_N)
-                    fn(0, 0, 0, ray, idx, self.lut, sm, self.pal,
-                       [0, 0, M, 1, round(f.orbit.real * Q), round(f.orbit.imag * Q),
-                        round(d.real * Q), round(d.imag * Q), 0, 0, 0, 0, 0, 80, 0, 0])
-                    i = 1
-                    while i < 2 * M and idx[i] == 0xFF:
-                        i += 2
-                    raw.append((i // 2) * EDGE_R / M + f.out)
-                ray.close()
-                self.ins_dirty = True
-                # round off the steps between one bulb and the next
-                e = [(raw[k - 2] + 2 * raw[k - 1] + 3 * raw[k] + 2 * raw[(k + 1) % EDGE_N] + raw[(k + 2) % EDGE_N]) / 9
-                     for k in range(EDGE_N)]
-            f.edge = e
-        t = (ang / (2 * math.pi)) % 1.0 * len(e)
-        k = int(t)
-        return e[k % len(e)] + (e[(k + 1) % len(e)] - e[k % len(e)]) * (t - k)
-
-    def _home_A(self):
-        return self.fam.JA if self.julia else self.fam.A
-
-    def _changed(self):
-        """The picture is no longer what is on the screen: draw it again."""
-        self.dirty = True
-        self.todo = []
-        self.complete = False
-
-    def _c_changed(self):
-        """The dot moved: the Julia set is another one, wherever it is shown."""
-        if self.julia or self.newton:
-            self._changed()
-        else:
-            self.ins_dirty = True
+        return (f.jk if self.julia else f.k) / self.view.k
 
     def _set_c(self, c):
-        if not self.newton and abs(c) > C_DOT:
+        if abs(c) > C_DOT and not self.newton:
             c *= C_DOT / abs(c)
         if c != self.c:
             f = self.fam
             self.c = c
             self.ang = cmath.phase(c - f.orbit)
-            self.out = abs(c - f.orbit) - self._path(self.ang)
-            self._c_changed()
+            self.out = abs(c - f.orbit) - f.path(self.ang)
+            self.redraw = True
+            if not self.julia:
+                self.ins_dirty = True       # (beside a Julia set it is the map, which stays)
 
-    def _maxit(self):
-        if self.newton:
-            return 56
-        z = abs(self._home_A()) / abs(self.A)
-        return min(fk.MAXIT, int((72 if self.julia else 100) + 55 * math.log(max(1.0, z), 2)))
+    def set_family(self, fi):
+        self._family(fi, self.julia)
+        self._say(self.fam.name, 1200)
 
     def set_julia(self, on):
         if self.newton or on == self.julia:
             return
+        if on:
+            # the dot is out of sight on a map moved elsewhere: c is what one looks at
+            x, y = self._dot_xy()
+            if not (0 <= x < W and 0 <= y < H):
+                self._set_c(self.view.centre())
         self.julia = on
-        self.other, (self.C, self.A) = (self.C, self.A), self.other
+        self.view, self.other = self.other, self.view
         self.anim = None
-        self.cost = PX_US
-        self._changed()
-        self.ins_dirty = True
-        self._say("move the dot in the map to reshape" if on else "drag the dot, or tap to place it", 4000)
-        self._draw_buttons()
-
-    def set_family(self, fi):
-        morph = self.morph
-        self._enter(fi, self.julia)   # the same kind of picture of the other fractal
-        self.morph = morph
-        self._draw_header()
-        self._draw_thumbs()
-        self._draw_buttons()
-
-    def next_mode(self, delta=1):
-        if fk is not None:
-            self.set_family(self.fi + delta)
+        self.ins_dirty = self.redraw = True
 
     def set_palette(self, pi):
         self.pi = pi % len(PALETTES)
-        self.pal = _ramp(PALETTES[self.pi][1])
-        self._render_thumbs()
-        self._draw_thumbs()
-        self._changed()
-        self.ins_dirty = True
+        self.engine.ask(PALETTE, moving=True, size=len(PALETTES[self.pi][1]), stops=PALETTES[self.pi][1])
+        self.fading = time.ticks_add(time.ticks_ms(), 800)
+        self.more = True
         self._say(PALETTES[self.pi][0], 1500)
 
     def _say(self, text, ms):
@@ -340,156 +429,68 @@ class Main(appkit.App):
         self.toast_until = time.ticks_add(time.ticks_ms(), ms)
         self.redraw = True
 
-    # --- rendering ------------------------------------------------------------
+    def show_ui(self, on):
+        self.ui_want = on
+        self.ui_until = time.ticks_add(time.ticks_ms(), UI_MS) if on else 0
+        self.redraw = True
 
-    def _draw(self, dst, idx, w, h, B, y0, C, A, fw, fh, julia, c, maxit, shift=None):
-        """Rows y0 .. y0 + h of the fw x fh pixel picture with C in its middle
-        and A per pixel, in blocks of B pixels (w to a row), into dst and idx.
-        Returns the iterations done and the microseconds taken."""
-        fn, sm = self._kernel()
-        sig = self.fam.sig
-        dxr = round(A.real * Q)
-        dxi = round(A.imag * Q)
-        dyr = -sig * dxi
-        dyi = sig * dxr
-        o = C + A * complex(B / 2 - fw / 2, sig * (B / 2 - fh / 2))
-        stride = dst.stride // 4
-        g = [y0 * stride, stride - w, w, h,
-             round(o.real * Q) + y0 * B * dyr, round(o.imag * Q) + y0 * B * dyi,
-             B * dxr, B * dxi, B * dyr, B * dyi,
-             1 if julia else 0, round(c.real * Q), round(c.imag * Q),
-             maxit, int(self.shift) if shift is None else shift, y0 * w]
-        t0 = time.ticks_us()
-        n = fn(0, 0, 0, dst, idx, self.lut, sm, self.pal, g)
-        return n, max(1, time.ticks_diff(time.ticks_us(), t0))
+    # --- the small pictures -------------------------------------------------------------
 
-    def _lo(self, B):
-        lo = self.lo.get(B)
-        if lo is None:
-            w, h = -(-CW // B), -(-CH // B)
-            lo = self.lo[B] = (fbdev.FB(None, w, h), w, h)
-        return lo
+    def _map_k(self):
+        return self.fam.k * (H * 0.86 / IN)
 
-    def _half(self):
-        """True if the picture is its own half-turn: a Julia set of an even
-        formula around the origin. Then half of it is computed, half copied."""
-        return self.julia and self.fam.even and self.C == 0j
-
-    def _preview(self):
-        """The whole picture in one go, in blocks small enough for a frame."""
-        B = LEVELS[-1]
-        for b in LEVELS:
-            if -(-CW // b) * -(-CH // b) * self.cost <= FRAME_US:
-                B = b
-                break
-        fbB, w, h = self._lo(B)
-        rows = (h + 1) // 2 if self._half() else h
-        t0 = time.ticks_us()
-        n, us = self._draw(fbB, self.lo_idx, w, rows, B, 0, self.C, self.A, CW, CH, self.julia, self.c, self._maxit())
-        if rows < h:
-            fk.mirror32(0, w * h, w * (h // 2), fbB)
-            us = time.ticks_diff(time.ticks_us(), t0)
-        self.cv.sblit(fbB, 0, 0, w * B, h * B, 0)
-        self.cost = us / (w * h)
-        self.band_cost = us / (w * rows)
-        self.todo = [2, 1] if B > 2 else [1]
-        self.shown = fbB
-        self.row = 0
-        self.rows = 4
-        self.complete = False
-        self.status = "%d x %d  %d ms  %d Mit/s" % (w, h, (us + 500) // 1000, n // us)
-
-    def _refine(self):
-        """One more band of the sharper picture."""
-        B = self.todo[0]
-        if B == 1:
-            dst, idx, w, h = self.cv, self.idx, CW, CH
-        else:
-            dst, w, h = self._lo(B)
-            idx = self.lo_idx
-        if self.row == 0:
-            self.acc_us = 0
-            self.acc_n = 0
-            if B > 1:
-                dst.sblit(self.shown, 0, 0, w, h, 0)   # what is not sharper yet
-        end = (h + 1) // 2 if self._half() else h
-        # as many rows as the last band's pace allows, but no sudden leaps: a
-        # band that runs into the set's inside costs many times the one before
-        rows = int(BAND_US / (w * self.band_cost))
-        rows = max(2, min(rows, self.rows * 2, end - self.row))
-        t0 = time.ticks_us()
-        n, us = self._draw(dst, idx, w, rows, B, self.row, self.C, self.A, CW, CH, self.julia, self.c, self._maxit())
-        self.band_cost = us / (w * rows)
-        if end < h:
-            a = self.row * w
-            k = (min(self.row + rows, h // 2) - self.row) * w
-            fk.mirror32(a, w * h - a, k, dst)
-            if B == 1:
-                fk.mirror16(a, w * h - a, k, idx)
-            us = time.ticks_diff(time.ticks_us(), t0)
-        self.rows = rows
-        self.row += rows
-        self.acc_us += us
-        self.acc_n += n
-        if B > 1:
-            self.cv.sblit(dst, 0, 0, w * B, h * B, 0)
-        if self.row < end:
-            self.status = "%d x %d  %d%%" % (w, h, self.row * 100 // end)
-            return
-        self.status = "%d x %d  %.2f s  %d Mit/s" % (w, h, self.acc_us / 1e6, self.acc_n // self.acc_us)
-        self.todo.pop(0)
-        self.row = 0
-        self.rows = 4
-        if not self.todo:
-            self.complete = True
-
-    def _map_A(self):
-        return self.fam.A * (CH * 0.86 / IN)
-
-    def _inset(self, fast):
-        """The inset: the map beside a Julia set, the dot's Julia set beside
-        the map (fast: in blocks of 2)."""
-        f = self.fam
+    def _inset(self):
+        """The map beside a Julia set, the dot's Julia set beside the map."""
         self.ins_dirty = False
         if self.newton:
             return
-        if self.julia:
-            C, A, c = f.C, self._map_A(), 0j
-        else:
-            C, A, c = 0j, f.JA * (CH / IN), self.c
-        B = 2 if fast else 1
-        dst = self.ins_lo if fast else self.ins
-        n = IN // B
-        if self.julia or not f.even:
-            self._draw(dst, self.ins_idx, n, n, B, 0, C, A, IN, IN, not self.julia, c, 64)
-        else:
-            # a Julia set around the origin: half of it, and that turned around
-            self._draw(dst, self.ins_idx, n, n // 2, B, 0, C, A, IN, IN, True, c, 64)
-            fk.mirror32(0, n * n, n * n // 2, dst)
-            fk.mirror16(0, n * n, n * n // 2, self.ins_idx)
-        if fast:
-            self.ins.sblit(dst, 0, 0, IN, IN, 0)
-        self.ins_ok = not fast
+        f = self.fam
+        v = View(f.c, self._map_k(), f.u) if self.julia else View(0j, f.jk * (H * 0.86 / IN), f.u)
+        self.engine.ask(SMALL, self.fi, not self.julia, shift=int(self.shift), slot=0, size=IN, view=v, sig=f.sig, c=self.c)
+        self.engine.small_one(0, self.ins)
 
-    def _render_thumbs(self):
-        fam = self.fam
+    def _thumbs(self):
         for i, f in enumerate(FAMILIES):
-            self.fam = f
-            self._draw(self.thumbs[i], self.lo_idx, TS, TS, 1, 0, f.C, f.A * (CH * 0.8 / TS), TS, TS, False, f.orbit, 56, 0)
-        self.fam = fam
+            v = View(f.c, f.k * (H * 0.72 / TS), f.u)
+            self.engine.ask(SMALL, i, False, slot=1 + i, size=TS, view=v, sig=f.sig, c=1 + 0j)
+            self.engine.small_one(1 + i, self.thumbs[i])
 
-    # --- the shell ------------------------------------------------------------
+    # --- the shell --------------------------------------------------------------------
 
-    def open(self):
-        self.draw_chrome()
+    @property
+    def dots(self):
+        return self.ui_want
+
+    def _start(self):
+        self.engine = Engine()
+        if self.engine.ok:
+            self.engine.ask(PALETTE, size=len(PALETTES[self.pi][1]), stops=PALETTES[self.pi][1])
+            self._thumbs()
+            self.ins_dirty = True
+
+    def enter(self):
+        self._t = time.ticks_ms()
+        if self.engine and not self.engine.ok:
+            self.engine = None      # another try
+        self.redraw = self.more = True
+        self.show_ui(True)
+        if self.hint:
+            self.hint = False
+            self._say("hold to dive in  -  tap for the controls", 5000)
+
+    def leave(self):
+        self.nf = 0
+        self.grab = None
+        self.diving = 0
+        self.tap = None
+        if self.engine:
+            self.engine.ask(PAUSE)
 
     def close(self):
         """Unloaded: the buffers go back at once."""
-        if fk is None:
-            return
-        bufs = [self.cv, self.ins, self.ins_lo] + self.thumbs + [lo[0] for lo in self.lo.values()]
-        self.lo = {}
-        for b in bufs:
+        if self.engine:
+            self.engine.end()
+        for b in [self.ins] + self.thumbs:
             b.close()
 
     def on_touch(self, touch):
@@ -497,140 +498,170 @@ class Main(appkit.App):
 
     def on_button(self, name, kind):
         if kind == "press" and name in ("vol_up", "vol_down"):
-            self.next_mode(1 if name == "vol_up" else -1)
+            self.set_family(self.fi + (1 if name == "vol_up" else -1))
             return True
         return False
 
-    # --- chrome ---------------------------------------------------------------
+    # --- on top of the picture ----------------------------------------------------------
 
-    def draw_chrome(self):
+    def _slide(self):
+        """How far the bar and the dock are out of their places, in pixels."""
+        e = 1 - ease(self.ui)
+        return -int(e * 150), int(e * 330)
+
+    def _glass(self):
+        """The panes of frosted glass the engine puts under the controls."""
+        up, down = self._slide()
+        x, y, w, h, r = BAR
+        out = [(x, y + up, w, h, r, 256)] if self.ui > 0 else []
+        if self.ui > 0:
+            x, y, w, h, r = DOCK
+            out.append((x, y + down, w, h, r, 256))
+        if self.toast:
+            tw, th = self.fb.measure(self.toast, "sans")
+            out.append(((W - tw) // 2 - 26, self._toast_y(), tw + 52, 58, 28, 256))
+        return out
+
+    def _toast_y(self):
+        return 60 + int(100 * ease(self.ui))
+
+    def _overlay(self):
         fb = self.fb
-        fb.fill(BG)
-        fb.rect(0, CY0, CW, CH, INK)
-        if fk is None:
-            fb.text("Fractals", 24, 18, FG, 1, None, "sans_lg")
-            msg = "This MicroPython has no native emitter"
-            tw, _ = fb.measure(msg, "sans")
-            fb.text(msg, (W - tw) // 2, CY0 + CH // 2 - 12, DIM, 1, None, "sans")
+        if self.toast:
+            tw, th = fb.measure(self.toast, "sans")
+            fb.text(self.toast, (W - tw) // 2, self._toast_y() + (58 - th) // 2, FG, 1, None, "sans")
+        held = self.grab == "dot"
+        if self.ui <= 0:
             return
-        self._render_thumbs()
-        self._draw_header()
-        self._draw_thumbs()
-        self._draw_buttons()
-
-    def _draw_header(self):
-        fb = self.fb
-        fb.rect(0, 0, W, TY0 - 6, BG)
-        x = fb.text(self.fam.name, 24, 18, FG, 1, None, "sans_lg")
-        fb.text(self.fam.formula, x + 22, 33, DIM, 1, None, "sans")
-
-    def _draw_thumbs(self):
-        fb = self.fb
-        fb.rect(0, TY0 - 6, W, TS + 12, BG)
-        for i in range(len(FAMILIES)):
-            x = TX0 + i * (TS + TGAP)
-            if i == self.fi:
-                fb.rrect(x - 4, TY0 - 4, TS + 8, TS + 8, 8, ACCENT)
-                fb.blit(self.thumbs[i], x, TY0)
+        up, down = self._slide()
+        # the readout
+        x, y, w, h, _ = BAR
+        y += up
+        f = self.fam
+        fb.text(f.name, x + 28, y + 14, FG, 1, None, "sans_lg")
+        what = f.formula if self.newton or not self.julia else "Julia set of %+.4f %+.4fi" % (self.c.real, self.c.imag)
+        fb.text(what, x + 28, y + 60, DIM, 1, None, "sans")
+        z = zoom_text(self._zoom())
+        tw, _ = fb.measure(z, "sans_lg")
+        fb.text(z, x + w - 28 - tw, y + 14, FG, 1, None, "sans_lg")
+        s = self.said
+        if s:
+            t = "%d steps" % s[2]
+            tw, _ = fb.measure(t, "sans")
+            fb.text(t, x + w - 28 - tw, y + 60, DIM, 1, None, "sans")
+            if s[4] < 1 and not self._moving():     # sharpening
+                fb.rect(x + 28, y + h - 5, int((w - 56) * s[4]), 2, ACCENT)
+        # the inset and the dot
+        if not self.newton:
+            dx, dy = self._dot_xy()
+            if not self.julia and -20 < dx < W + 20 and 0 < dy < H:
+                fb.ring(dx, dy, 19, 8, 0x04060B, 120)
+                fb.ring(dx, dy, 17, 4, ACCENT if held else 0xFFFFFF)
+            ix = IX + int((1 - ease(self.ui)) * (IN + 40))
+            fb.rrect(ix - 4, IY - 4, IN + 8, IN + 8, 10, ACCENT if held and self.julia else 0xD5DDEA)
+            if ix + IN <= W:
+                fb.blit(self.ins, ix, IY)
             else:
-                fb.rrect(x - 2, TY0 - 2, TS + 4, TS + 4, 6, LINE)
-                fb.blit(self.thumbs[i], x, TY0)
-                fb.blend(x, TY0, TS, TS, BG, 110)
-
-    def _draw_buttons(self):
-        fb = self.fb
-        fb.rect(0, BY0 - 4, W, BH + 8, BG)
+                fb.blit(self.ins, ix, IY, 0, 0, 0, max(1, W - ix), IN)
+            if self.julia and ix == IX and IX + 8 <= dx < IX + IN - 8 and IY + 8 <= dy < IY + IN - 8:
+                fb.ring(dx, dy, 11, 5, 0x04060B, 160)
+                fb.ring(dx, dy, 10, 3, ACCENT if held else 0xFFFFFF)
+        # the dock
+        if down > H - DOCK[1]:
+            return
+        for i in range(len(FAMILIES)):
+            x, y = TX0 + i * (TS + TGAP), TY0 + down
+            on = i == self.fi
+            if on:
+                fb.rrect(x - 5, y - 5, TS + 10, TS + 10, 10, ACCENT)
+            if y < H:
+                fb.blit(self.thumbs[i], x, y, 0, 0, 0, TS, min(TS, H - y))
+            if not on:
+                fb.blend(x, y, TS, TS, 0x0A0E18, 90)
         lit = (self.julia, self.morph, False, self.cycle, False)
         for i, name in enumerate(BUTTONS):
-            x = BX0 + i * (BW + BGAP)
-            on = lit[i]
-            off = i == 0 and self.newton   # Newton has no Julia sets
-            fb.rrect(x, BY0, BW, BH, 16, ACCENT if on else LINE)
-            fb.rrect(x + 2, BY0 + 2, BW - 4, BH - 4, 14, 0x123A2A if on else CARD)
-            tw, th = fb.measure(name, "sans")
-            fb.text(name, x + (BW - tw) // 2, BY0 + (BH - th) // 2, LINE if off else FG if on else DIM, 1, None, "sans")
+            cx, y = BX0 + i * BW + BW // 2, BY0 + down
+            off = i == 0 and self.newton        # Newton has no Julia sets
+            col = OFF if off else ACCENT if lit[i] else FG
+            self._icon(i, cx, y + 34, col)
+            if i == 0 and self.julia:
+                name = "Map"
+            tw, _ = fb.measure(name, "sans")
+            fb.text(name, cx - tw // 2, y + 64, OFF if off else ACCENT if lit[i] else DIM, 1, None, "sans")
 
-    def _pill(self, lines, x, y, font="mono"):
-        """Lines of text on a dark translucent plate; (x, y) its top left."""
+    def _icon(self, i, x, y, col):
         fb = self.fb
-        tw = 0
-        for s in lines:
-            w, th = fb.measure(s, font)
-            tw = max(tw, w)
-        fb.blend(x, y, tw + 24, len(lines) * (th + 4) + 12, INK, 170)
-        for i, s in enumerate(lines):
-            fb.text(s, x + 12, y + 8 + i * (th + 4), FG if i == 0 else DIM, 1, None, font)
+        if i == 0:              # one picture in another
+            fb.ring(x, y, 20, 3, col)
+            fb.disc(x + 6, y + 6, 8, col)
+        elif i == 1:            # the dot on its way round
+            fb.ring(x, y, 17, 2, col, 150)
+            fb.disc(x + 12, y - 12, 7, col)
+        elif i == 2:            # the palette's own colours
+            stops = PALETTES[self.pi][1]
+            for k, (dx, dy) in enumerate(((-9, 6), (9, 6), (0, -9))):
+                fb.disc(x + dx, y + dy, 12, stops[2 + k], 235)
+        elif i == 3:            # waves
+            for k in range(3):
+                a = [(x - 20 + 4 * n, y - 11 + 11 * k + 4 * math.sin(n * 0.7 + (self.shift / 1500 if self.cycle else 0))) for n in range(11)]
+                for p, q in zip(a, a[1:]):
+                    fb.line(int(p[0]), int(p[1]), int(q[0]), int(q[1]), col, 3)
+        else:                   # the corners of a frame
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    fb.rect(x + 18 * sx - (12 if sx > 0 else 0), y + 16 * sy - (3 if sy > 0 else 0), 12, 3, col)
+                    fb.rect(x + 18 * sx - (3 if sx > 0 else 0), y + 16 * sy - (12 if sy > 0 else 0), 3, 12, col)
 
     def _dot_xy(self):
-        """Where the dot is on the screen: on the map, large or inset."""
+        """Where the dot is on the display: on the map, large or inset."""
         f = self.fam
         if self.julia:
-            w = (self.c - f.C) / self._map_A()
+            w = (self.c - f.c) / self._map_k() / f.u
             return IX + IN // 2 + int(w.real), IY + IN // 2 + int(f.sig * w.imag)
-        w = (self.c - self.C) / self.A
-        if abs(w) > 4 * CH:
-            return -100, -100
-        return CW // 2 + int(w.real), CY0 + CH // 2 + int(f.sig * w.imag)
+        w = self.view.where(fix(self.c.real), fix(self.c.imag))
+        return W // 2 + int(w.real), H // 2 + int(f.sig * w.imag)
 
-    def _compose(self):
-        """The pane's picture area: the fractal and what lies on top of it."""
-        fb = self.fb
-        fb.blit(self.cv, 0, CY0)
-        if not self.newton:
-            held = self.grab == "dot"
-            x, y = self._dot_xy()
-            if not self.julia and CY0 + 16 <= y < CY0 + CH - 16 and 16 <= x < CW - 16:
-                fb.ring(x, y, 17, 7, INK, 140)
-                fb.ring(x, y, 15, 3, ACCENT if held else 0xFFFFFF)
-            fb.rect(IX - 3, IY - 3, IN + 6, IN + 6, INK)
-            fb.blit(self.ins, IX, IY)
-            fb.frame(IX - 3, IY - 3, IN + 6, IN + 6, ACCENT if held and self.julia else FG, 2)
-            if self.julia and IX + 8 <= x < IX + IN - 8 and IY + 8 <= y < IY + IN - 8:
-                fb.ring(x, y, 9, 4, INK)
-                fb.ring(x, y, 8, 2, ACCENT if held else 0xFFFFFF)
-        if self.hud:
-            z = abs(self._home_A()) / abs(self.A)
-            lines = ["%s  %d it" % (_zoom_text(z), self._maxit()), self.status]
-            lines.append("%s %+.4f %+.4fi" % ("a" if self.newton else "c", self.c.real, self.c.imag))
-            self._pill(lines, 12, CY0 + 12)
-        if self.toast:
-            self._pill([self.toast], 12, CY0 + CH - 62, "sans")
-
-    # --- touch ----------------------------------------------------------------
+    # --- touch ----------------------------------------------------------------------------
 
     def _w(self, p):
-        """A screen point as the view's complex pixel offset from its middle."""
-        return complex(p[0] - CW / 2, self.fam.sig * (p[1] - CY0 - CH / 2))
+        """A display point as a complex pixel offset from the middle."""
+        return complex(p[0] - W / 2, self.fam.sig * (p[1] - H / 2))
 
     def _in_inset(self, x, y):
-        return not self.newton and IX - 10 <= x < IX + IN + 10 and IY - 10 <= y < IY + IN + 10
+        return self.ui_want and not self.newton and IX - 10 <= x < IX + IN + 10 and IY - 10 <= y < IY + IN + 10
+
+    def _on_controls(self, x, y):
+        return self.ui_want and (y < BAR[1] + BAR[3] + 6 or y >= DOCK[1] - 6)
 
     def _anchor(self, pts):
         """Take hold of the plane's points now under the (first two) fingers."""
         w = [self._w(p) for p in pts[:2]]
-        self.a_P = [self.C + self.A * v for v in w]
-        self.a_A = self.A
+        self.held_p = [self.view.point(v) for v in w]
+        self.held_w = w
+        self.held_k = self.view.k
+        self.held_u = self.view.u
         self.turning = False
-        self.cur_w = w[0]
+        self.cur_w = w[0] if len(w) == 1 else (w[0] + w[1]) / 2
+        self.mid_p = self.view.point(self.cur_w)
 
-    def _limit(self, A):
-        """Set the view's step per pixel, kept within what can be shown."""
-        k = abs(A)
-        if k < A_MIN:
-            A *= A_MIN / k
+    def _limit(self, k):
+        """A scale, kept within what can be shown."""
+        low = K_MIN_NEWTON if self.newton else K_MIN
+        if k < low:
             if not self.toast:
-                self._say("as deep as 64-bit fixed point goes", 1500)
-        elif k > A_MAX:
-            A *= A_MAX / k
-        self.A = A
-        return A
+                self._say("as deep as it goes", 1500)
+            return low
+        return min(k, K_MAX)
 
     def _keep_near(self):
-        k = abs(self.C)
-        if k > C_MAX:
-            self.C *= C_MAX / k
+        v = self.view
+        c = v.centre()
+        if abs(c) > C_MAX:
+            c *= C_MAX / abs(c)
+            v.x, v.y = fix(c.real), fix(c.imag)
 
     def _drag(self, pts):
+        v = self.view
         if len(pts) == 1:
             w = self._w(pts[0])
             self.cur_w = w
@@ -640,28 +671,37 @@ class Main(appkit.App):
                     return
                 self.moved = True
                 if not self.diving:
-                    self._anchor(pts)   # from here on, without a jump
+                    self._anchor(pts)       # from here on, without a jump
                     return
-            self.C = self.a_P[0] - self.A * w
+            if self.diving:
+                self.mid_p = v.point(w)     # a dive follows the finger to what it is on now
+            else:
+                v.hold(self.mid_p, w)
         else:
             w1, w2 = self._w(pts[0]), self._w(pts[1])
-            d = w1 - w2
-            if abs(d) < 24:
+            if not self.moved:
+                if max(abs(w1 - self.held_w[0]), abs(w2 - self.held_w[1])) < SLOP:
+                    return
+                self.moved = True
+                self.diving = 0
+                self._anchor(pts)
                 return
-            self.moved = True
-            # the view that keeps both points under their fingers
-            A = (self.a_P[0] - self.a_P[1]) / d
+            d, d0 = w1 - w2, self.held_w[0] - self.held_w[1]
+            if abs(d) < 24 or abs(d0) < 1:
+                return
+            q = d0 / d                      # what the fingers did, undone
             if not self.turning:
                 # until the fingers have clearly turned, they only zoom
-                if abs(cmath.phase(A / self.a_A)) > TWIST:
+                if abs(cmath.phase(q)) > TWIST:
                     self._anchor(pts)
                     self.turning = True
                     return
-                A = self.a_A * (abs(A) / abs(self.a_A))
-            A = self._limit(A)
-            self.C = (self.a_P[0] + self.a_P[1]) / 2 - A * (w1 + w2) / 2
+                q = complex(abs(q), 0)
+            v.k = self._limit(self.held_k * abs(q))
+            v.u = self.held_u * q / abs(q)
+            v.u /= abs(v.u)
+            v.hold(self.mid_p, (w1 + w2) / 2)
         self._keep_near()
-        self._changed()
 
     def _drag_dot(self, p):
         """The dot goes where the finger is: on the large map, or the inset's."""
@@ -669,227 +709,256 @@ class Main(appkit.App):
         if self.julia:
             x = min(max(p[0], IX), IX + IN - 1) - IX - IN // 2
             y = min(max(p[1], IY), IY + IN - 1) - IY - IN // 2
-            self._set_c(f.C + self._map_A() * complex(x, f.sig * y))
+            self._set_c(f.c + self._map_k() * f.u * complex(x, f.sig * y))
         else:
-            self._set_c(self.C + self.A * self._w((p[0], min(max(p[1], CY0), CY0 + CH - 1))))
-        self.redraw = True
+            x, y = self.view.point(self._w(p))
+            self._set_c(complex(flt(x), flt(y)))
+        self.show_ui(True)
 
     def set_touch(self, points):
         """The fingers now on the glass, {slot: [x, y]}. Returns True while
         the touch belongs to the picture: it began there, and so do the
         gestures the shell reads from it."""
-        if fk is None:
+        if not self.engine or not self.engine.ok:
             return False
         was = self.grab is not None
-        pts = [(points[k][0], points[k][1]) for k in sorted(points)]
+        pts = [(points[k][0], points[k][1]) for k in sorted(points) if points[k][0] is not None and points[k][1] is not None]
         n = len(pts)
         now = time.ticks_ms()
         if n and not self.nf:
             x, y = pts[0]
             self.grab = None
-            if x is not None and y is not None and CY0 <= y < CY0 + CH:
+            if EDGE_X <= x < W - EDGE_X and EDGE_TOP <= y < H - EDGE_BOTTOM and not self._on_controls(x, y):
                 self.grab = "view"
-                if self.julia:
-                    if self._in_inset(x, y):
+                if self._in_inset(x, y):
+                    if self.julia:
                         self.grab = "dot"
-                elif not self.newton and not self._in_inset(x, y):
+                elif self.ui_want and not self.julia and not self.newton:
                     dx, dy = self._dot_xy()
                     if (x - dx) * (x - dx) + (y - dy) * (y - dy) < DOT * DOT:
                         self.grab = "dot"
                 self.anim = None
             self.t_down = now
             self.down_xy = (x, y)
-            self.moved = False
-            self.multi = False
-            self.diving = False
-            self.redraw = True
+            self.moved = self.multi = False
+            self.diving = 0
         if n and self.grab == "view":
             if n != self.nf:
+                self.t_land = now
                 self._anchor(pts)
                 if n > 1:
                     self.multi = True
-                    self.diving = False
+                    self.moved = False
+                else:
+                    self.moved = self.multi     # one of two was lifted: the other goes on
+                self.diving = 0
             else:
                 self._drag(pts)
+                if self.moved and self.ui_want and not self.diving:
+                    self.show_ui(False)         # out of the way
         elif n and self.grab == "dot":
             dx, dy = pts[0][0] - self.down_xy[0], pts[0][1] - self.down_xy[1]
-            if self.julia or self.moved or dx * dx + dy * dy >= SLOP * SLOP:
+            if self.moved or dx * dx + dy * dy >= SLOP * SLOP:
                 self.moved = True
                 self._drag_dot(pts[0])
         elif not n:
             self.quick = was and not self.moved and not self.multi and time.ticks_diff(now, self.t_down) < TAP_MS
-            if self.grab == "dot" and not self.julia:
-                self.ins_dirty = True   # its Julia set once more, sharp
             self.grab = None
-            self.diving = False
+            self.diving = 0
             self.redraw = True
         self.nf = n
         return was or self.grab is not None
 
     def on_tap(self, x, y):
-        if x is None or y is None or fk is None:
+        if x is None or y is None or not self.engine or not self.engine.ok:
             return
-        if CY0 <= y < CY0 + CH:
-            if not self.quick:
-                return   # the end of a drag, a dive or two fingers
-            self.quick = False
-            if self._in_inset(x, y):
-                self.set_julia(not self.julia)
-                return
-            now = time.ticks_ms()
-            dx, dy = x - self.tap_xy[0], y - self.tap_xy[1]
-            if time.ticks_diff(now, self.tap_t) < TAP_MS and dx * dx + dy * dy < 80 * 80:
-                # a double tap: three times closer, around the point tapped
-                self.tap_t = now - 10000
+        now = time.ticks_ms()
+        if self.ui_want and y >= DOCK[1] - 6 and not self.quick:
+            self.show_ui(True)
+            if TY0 - 14 <= y < TY0 + TS + 8:
+                i = (x - TX0 + TGAP // 2) // (TS + TGAP)
+                if 0 <= i < len(FAMILIES) and i != self.fi:
+                    self.set_family(i)
+            elif BY0 <= y < BY0 + BH + 20:
+                self._press((x - BX0) // BW)
+            return
+        if not self.quick:
+            return              # the end of a drag, a dive, two fingers; or not on the picture
+        self.quick = False
+        if self._in_inset(x, y):
+            self.show_ui(True)
+            self.set_julia(not self.julia)
+            return
+        if self.tap:
+            dx, dy = x - self.tap[1], y - self.tap[2]
+            if time.ticks_diff(now, self.tap[0]) < TAP_MS + 80 and dx * dx + dy * dy < 90 * 90:
+                self.tap = None     # a double tap: three times closer, around it
                 w = self._w((x, y))
-                self._animate(self.C + self.A * w, self.A / 3, w, 350)
+                self._glide(self.view.point(w), w, self._limit(self.view.k / 3), self.view.u, 1100)
                 return
-            self.tap_t = now
-            self.tap_xy = (x, y)
-            if x < 440 and y < CY0 + 130:
-                self.hud = not self.hud     # a tap on the readout puts it away
-            elif not self.julia and not self.newton:
-                self._set_c(self.C + self.A * self._w((x, y)))
-            self.redraw = True
-            return
-        if TY0 - 8 <= y < TY0 + TS + 8:
-            i = (x - TX0 + TGAP // 2) // (TS + TGAP)
-            if 0 <= i < len(FAMILIES) and i != self.fi:
-                self.set_family(i)
-            return
-        if BY0 - 10 <= y < BY0 + BH + 10:
-            i = (x - BX0 + BGAP // 2) // (BW + BGAP)
-            if i == 0:
-                self.set_julia(not self.julia)
-            elif i == 1:
-                self.morph = not self.morph
-                if not self.morph and not self.julia:
-                    self.ins_dirty = True   # the last one once more, sharp
-            elif i == 2:
-                self.set_palette(self.pi + 1)
-            elif i == 3:
-                self.cycle = not self.cycle
-            elif i == 4:
-                self.go_home()
-            if 0 <= i < len(BUTTONS):
-                self._draw_buttons()
-                self.redraw = True
+        self.tap = (now, x, y)
+
+    def _press(self, i):
+        if i == 0:
+            self.set_julia(not self.julia)
+        elif i == 1:
+            self.morph = not self.morph
+        elif i == 2:
+            self.set_palette(self.pi + 1)
+        elif i == 3:
+            self.cycle = not self.cycle
+        elif i == 4:
+            self.go_home()
+
+    # --- gliding ------------------------------------------------------------------------------
+
+    def _glide(self, p, w, k, u, ms, end=None):
+        """To the view with scale k and direction u that has plane point p at w."""
+        self.anim = (time.ticks_ms(), ms, p, w, self.view.k, k, self.view.u, cmath.phase(u / self.view.u), end)
 
     def go_home(self):
-        f = self.fam
-        C, A = (0j, f.JA) if self.julia else (f.C, f.A)
-        if abs(self.A - A) < 1e-9 * abs(A) and abs(self.C - C) < 1e-9:
-            # already there: the dot goes home as well
-            self._set_c(self._c_home())
+        v, h = self.view, self._home(self.julia)
+        if v.x == h.x and v.y == h.y and v.k == h.k:
+            f = self.fam                    # already there: the dot goes home as well
+            self._set_c(complex(1, 0) if self.newton else f.orbit + cmath.rect(f.path(f.angle), f.angle))
             return
-        d = self.A - A
-        if abs(d) > 1e-3 * abs(self.A):
-            # the screen point both views agree on: zoom and turn around it
-            w = (C - self.C) / d
-            turns = abs(math.log(abs(A) / abs(self.A), 2))
-            self._animate(self.C + self.A * w, A, w, int(450 + 70 * turns))
+        a, b = v.k * v.u, h.k * h.u
+        if abs(a - b) > 1e-3 * abs(b):
+            # the point of the display both views agree on: zoom and turn around it
+            w = complex(flt(h.x - v.x), flt(h.y - v.y)) / (a - b)
+            if abs(w) < 1e5:
+                turns = abs(math.log(h.k / v.k) / math.log(2))
+                self._glide(v.point(w), w, h.k, h.u, int(min(7000, 900 + 110 * turns)), h)
+                return
+        self.anim = (time.ticks_ms(), 500, None, (v.x, v.y, h), v.k, h.k, v.u, cmath.phase(h.u / v.u), h)
+
+    def _step_glide(self, now):
+        t0, ms, p, w, k0, k1, u0, turn, end = self.anim
+        e = ease(min(1.0, time.ticks_diff(now, t0) / ms))
+        v = self.view
+        if e >= 1.0 and end:
+            self.view = end
+            self.anim = None
+            return
+        v.k = k0 * math.exp(math.log(k1 / k0) * e)
+        v.u = u0 * cmath.rect(1, turn * e)
+        if p is None:
+            f = int(e * 65536)
+            v.x = w[0] + ((w[2].x - w[0]) * f >> 16)
+            v.y = w[1] + ((w[2].y - w[1]) * f >> 16)
         else:
-            self.anim = (time.ticks_ms(), 400, self.C, C, None, None)
+            v.hold(p, w)
+        if e >= 1.0:
+            self.anim = None
+            self._keep_near()
 
-    def _animate(self, P, A, w, ms):
-        """Glide to the view with A per pixel that has plane point P at w."""
-        self.anim = (time.ticks_ms(), ms, self.A, A, P, w)
+    # --- frames ---------------------------------------------------------------------------------
 
-    def leave(self):
-        self.nf = 0
-        self.grab = None
-        if fk is not None:
-            self.diving = False
-
-    # --- frames ---------------------------------------------------------------
-
-    def _resting(self):
-        """True while a finger on the picture keeps it from sharpening."""
-        return self.nf and self.grab == "view"
-
-    def busy(self):
-        """True while the next frame should follow at once."""
-        if fk is None:
-            return False
-        if self.dirty or self.ins_dirty or self.anim or self.diving or self.redraw or self.morph:
-            return True
-        if self.cycle and self.complete:
-            return True
-        return bool(self.todo) and not self._resting()
+    def _moving(self):
+        return bool(self.anim or self.diving or self.morph or (self.nf and self.grab))
 
     def wait_ms(self):
         """How long the shell may sleep, counted from this frame's start."""
-        if self.busy():
-            return 16      # the next frame at once, 60 a second at most
-        if self._resting():
-            return 30      # to notice a finger held still
-        if fk is not None and self.toast:
-            return max(1, min(1000, time.ticks_diff(self.toast_until, time.ticks_ms())))
-        return 1000
+        if not self.engine or not self.engine.ok:
+            return 1000
+        if self.anim or self.diving or self.morph or self.redraw or self.ins_dirty or self.fading or 0 < self.ui < 1:
+            return 16
+        if self.more or self.cycle or self.flow or self.nf or self.tap:
+            return 33
+        ms = 1000
+        now = time.ticks_ms()
+        if self.toast:
+            ms = min(ms, time.ticks_diff(self.toast_until, now))
+        if self.ui_until:
+            ms = min(ms, time.ticks_diff(self.ui_until, now))
+        return max(16, ms)
+
+    def preview(self):
+        if not self.said:
+            self.tick()
 
     def tick(self):
         """Advance and draw; True if the pane changed."""
-        if fk is None:
-            return False
+        if self.engine is None:
+            self._start()
+        if not self.engine.ok:
+            return self._broken()
         now = time.ticks_ms()
         dt = min(100, time.ticks_diff(now, self._t)) / 1000
         self._t = now
-        self.ticks += 1
-        if self.hint and self.ticks == 2:
-            # shown for the first time (the frame before was the app starting)
-            self.hint = False
-            self._say("drag, pinch and twist - hold to dive in", 6000)
+        # the controls come and go
+        if self.ui_until and time.ticks_diff(now, self.ui_until) >= 0:
+            if self.grab == "dot":
+                self.show_ui(True)
+            else:
+                self.show_ui(False)
+        want = 1.0 if self.ui_want else 0.0
+        if self.ui != want:
+            d = dt / 0.28
+            self.ui = min(want, self.ui + d) if want > self.ui else max(want, self.ui - d)
+            self.redraw = True
         if self.toast and time.ticks_diff(now, self.toast_until) >= 0:
             self.toast = None
             self.redraw = True
+        if self.tap and time.ticks_diff(now, self.tap[0]) >= TAP_MS:
+            self.tap = None
+            self.show_ui(not self.ui_want)
+        # the picture moves
         if self.anim:
-            t0, ms, a, b, P, w = self.anim
-            u = min(1.0, time.ticks_diff(now, t0) / ms)
-            e = u * u * (3 - 2 * u)
-            if P is None:
-                self.C = a + (b - a) * e
-            else:
-                self.A = a * cmath.exp(cmath.log(b / a) * e)
-                self.C = P - self.A * w
-            if u >= 1.0:
-                self.anim = None
-                self._keep_near()
-            self._changed()
-        if (self.grab == "view" and self.nf == 1 and not self.moved and not self.diving
-                and time.ticks_diff(now, self.t_down) >= HOLD_MS):
-            self.diving = True
+            self._step_glide(now)
+        if self.grab == "view" and self.nf and not self.moved and not self.diving \
+                and time.ticks_diff(now, self.t_land) >= (HOLD_MS if self.nf == 1 else HOLD2_MS):
+            self.diving = 1 if self.nf == 1 else -1
+            self.pace = 0.0
+            self.show_ui(False)
         if self.diving:
-            A = self._limit(self.A * math.exp(-DIVE * dt))
-            self.C = self.a_P[0] - A * self.cur_w
+            v = self.view
+            # where a picture takes the engine long, the dive is slower: there is more to see, too
+            slow = min(1.0, max(0.55, 0.6 / max(0.1, self.said[7] * 1e-9 * W * H / 2))) if self.said else 1.0
+            self.pace = min(1.0, self.pace + dt / DIVE_EASE)
+            v.k = self._limit(v.k * math.exp(-DIVE * slow * ease(self.pace) * dt * self.diving * (1 if self.diving > 0 else 1.5)))
+            v.hold(self.mid_p, self.cur_w)
             self._keep_near()
-            self._changed()
         if self.morph and self.grab != "dot":
             # the dot goes around, and finds back to its path
+            f = self.fam
             self.ang += SPIN * dt
             self.out -= self.out * min(1.0, dt / 2.5)
-            self.c = self.fam.orbit + cmath.rect(self._path(self.ang) + self.out, self.ang)
-            self._c_changed()
-        shifted = self.cycle and (self.dirty or self.complete)
-        if shifted:
-            self.shift = (self.shift + CYCLE * dt) % fk.PAL
-        drawn = self.redraw
+            self.c = f.orbit + cmath.rect(f.path(self.ang) + self.out, self.ang)
+            self.redraw = True
+            self.ins_dirty = self.ins_dirty or not self.julia
+        # the colours drift
+        self.flow = min(1.0, self.flow + dt / CYCLE_EASE) if self.cycle else max(0.0, self.flow - dt / CYCLE_EASE)
+        if self.flow:
+            self.shift = (self.shift + ease(self.flow) * 65536 / CYCLE_S * dt) % 65536
+        if self.fading and time.ticks_diff(now, self.fading) >= 0:
+            self.fading = 0
+            self._thumbs()
+            self.ins_dirty = self.redraw = True
+        if self.ins_dirty and self.ui > 0:
+            self._inset()
+            self.redraw = True
+        f = self.fam
+        s = self.engine.ask(FRAME, self.fi, self.julia, self._moving(), int(self.shift), view=self.view, sig=f.sig,
+                            c=self.c if self.julia or self.newton else 0j, zoom=self._zoom(), glass=self._glass())
+        if s is None:
+            return self._broken()
+        self.said = s
+        self.more = bool(s[1] & 2)
+        if not (s[1] & 1 or self.redraw):
+            return False
         self.redraw = False
-        if self.dirty:
-            self.dirty = False
-            self._preview()
-            drawn = True
-        elif self.todo and not self._resting():
-            self._refine()
-            drawn = True
-        elif self.cycle and self.complete:
-            fk.recolor(0, 0, 0, self.cv, self.idx, self.pal, 0, CW, CH, int(self.shift))
-            drawn = True
-        if self.ins_dirty:
-            # a moving dot's Julia set in blocks while the map takes its time
-            self._inset(not self.julia and not self.complete and (self.morph or self.grab == "dot"))
-            drawn = True
-        elif shifted and self.ins_ok:
-            fk.recolor(0, 0, 0, self.ins, self.ins_idx, self.pal, 0, IN, IN, int(self.shift))
-        if drawn:
-            self._compose()
-        return drawn
+        self.engine.picture(self.fb)
+        self._overlay()
+        return True
+
+    def _broken(self):
+        if not self.redraw:
+            return False
+        self.redraw = False
+        fb = self.fb
+        fb.fill(0x070B14)
+        for i, (t, col) in enumerate((("Fractals cannot start:", FG), (self.engine.why, DIM))):
+            tw, _ = fb.measure(t, "sans")
+            fb.text(t, (W - tw) // 2, H // 2 - 30 + i * 40, col, 1, None, "sans")
+        return True

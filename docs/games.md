@@ -95,7 +95,8 @@ A package finds its own files by `__file__.rsplit("/", 1)[0]`.
 ## An app
 
 `class Main(appkit.App)`, as in `system/apps`, without the `APP = ` line: that
-is in `app.json`. `apps/fractals` is one.
+is in `app.json`. `apps/fractals` is one, with a program in C that does its
+arithmetic (`src/`, `build.sh`, and `package.sh` that puts it into the package).
 
 ## When the system changes
 

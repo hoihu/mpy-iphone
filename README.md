@@ -317,10 +317,14 @@ The apps:
   pauses it. Music and effects play at the system volume: ten steps of 3 dB,
   down to off. The games are packages, see below.
 - **Fractals** (`fractals`, a package): six fractals (Mandelbrot, Burning Ship,
-  Tricorn, Celtic, Cubic, Newton) and their Julia sets, computed in
-  `@micropython.viper` machine code. On the picture one finger moves, two
-  zoom and turn, a held finger dives in. Swipes to other panes start above
-  or below the picture. Volume changes the fractal.
+  Tricorn, Celtic, Cubic, Newton) and their Julia sets over the whole display,
+  down to a zoom of 10^280 (Newton: 10^11). One finger moves the picture; held
+  still, it dives in and follows the finger. Two fingers zoom and turn, held
+  still they back out; a double tap zooms in. A tap shows the controls. Swipes
+  to other panes start at the glass's sides, top or bottom, or on the controls.
+  Volume changes the fractal. The pictures come from a C program of its own
+  (`apps/fractals/src`, both CPUs, NEON); `apps/fractals/tests/check.sh` checks
+  its arithmetic against exact numbers.
 - **Camera** (`camera`): viewfinder, photos and their viewer.
   - A tap focuses and exposes for that spot, a drag beside it makes it
     brighter or darker, a held finger locks it all. Two fingers zoom up to
