@@ -17,5 +17,6 @@
 /payload/rootfs/usr/share/mpy-modem/
 /payload/rootfs/lib/firmware/apple/t7000-smartio.bin
 /payload/rootfs/lib/firmware/apple/isp-s5l8960x.bin
+/payload/rootfs/lib/firmware/apple/n61-oscar.bin
 __pycache__/
 *.pyc

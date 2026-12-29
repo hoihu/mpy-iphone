@@ -12,6 +12,31 @@ KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
 # The camera ISP's firmware, fetched by tools/camera-fw.sh (shared by all
 # checkouts of this repository).
 CAMERA_FW=${CAMERA_FW:-$HOME/Library/Caches/mpy-iphone/isp-s5l8960x.bin}
+# The same for the motion coprocessor's, by tools/motion-fw.sh.
+MOTION_FW=${MOTION_FW:-$HOME/Library/Caches/mpy-iphone/n61-oscar.bin}
+
+# apple_fw FILE SHA256 MEMBER: a file out of Apple's restore image for the
+# iPhone 6 (iOS 12.5.1, the one Orchard takes the other firmware from), once,
+# to FILE; a .gz is unpacked. Apple's files are not ours to hand out, so they
+# are fetched (only their part of the image is read) and kept outside the
+# repository; tools/stage.sh puts them into the image.
+apple_fw() {
+    _sum() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1"; } | cut -d' ' -f1; }
+    if [ -f "$1" ] && [ "$(_sum "$1")" = "$2" ]; then return 0; fi
+    mkdir -p "$(dirname "$1")"
+    _tmp=$(mktemp -d)
+    trap 'rm -rf "$_tmp"' EXIT
+    "$ORCHARD" fw cat "https://updates.cdn-apple.com/2021WinterFCS/fullrestores/001-90777/D1E46A9D-8C08-41DA-AA56-013C1D118A57/iPhone_4.7_12.5.1_16H22_Restore.ipsw" \
+        --image OS --board n61ap "$3" > "$_tmp/fw"
+    case "$3" in *.gz) mv "$_tmp/fw" "$_tmp/fw.gz"; gunzip "$_tmp/fw.gz" ;; esac
+    _got=$(_sum "$_tmp/fw")
+    if [ "$_got" != "$2" ]; then
+        echo "$(basename "$1"): unexpected firmware (sha256 $_got)" >&2
+        return 1
+    fi
+    mv "$_tmp/fw" "$1"
+}
+
 # A kernel that tools/kernel-build.sh has built already goes in as it is, when
 # KERNEL_OUT names it (tools/provision.sh does that).
 kernel_args() {

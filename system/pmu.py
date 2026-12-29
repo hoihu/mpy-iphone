@@ -1,5 +1,5 @@
 # MicroPython wrapper for the iPhone 6's kernel-exposed PMU (D2186) interfaces:
-#   - Housekeeping ADC (/sys/bus/iio/devices/iio:device0)
+#   - Housekeeping ADC (/sys/bus/iio/devices, the one named apple-d2186-adc)
 #   - Baseband power control (/sys/bus/platform/devices/baseband)
 #   - PMU GPIOs (/dev/gpiochip1)
 #   - RTC (/sys/class/rtc/rtc0) and clean poweroff
@@ -18,6 +18,7 @@ except ImportError:
     _gpio = None
 
 IIO_DIR = "/sys/bus/iio/devices"
+ADC_NAME = "apple-d2186-adc"
 BB_DIR = "/sys/bus/platform/devices/baseband"
 RTC_DIR = "/sys/class/rtc/rtc0"
 PMU_GPIOCHIP = "/dev/gpiochip1"
@@ -45,6 +46,8 @@ def adc():
         return out
     for dev in devs:
         base = IIO_DIR + "/" + dev
+        if _read(base + "/name") != ADC_NAME:   # reading a motion sensor starts it
+            continue
         try:
             entries = sorted(os.listdir(base))
         except OSError:

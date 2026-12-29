@@ -80,6 +80,7 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 | Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes ours, `0006`–`0007`) | V4L2 | `v4l2` C module, `camera` |
 | Battery, charger | bq27540, SN2400 (Orchard) | power_supply sysfs | `sysinfo` |
 | PMU (D2186): ADC, RTC, GPIOs | Orchard | IIO, RTC, gpiochip | `pmu` |
+| Accelerometer, gyroscope, compass (M8 coprocessor) | `apple-oscar` + Apple's M8 firmware (Orchard) | IIO: sysfs and a buffered `/dev/iio:deviceN` | `motion` |
 | Wi-Fi | `brcmfmac` (Linux) + `wpa_supplicant` | netdev | `sysinfo`, `wifi-up` |
 | Flash storage | `asp` (Orchard) | block device, ext4 | plain files |
 | Modem link | HSIC PHY, baseband power, QMI pairing (Tom Ballard, `0001`–`0005`) | `/dev/ttyUSB0`, `/dev/cdc-wdm0` | see below |
@@ -119,8 +120,8 @@ What the wrappers add of their own, in C, with no Linux library underneath:
 
 ### Kernel patches (`kernel/patches`, on Orchard's `apple-4k` tree)
 
-The base is Orchard's `main` of 2026-12-20 (`b2dfb67a1`), which has the
-camera driver, among much else.
+The base is Orchard's `main` of 2026-12-29 (`ce692f892`, Linux 7.4), which
+has the drivers for the cameras and the motion sensors, among much else.
 
 - `0001`–`0005` modem: HSIC PHY, baseband power, QMI (Tom Ballard).
 - `0006` ours: hands the ISP's I2C pads back after the flashlight used them.
@@ -135,8 +136,10 @@ camera driver, among much else.
 - `0013` ours: modules the phone never loads left out, for the 20 MB limit.
 - `0014`–`0015` ours: the `rmnet` driver, and DTR, for mobile data.
 - `0016` ours: `/dev/fb0` has room for two screens, to turn pages without tearing.
-- `0017` Orchard's fix that lets the iPhone 6 be a USB host through a camera
-  adapter; `0018` ours: the kernel log says what is plugged into the port.
+- `0017` ours: the kernel log says what is plugged into the Lightning port
+  (a camera adapter makes the phone a USB host).
+- `0018` how the motion sensors sit in the iPhone 6 (Daniele Zotta, linux#701).
+- `0019` ours: more modules left out, for the 20 MB limit.
 
 Details: `kernel/README.md`, `modem/README.md`.
 
@@ -200,16 +203,34 @@ pcm.tone(440, 200, 0.25)             # 440 Hz for 200 ms on the speaker
 pin = gpio.Pin(76, out=True, value=1)  # a line of /dev/gpiochip0
 bus = i2c.I2C(1); bus.scan()         # /dev/i2c-1
 
-import torch, haptic, als, mic, gps, buttons, pmu   # libraries in system/
+import torch, haptic, als, motion, mic, gps, buttons, pmu   # libraries in system/
 torch.on(0.5, mode="dual"); torch.off()   # "dual", "cool", "warm"
 haptic.click(); haptic.buzz(ms=150, strength=0.7)
 als.lux()                            # ambient light
+motion.accel(); motion.gyro()        # (x, y, z) in g, in degrees per second
+motion.tilt(); motion.side_up()      # (pitch, roll) in degrees; "top", "left", "front", ...
 mic.record_wav("/data/var/note.wav", seconds=5, which="bottom")
 gps.position()                       # (lat, lon, alt) once there is a fix
 for name, pressed, code in buttons.Buttons().read(): ...
 pmu.adc()                            # PMU voltages and temperatures
 ```
 
+The motion sensors, every sample, for a game steered by tilting:
+
+```python
+import motion
+
+with motion.Stream("accel", hz=100) as s:   # or "gyro", "compass"; 1 to 100 Hz
+    while playing:
+        a = s.latest()               # the newest (x, y, z) in g, without waiting
+        if a:                        # None before the first sample
+            steer(a[0])              # the right edge raised: positive
+    rows = s.read(50)                # or all since the last read: [(t_us, x, y, z), ...]
+```
+
+- Axes, the Home button at the bottom: x to the right, y to the top, z out of
+  the glass. Flat on a table `accel()` is (0, 0, 1), upright (0, 1, 0).
+- A sensor is on while a `Stream` is open, or for 3 s after a single reading.
 - Each module's source starts with its full API (`micropython/modules/*/*.c`,
   `system/*.py`).
 - One camera runs at a time. While one runs, and for two seconds after, the
@@ -430,9 +451,11 @@ tools/provision.sh         # a new iPhone 6, from iOS to mpy-iphone (erases it)
 tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
 tools/kernel-build.sh      # build that kernel from the patches, into build/kernel (3 min)
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
+tools/motion-fw.sh         # the same for the motion coprocessor's
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
 tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)
+tools/test-motion.sh       # check the motion sensor library, on made-up sensors
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 ```
@@ -440,7 +463,7 @@ tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
   output is in `/run/app.log`.
 - A RAM image must stay under 20 MB (`tools/boot.sh` refuses more); it is
-  at 19.3 MB.
+  at 19.7 MB.
 
 Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 

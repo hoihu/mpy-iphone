@@ -50,6 +50,16 @@ else
     echo "stage: no camera firmware (tools/camera-fw.sh failed); the image goes without" >&2
     rm -f "$root/lib/firmware/apple/isp-s5l8960x.bin"
 fi
+# The motion coprocessor's firmware, likewise. Without it there is no
+# accelerometer, gyroscope or compass.
+fw=$("$repo/tools/motion-fw.sh") || fw=
+if [ -n "$fw" ]; then
+    mkdir -p "$root/lib/firmware/apple"
+    install -m 644 "$fw" "$root/lib/firmware/apple/n61-oscar.bin"
+else
+    echo "stage: no motion firmware (tools/motion-fw.sh failed); the image goes without" >&2
+    rm -f "$root/lib/firmware/apple/n61-oscar.bin"
+fi
 if [ -f "$repo/secrets/wpa_supplicant.conf" ]; then
     install -m 600 "$repo/secrets/wpa_supplicant.conf" "$root/etc/wpa_supplicant.conf"
 else
