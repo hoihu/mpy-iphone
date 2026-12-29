@@ -50,6 +50,14 @@ else
     echo "stage: no camera firmware (tools/camera-fw.sh failed); the image goes without" >&2
     rm -f "$root/lib/firmware/apple/isp-s5l8960x.bin"
 fi
+# The cameras' tuning files (90 KB packed): without them pictures are worse.
+rm -f "$root"/lib/firmware/apple/isp-s8000-set-*.bin
+if set=$("$repo/tools/camera-tuning.sh"); then
+    mkdir -p "$root/lib/firmware/apple"
+    install -m 644 "$set"/isp-s8000-set-*.bin "$root/lib/firmware/apple/"
+else
+    echo "stage: no camera tuning (tools/camera-tuning.sh failed); the image goes without" >&2
+fi
 # The motion coprocessor's firmware, likewise. Without it there is no
 # accelerometer, gyroscope or compass.
 fw=$("$repo/tools/motion-fw.sh") || fw=

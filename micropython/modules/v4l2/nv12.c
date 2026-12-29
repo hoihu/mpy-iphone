@@ -1,10 +1,15 @@
 // nv12: see nv12.h.
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "nv12.h"
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("O3")
+#endif
 
 void nv12_turned_size(const nv12_frame_t *f, int rot, int *w, int *h) {
     if (rot == 90 || rot == 270) {
@@ -52,11 +57,11 @@ static void turn_offsets(const turn_t *t, const nv12_frame_t *f, int pos, int co
     if (picks_row) {
         int sy = t->flip_y ? f->height - 1 - pos : pos;
         *luma = sy * f->stride;
-        *chroma = (sy / 2) * f->stride;
+        *chroma = f->full_chroma ? sy * 2 * f->stride : (sy / 2) * f->stride;
     } else {
         int sx = t->flip_x ? f->width - 1 - pos : pos;
         *luma = sx;
-        *chroma = sx & ~1;
+        *chroma = f->full_chroma ? 2 * sx : sx & ~1;
     }
 }
 
@@ -68,8 +73,94 @@ static int clamp_zoom(int zoom) {
     return zoom < 256 ? 256 : zoom > 16 * 256 ? 16 * 256 : zoom;
 }
 
+void nv12_half(const nv12_frame_t *f, uint8_t *data, nv12_frame_t *half) {
+    int w = f->width / 2, h = f->height / 2;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *a = f->data + (size_t)(2 * y) * f->stride, *b = a + f->stride;
+        uint8_t *o = data + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            o[x] = (uint8_t)((a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1] + 2) >> 2);
+        }
+    }
+    const uint8_t *chroma = f->data + (size_t)f->stride * f->height;
+    uint8_t *o = data + (size_t)w * h;
+    for (int y = 0; y < h; y++) {
+        memcpy(o + (size_t)y * 2 * w, chroma + (size_t)y * f->stride, 2 * (size_t)w);
+    }
+    *half = (nv12_frame_t) { data, w, h, w, 1 };
+}
+
+// One turned column or row of a rectangle: the two pixels it lies between,
+// as offsets into the luma plane, how far it is from the first (0..255), and
+// its chroma.
+typedef struct {
+    int a, b, t, chroma;
+} spot_t;
+
+typedef struct {
+    const uint8_t *luma, *chroma, *tables;
+    const spot_t *col, *row;
+    uint8_t *dst;
+    int dst_stride, w, j0, j1, band;
+} draw_t;
+
+// BT.601 full range, 16.16: R = Y + 1.402 Cr', G = Y - 0.344136 Cb' -
+// 0.714136 Cr', B = Y + 1.772 Cb'
+static int rv[256], gu[256], gv[256], bu[256];
+
+static void *draw_rows(void *arg) {
+    const draw_t *d = arg;
+    const uint8_t *yt = d->tables, *ut = yt ? yt + 256 : NULL, *vt = yt ? yt + 512 : NULL;
+    // A picture turned on its side reads the frame a column at a time: one
+    // row of the rectangle would touch a new cache line of the frame with
+    // every pixel. So go through the rectangle in bands of 16 rows, column
+    // by column: the 16 pixels of a column then lie side by side in the
+    // frame, and the frame is read row after row.
+    for (int j0 = d->j0; j0 < d->j1; j0 += d->band) {
+        int j1 = j0 + d->band < d->j1 ? j0 + d->band : d->j1;
+        for (int i = 0; i < d->w; i++) {
+            const spot_t *c = &d->col[i];
+            const uint8_t *la = d->luma + c->a, *lb = d->luma + c->b, *lc = d->chroma + c->chroma;
+            uint8_t *out = d->dst + (size_t)j0 * d->dst_stride + (size_t)i * 4;
+            for (int j = j0; j < j1; j++, out += d->dst_stride) {
+                const spot_t *q = &d->row[j];
+                int p = la[q->a] * (256 - c->t) + lb[q->a] * c->t;
+                int r = la[q->b] * (256 - c->t) + lb[q->b] * c->t;
+                int y = (p * (256 - q->t) + r * q->t + 32768) >> 16;
+                int u = lc[q->chroma], v = lc[q->chroma + 1];
+                if (yt != NULL) {
+                    y = yt[y];
+                    u = ut[u];
+                    v = vt[v];
+                }
+                y = (y << 16) + 32768;
+                *(uint32_t *)out = ((uint32_t)clamp8((y + rv[v]) >> 16) << 16)
+                    | ((uint32_t)clamp8((y - gu[u] - gv[v]) >> 16) << 8)
+                    | clamp8((y + bu[u]) >> 16);
+            }
+        }
+    }
+    return NULL;
+}
+
+static void find_spots(spot_t *out, int n, const turn_t *t, const nv12_frame_t *f, int col,
+    int64_t start, int64_t step) {
+    int size = col ? t->tw : t->th, unused;
+    for (int i = 0; i < n; i++) {
+        int64_t pos = start + step * i + (step >> 1) - 32768;
+        pos = pos < 0 ? 0 : pos;
+        int p = (int)(pos >> 16), q;
+        p = p > size - 1 ? size - 1 : p;
+        q = p + 1 > size - 1 ? size - 1 : p + 1;
+        out[i].t = (int)(pos >> 8) & 255;
+        turn_offsets(t, f, p, col, &out[i].a, &unused);
+        turn_offsets(t, f, q, col, &out[i].b, &unused);
+        turn_offsets(t, f, out[i].t < 128 ? p : q, col, &unused, &out[i].chroma);
+    }
+}
+
 int nv12_to_xrgb(const nv12_frame_t *f, uint8_t *dst, int dst_stride, int w, int h,
-    int rot, int mirror, int zoom) {
+    int rot, int mirror, int zoom, int pan_x, int pan_y, const uint8_t *tables) {
     turn_t t;
     turn_init(&t, f, rot, mirror);
     // Fill the rectangle: the larger of the two scales, the rest cropped.
@@ -78,61 +169,35 @@ int nv12_to_xrgb(const nv12_frame_t *f, uint8_t *dst, int dst_stride, int w, int
     int64_t step = (step_x < step_y ? step_x : step_y) * 256 / clamp_zoom(zoom);
     int64_t x0 = (((int64_t)t.tw << 16) - step * w) / 2;
     int64_t y0 = (((int64_t)t.th << 16) - step * h) / 2;
-
-    // per column and per row of the rectangle: offsets into the two planes
-    int *col = malloc(sizeof(int) * 2 * (size_t)(w + h));
+    int64_t px = (int64_t)t.tw * pan_x, py = (int64_t)t.th * pan_y;
+    x0 += px < -x0 ? -x0 : px > x0 ? x0 : px;
+    y0 += py < -y0 ? -y0 : py > y0 ? y0 : py;
+    spot_t *col = malloc(sizeof(spot_t) * (size_t)(w + h)), *row = col + w;
     if (col == NULL) {
         return -1;
     }
-    int *row = col + 2 * w;
-    for (int i = 0; i < w; i++) {
-        int tx = (int)((x0 + step * i + (step >> 1)) >> 16);
-        if (tx >= t.tw) {
-            tx = t.tw - 1;
-        }
-        turn_offsets(&t, f, tx, 1, &col[2 * i], &col[2 * i + 1]);
+    find_spots(col, w, &t, f, 1, x0, step);
+    find_spots(row, h, &t, f, 0, y0, step);
+    for (int i = 0; bu[255] == 0 && i < 256; i++) {
+        rv[i] = (int)lrint(1.402 * 65536) * (i - 128);
+        gu[i] = (int)lrint(0.344136 * 65536) * (i - 128);
+        gv[i] = (int)lrint(0.714136 * 65536) * (i - 128);
+        bu[i] = (int)lrint(1.772 * 65536) * (i - 128);
     }
-    for (int j = 0; j < h; j++) {
-        int ty = (int)((y0 + step * j + (step >> 1)) >> 16);
-        if (ty >= t.th) {
-            ty = t.th - 1;
-        }
-        turn_offsets(&t, f, ty, 0, &row[2 * j], &row[2 * j + 1]);
+    draw_t d[2];
+    d[0] = (draw_t) { f->data, f->data + (size_t)f->stride * f->height, tables, col, row,
+                      dst, dst_stride, w, 0, h, t.swap ? 16 : 1 };
+    pthread_t other;
+    int half = h / 32 * 16, two = 0;
+    if (w * h > 100000) {
+        d[1] = d[0];
+        d[1].j1 = half;
+        two = pthread_create(&other, NULL, draw_rows, &d[1]) == 0;
+        d[0].j0 = two ? half : 0;
     }
-    // BT.601 full range, 16.16: R = Y + 1.402 Cr', G = Y - 0.344136 Cb' -
-    // 0.714136 Cr', B = Y + 1.772 Cb'
-    static int rv[256], gu[256], gv[256], bu[256], ready;
-    if (!ready) {
-        for (int i = 0; i < 256; i++) {
-            rv[i] = (int)lrint(1.402 * 65536) * (i - 128);
-            gu[i] = (int)lrint(0.344136 * 65536) * (i - 128);
-            gv[i] = (int)lrint(0.714136 * 65536) * (i - 128);
-            bu[i] = (int)lrint(1.772 * 65536) * (i - 128);
-        }
-        ready = 1;
-    }
-    const uint8_t *luma = f->data;
-    const uint8_t *chroma = f->data + (size_t)f->stride * f->height;
-    // A picture turned on its side reads the frame a column at a time: one
-    // row of the rectangle would touch a new cache line of the frame with
-    // every pixel. So go through the rectangle in bands of 16 rows, column
-    // by column: the 16 pixels of a column then lie side by side in the
-    // frame, and the frame is read row after row.
-    int band = t.swap ? 16 : 1;
-    for (int j0 = 0; j0 < h; j0 += band) {
-        int j1 = j0 + band < h ? j0 + band : h;
-        for (int i = 0; i < w; i++) {
-            const uint8_t *lcol = luma + col[2 * i], *ccol = chroma + col[2 * i + 1];
-            for (int j = j0; j < j1; j++) {
-                int y = (lcol[row[2 * j]] << 16) + 32768;
-                const uint8_t *c = ccol + row[2 * j + 1];
-                int u = c[0], v = c[1];
-                ((uint32_t *)(dst + (size_t)j * dst_stride))[i] =
-                    ((uint32_t)clamp8((y + rv[v]) >> 16) << 16)
-                    | ((uint32_t)clamp8((y - gu[u] - gv[v]) >> 16) << 8)
-                    | clamp8((y + bu[u]) >> 16);
-            }
-        }
+    draw_rows(&d[0]);
+    if (two) {
+        pthread_join(other, NULL);
     }
     free(col);
     return 0;
@@ -372,14 +437,100 @@ static void zoom_crop(int size, int zoom, int *start, int *len) {
     *start = ((size - n) / 2) & ~1;
 }
 
-long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror,
-    int zoom) {
+// The part of the turned picture that a zoom and a shape keep.
+static void crop(const turn_t *t, int zoom, int aspect, int *ox, int *oy, int *w, int *h) {
+    zoom_crop(t->tw, zoom, ox, w);
+    zoom_crop(t->th, zoom, oy, h);
+    if (aspect > 0 && (int64_t)*w * 256 > (int64_t)*h * aspect) {
+        int n = (int)((int64_t)*h * aspect / 256) & ~1;
+        *ox += (*w - n) / 2 & ~1;
+        *w = n;
+    } else if (aspect > 0) {
+        int n = (int)((int64_t)*w * 256 / aspect) & ~1;
+        n = n > *h ? *h : n;
+        *oy += (*h - n) / 2 & ~1;
+        *h = n;
+    }
+}
+
+int nv12_turn(const nv12_frame_t *f, int rot, int mirror, int zoom, int aspect, int unit,
+    uint8_t *dst, int stride, int *width, int *height) {
     turn_t t;
     turn_init(&t, f, rot, mirror);
     int w, h, ox, oy;
-    zoom_crop(t.tw, zoom, &ox, &w);
-    zoom_crop(t.th, zoom, &oy, &h);
-    if (w <= 0 || h <= 0 || w > 65535 || h > 65535) {
+    crop(&t, zoom, aspect, &ox, &oy, &w, &h);
+    ox += w % unit / 2 & ~1;
+    oy += h % unit / 2 & ~1;
+    w -= w % unit;
+    h -= h % unit;
+    *width = w;
+    *height = h;
+    if (w <= 0 || h <= 0 || f->full_chroma) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (dst == NULL) {
+        return 0;
+    }
+    int *at = malloc(sizeof(int) * 2 * (size_t)w);
+    uint8_t *band = malloc(16 * (size_t)w);
+    if (at == NULL || band == NULL) {
+        free(at);
+        free(band);
+        errno = ENOMEM;
+        return -1;
+    }
+    for (int x = 0; x < w; x++) {
+        turn_offsets(&t, f, ox + x, 1, &at[2 * x], &at[2 * x + 1]);
+    }
+    // In squares of 16, as a turned row runs down the frame's memory; and by
+    // way of `band`, as dst may be memory that is slow but for whole rows.
+    for (int chroma = 0; chroma < 2; chroma++) {
+        const uint8_t *src = f->data + (chroma ? (size_t)f->stride * f->height : 0);
+        uint8_t *out = dst + (chroma ? (size_t)stride * h : 0);
+        int rows = chroma ? h / 2 : h;
+        for (int y0 = 0; y0 < rows; y0 += 16) {
+            int n = rows - y0 < 16 ? rows - y0 : 16;
+            const uint8_t *r[16];
+            for (int y = 0; y < n; y++) {
+                int l, c;
+                turn_offsets(&t, f, oy + (y0 + y) * (1 + chroma), 0, &l, &c);
+                r[y] = src + (chroma ? c : l);
+            }
+            for (int x0 = 0; x0 < w; x0 += 16) {
+                int x1 = x0 + 16 < w ? x0 + 16 : w;
+                for (int y = 0; y < n; y++) {
+                    uint8_t *o = band + (size_t)y * w;
+                    if (chroma) {
+                        for (int x = x0; x + 1 < x1; x += 2) {
+                            const uint8_t *c = r[y] + at[2 * x + 1];
+                            o[x] = c[0];
+                            o[x + 1] = c[1];
+                        }
+                    } else {
+                        for (int x = x0; x < x1; x++) {
+                            o[x] = r[y][at[2 * x]];
+                        }
+                    }
+                }
+            }
+            for (int y = 0; y < n; y++) {
+                memcpy(out + (size_t)(y0 + y) * stride, band + (size_t)y * w, (size_t)w);
+            }
+        }
+    }
+    free(at);
+    free(band);
+    return 0;
+}
+
+long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int mirror,
+    int zoom, int aspect, const uint8_t *exif, size_t exif_len) {
+    turn_t t;
+    turn_init(&t, f, rot, mirror);
+    int w, h, ox, oy;
+    crop(&t, zoom, aspect, &ox, &oy, &w, &h);
+    if (w <= 0 || h <= 0 || w > 65535 || h > 65535 || f->full_chroma || (exif && exif_len > 65533)) {
         errno = EINVAL;
         return -1;
     }
@@ -425,6 +576,10 @@ long nv12_write_jpeg(const nv12_frame_t *f, FILE *out, int quality, int rot, int
     static const uint8_t jfif[] = { 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
     out_marker(o, 0xe0, sizeof(jfif));
     out_bytes(o, jfif, sizeof(jfif));
+    if (exif != NULL && exif_len) {
+        out_marker(o, 0xe1, (unsigned)exif_len);
+        out_bytes(o, exif, exif_len);
+    }
     for (int k = 0; k < 2; k++) {
         out_marker(o, 0xdb, 65);
         out_byte(o, (uint8_t)k);

@@ -14,6 +14,8 @@ KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
 CAMERA_FW=${CAMERA_FW:-$HOME/Library/Caches/mpy-iphone/isp-s5l8960x.bin}
 # The same for the motion coprocessor's, by tools/motion-fw.sh.
 MOTION_FW=${MOTION_FW:-$HOME/Library/Caches/mpy-iphone/n61-oscar.bin}
+# The camera sensors' tuning files, a directory: tools/camera-tuning.sh.
+CAMERA_TUNING=${CAMERA_TUNING:-$HOME/Library/Caches/mpy-iphone/camera-tuning}
 
 # apple_fw FILE SHA256 MEMBER: a file out of Apple's restore image for the
 # iPhone 6 (iOS 12.5.1, the one Orchard takes the other firmware from), once,

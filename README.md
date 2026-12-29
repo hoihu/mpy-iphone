@@ -77,7 +77,8 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 | Buttons | `gpio-keys` (Linux) | evdev | `buttons`, `hw.Buttons` |
 | Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0009`–`0010`) | ALSA PCM | `alsa` C module |
 | Microphones (CS42L67) | ASoC codec (**ours**, `0008`) | ALSA PCM | `alsa`, `mic`, `recorder` |
-| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes ours, `0006`–`0007`) | V4L2 | `v4l2` C module, `camera` |
+| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes and exposure controls ours, `0006`–`0007`, `0022`) | V4L2 | `v4l2` C module, `camera` |
+| JPEG codec | `apple_jpeg` (Orchard, `0020`–`0021`) | V4L2 memory-to-memory | `v4l2` C module |
 | Battery, charger | bq27540, SN2400 (Orchard) | power_supply sysfs | `sysinfo` |
 | PMU (D2186): ADC, RTC, GPIOs | Orchard | IIO, RTC, gpiochip | `pmu` |
 | Accelerometer, gyroscope, compass (M8 coprocessor) | `apple-oscar` + Apple's M8 firmware (Orchard) | IIO: sysfs and a buffered `/dev/iio:deviceN` | `motion` |
@@ -97,8 +98,10 @@ What the wrappers add of their own, in C, with no Linux library underneath:
   (`music.py`: oscillators, filters, phase modulation and an echo in
   `@micropython.viper`), then mixed and played through it by a process of
   its own, 10 ms at a time (`soundtrack.py`).
-- `v4l2`: the capture ioctls directly, plus NV12-to-screen conversion and a
-  baseline JPEG writer (checked on the build machine by `tools/test-nv12.sh`).
+- `v4l2`: the capture ioctls directly, plus NV12-to-screen conversion, the
+  photo development (a burst lined up, merged and toned, `photo.c`) and a
+  JPEG writer and reader for when the chip's codec is not there (checked on
+  the build machine by `tools/test-nv12.sh`).
 
 ### Written here from scratch, direct hardware access
 
@@ -140,6 +143,9 @@ has the drivers for the cameras and the motion sensors, among much else.
   (a camera adapter makes the phone a USB host).
 - `0018` how the motion sensors sit in the iPhone 6 (Daniele Zotta, linux#701).
 - `0019` ours: more modules left out, for the 20 MB limit.
+- `0020`–`0021` the A8's JPEG codec (kohei, from Orchard's later `main`).
+- `0022` ours: the cameras' exposure, metering, focus, light and colours
+  under control; before it a dim room came out dark.
 
 Details: `kernel/README.md`, `modem/README.md`.
 
@@ -170,8 +176,11 @@ try:
             cam.draw(fb, 0, 167, 750, 1000)
             fb.dirty(0, 167, 750, 1000)
             fb.show()
+    cam.point(0.3, 0.6)              # focus and expose for this spot of the picture
+    cam.set(ev=-0.7)                 # darker; also shutter, iso, kelvin, focus, light
     cam.zoom = 2.0                   # the middle of the picture, 1.0 to 4.0
     print(cam.photo())               # JPEG under /data/var/photos (8 MP at 1x)
+    print(cam.photo(hdr=True, look="Vivid", aspect=1))
 finally:
     cam.stop()                       # powers the camera down
 ```
@@ -258,8 +267,9 @@ with motion.Orientation() as o:
 - One camera runs at a time. While one runs, and for two seconds after, the
   rear LED cannot be switched: they share I2C pads.
 - Rear camera: 3264x2448, 1920x1080 and smaller, 30 fps. Front: up to
-  1280x960. Exposure, white balance and rear autofocus are the firmware's,
-  on its default tuning.
+  1280x960. Exposure, white balance and rear autofocus are the firmware's
+  unless set by hand, on Apple's tuning for the two sensors.
+- The rear light also comes with the camera: `cam.set(light=0.5)`.
 
 ## The system (`system/`)
 
@@ -311,12 +321,21 @@ The apps:
   `@micropython.viper` machine code. On the picture one finger moves, two
   zoom and turn, a held finger dives in. Swipes to other panes start above
   or below the picture. Volume changes the fractal.
-- **Camera** (`camera`): 4:3 viewfinder at 15 fps, rear and front. The
-  shutter or a volume button saves a JPEG under `/data/var/photos`: rear at
-  8 megapixels (about 3 s, the camera changes size and back), front at
-  1280x960 at once. Two fingers zoom up to 4x; a zoomed photo is the middle
-  of the full picture (rear at 2x: 1632x1224). The camera runs only while
-  the pane is in front.
+- **Camera** (`camera`): viewfinder, photos and their viewer.
+  - A tap focuses and exposes for that spot, a drag beside it makes it
+    brighter or darker, a held finger locks it all. Two fingers zoom up to
+    4x; a zoomed photo is the middle of the full picture (rear at 2x:
+    1632x1224).
+  - The shutter or a volume button saves a JPEG under `/data/var/photos`:
+    rear 8 megapixels, front 1280x960. It is merged from 3 to 12 frames and
+    develops in the background.
+  - Top row: FLASH (for the front camera, the screen), HDR, NIGHT, TIMER.
+  - MORE, STYLE: seven looks, live; 4:3, 1:1 or 16:9; a grid, a level, a
+    histogram; whether photos carry the GPS position (off unless asked).
+  - MORE, PRO: brightness, exposure time, ISO, white balance and focus by
+    hand. A tap on a name makes it automatic again.
+  - The picture at the bottom left opens the viewer: swipe, zoom, delete.
+  - The camera runs only while the pane is in front.
 - **Status** (`shade`, top edge): battery, Wi-Fi, cellular, GPS, memory, storage,
   ambient light. Wi-Fi, the cellular radio and GPS have a switch each
   (`switches.py`): Wi-Fi and GPS stay off over a restart, the radio is off
@@ -479,6 +498,7 @@ tools/provision.sh         # a new iPhone 6, from iOS to mpy-iphone (erases it)
 tools/kernel.sh            # prepare build/linux: Orchard's kernel plus kernel/patches
 tools/kernel-build.sh      # build that kernel from the patches, into build/kernel (3 min)
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
+tools/camera-tuning.sh     # the same for the sensors' tuning (without it: duller pictures)
 tools/motion-fw.sh         # the same for the motion coprocessor's
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
@@ -491,7 +511,7 @@ tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
   output is in `/run/app.log`.
 - A RAM image must stay under 20 MB (`tools/boot.sh` refuses more); it is
-  at 19.7 MB.
+  at 19.8 MB.
 
 Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 

@@ -1,0 +1,26 @@
+# The least Orchard's tool wants to know of a device: see tools/camera-tuning.sh.
+schema = 1
+kind = "hardware.device"
+
+[device]
+profile = "n61"
+name = "iPhone 6"
+apple_products = ["iPhone7,2"]
+dt_compatible = ["apple,n61"]
+
+[match.dfu]
+chip = 0x7000
+board = 0x06
+
+[boot]
+methods = ["checkm8-pongo"]
+
+[kernel]
+platform = "apple-4k"
+dtb = "t7000-n61"
+
+[firmware]
+recipe = "firmware.json"
+
+[support]
+status = "supported"

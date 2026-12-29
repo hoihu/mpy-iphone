@@ -1,2 +1,2 @@
 V4L2_MOD_DIR := $(USERMOD_DIR)
-SRC_USERMOD_C += $(V4L2_MOD_DIR)/v4l2.c $(V4L2_MOD_DIR)/nv12.c
+SRC_USERMOD_C += $(V4L2_MOD_DIR)/v4l2.c $(V4L2_MOD_DIR)/nv12.c $(V4L2_MOD_DIR)/photo.c $(V4L2_MOD_DIR)/jpeg.c $(V4L2_MOD_DIR)/hwjpeg.c

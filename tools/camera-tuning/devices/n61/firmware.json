@@ -1,0 +1,80 @@
+{
+ "schema": 2,
+ "device": "iPhone7,2",
+ "ipsw": {
+  "version": "12.5.1",
+  "build": "16H22",
+  "url": "https://updates.cdn-apple.com/2021WinterFCS/fullrestores/001-90777/D1E46A9D-8C08-41DA-AA56-013C1D118A57/iPhone_4.7_12.5.1_16H22_Restore.ipsw",
+  "bytes": 3036811777,
+  "sha256": "ca18b1c4586630d50effe03af9879a7f2aefd0a9ce3d9c4208154e495b2d79f6"
+ },
+ "inputs": {
+  "dyld_shared_cache_arm64": {
+   "ipsw": {
+    "rootfs": "System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+   }
+  }
+ },
+ "outputs": [
+  {
+   "destination": "lib/firmware/apple/isp-s8000-set-1421_01.bin",
+   "sha256": "393aeccfc7d4f2732bc1f30996eada9d04289a4da3da8ea3fc9da626e1a230e1",
+   "steps": [
+    {
+     "step": "isp-setfiles-from-dyld-cache@1",
+     "input": "dyld_shared_cache_arm64",
+     "module": "1421_01XX",
+     "data": "dyld_shared_cache_arm64"
+    }
+   ]
+  },
+  {
+   "destination": "lib/firmware/apple/isp-s8000-set-1422_01.bin",
+   "sha256": "84504ac2f0ebbdfc6f1312d2f67b2d2de37f927817e1de17b0ddd7673d259642",
+   "steps": [
+    {
+     "step": "isp-setfiles-from-dyld-cache@1",
+     "input": "dyld_shared_cache_arm64",
+     "module": "1422_01XX",
+     "data": "dyld_shared_cache_arm64"
+    }
+   ]
+  },
+  {
+   "destination": "lib/firmware/apple/isp-s8000-set-8421_01.bin",
+   "sha256": "a3c9634202f677019a21044fe498456d9933191d7d99511b976b936eb370e739",
+   "steps": [
+    {
+     "step": "isp-setfiles-from-dyld-cache@1",
+     "input": "dyld_shared_cache_arm64",
+     "module": "8421_01XX",
+     "data": "dyld_shared_cache_arm64"
+    }
+   ]
+  },
+  {
+   "destination": "lib/firmware/apple/isp-s8000-set-8422_01.bin",
+   "sha256": "ad173bd6dc36b33b6a198c126185417a4dcf18c6f31bfe123cd17ad7ffb5ff59",
+   "steps": [
+    {
+     "step": "isp-setfiles-from-dyld-cache@1",
+     "input": "dyld_shared_cache_arm64",
+     "module": "8422_01XX",
+     "data": "dyld_shared_cache_arm64"
+    }
+   ]
+  },
+  {
+   "destination": "lib/firmware/apple/isp-s8000-set-8423_01.bin",
+   "sha256": "886b8658efa35fd4cc224d255235d1a5a6b6c570a4934f6aca14b46a35cac789",
+   "steps": [
+    {
+     "step": "isp-setfiles-from-dyld-cache@1",
+     "input": "dyld_shared_cache_arm64",
+     "module": "8423_01XX",
+     "data": "dyld_shared_cache_arm64"
+    }
+   ]
+  }
+ ]
+}
