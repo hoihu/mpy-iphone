@@ -151,7 +151,12 @@ static void NAME(const plane_t *v, feed_t *f)
     uint32_t P[LANES];
     const mask_t maxit = v->maxit;
     int live = 0;
-    unsigned blocks = 0;
+    // An orbit is seen to go in circles if it is back, at the end of a block,
+    // where it was at some time since z was last kept. So that has to go back as
+    // far as a round is long, times up to BLOCK; but the longer, the later it
+    // is seen. Hence in turn: 32 blocks, 64, 128 ... and 32 again.
+    const unsigned farthest = maxit / BLOCK / 4;
+    unsigned blocks = 0, gap = 32, keep = 32;
     int64_t its = 0;
     QUEUE q;
     q.n = 0;
@@ -200,14 +205,16 @@ static void NAME(const plane_t *v, feed_t *f)
             for (int k = 0; k < K; k++)
                 free = SUBM(free, ~a[k] | (M)(n[k] >= most) | (M)(VABS(x[k] - sx[k]) + VABS(y[k] - sy[k]) < eps));
             out = COUNT(free);
-            if (blocks % 32 == 0) {
+            if (blocks % 32 == 0 && *f->stop) {
+                f->its += its;
+                return;             // these points stay what they were
+            }
+            if (blocks >= keep && !out) {
 #pragma GCC unroll 3
                 for (int k = 0; k < K; k++)
                     sx[k] = x[k], sy[k] = y[k];
-                if (*f->stop) {
-                    f->its += its;
-                    return;         // these points stay what they were
-                }
+                gap = 2 * gap > farthest ? 32 : 2 * gap;
+                keep = blocks + gap;
             }
         } while (out < FEW && (!out || (blocks & 7)));
         its += turns * BLOCK * live;
@@ -222,9 +229,8 @@ static void NAME(const plane_t *v, feed_t *f)
         mask_t G[LANES] ALIGNED;
         for (int k = 0; k < K; k++)
             STM(G + k * PER, loop[k]);
-        int saved = blocks % 32 == 0;       // (then every orbit is where it was)
         for (int i = 0; i < LANES; i++) {
-            if (A[i] && N[i] < maxit && (!G[i] || saved))
+            if (A[i] && N[i] < maxit && !G[i])
                 continue;
             if (P[i] == NOBODY) {
                 N[i] = 0;                   // round and round

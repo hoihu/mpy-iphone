@@ -291,6 +291,7 @@ class Main(appkit.App):
             self.to_menu()
             return
         soundtrack.use(p.name, p.info.get("sounds", ()))
+        self.ctx.cpu(p.info.get("cpu"))
         if self.screen is not None and getattr(mod.Game, "external", False):
             self.screen.lend()          # its program looks where to draw as it starts
         try:
@@ -333,6 +334,7 @@ class Main(appkit.App):
 
     def to_menu(self):
         self.mode = "menu"
+        self.ctx.cpu()
         if getattr(self.game, "external", False):
             self.best.submit(self.current.title, self.game.score)    # it has no game-over screen here
         self.end_game()

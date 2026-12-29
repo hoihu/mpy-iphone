@@ -5,7 +5,7 @@
 # The LED stays on when the pane is left and when the display goes off; lit,
 # it keeps the phone from suspending and the app from being unloaded. The
 # volume buttons set its brightness.
-APP = {"title": "Rear LED", "color": 0xFFB020}
+APP = {"title": "Rear LED", "color": 0xFFB020, "cpu": "low"}
 
 import time
 

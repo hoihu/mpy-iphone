@@ -12,10 +12,13 @@
 #
 #   {"name": "pyramid", "title": "LOST PYRAMID", "tag": "3D labyrinth",
 #    "kind": "game", "version": "1.1.0", "api": 1, "color": "FFB43C",
-#    "sounds": ["tick", "paper"]}
+#    "cpu": "full", "sounds": ["tick", "paper"]}
 #
 # kind: "game" is started from the Arcade, "app" from the launcher.
 # api: the version of what the system offers that the package was written for.
+#   2: "cpu" and ctx.cpu()
+# cpu: how fast the CPUs may have to run, "low" to "full" (heat.py); without it
+#   "full".
 #
 # /data is mounted a moment after the start, so there may be nothing at first:
 # the shell looks again when it has come, and publishes "packages".
@@ -23,7 +26,7 @@ import json
 import os
 import sys
 
-API = 1                     # what this system offers (appkit, gamekit, soundtrack, music)
+API = 2                     # what this system offers (appkit, gamekit, soundtrack, music)
 OLDEST = 1                  # ... and the oldest it still serves
 DIR = os.getenv("MPY_APPS") or "/data/apps"      # the simulator has its own
 

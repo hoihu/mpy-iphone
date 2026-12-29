@@ -27,6 +27,7 @@ typedef struct { uint64_t m[LIMBS]; int neg; } big_t;       // m[LIMBS - 1]: the
 // C + A * ((x - w/2) + i * sig * (y - h/2)), the pixel's own middle that is.
 typedef struct {
     int formula, julia, w, h, maxit;
+    int quick;              // for a picture on the move: deep.c may be less exact
     double ar, ai, sig;
     double cx, cy;          // Julia sets: c. Newton: its step factor
     big_t re, im;           // C

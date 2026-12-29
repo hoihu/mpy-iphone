@@ -4,8 +4,9 @@
   "tag": "One line about it",
   "kind": "game",
   "version": "0.1.0",
-  "api": 1,
+  "api": 2,
   "color": "4FB3FF",
+  "cpu": "full",
   "sounds": [
     "power", "lost", "coin", "bip"
   ]

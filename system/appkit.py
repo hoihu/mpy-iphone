@@ -23,8 +23,9 @@
 #               return True          # taken: the default (the volume) does not run
 #
 # The manifest is one line, a literal the shell can read without importing
-# the module: title, color (of the launcher's icon), and system=True for the
-# panes of the screen's edges, which the launcher does not list.
+# the module: title, color (of the launcher's icon), cpu (how fast the CPUs may
+# have to run: "low", "medium", "high" or "full", see heat.py), and system=True
+# for the panes of the screen's edges, which the launcher does not list.
 #
 # The life of an app:
 #   open()    once, after loading: draw what never changes, subscribe
@@ -39,6 +40,7 @@
 import os
 
 import bus
+import heat
 import packages
 
 W, H = 750, 1334
@@ -138,6 +140,7 @@ class Context:
         self.screen = shell.screen   # the real screen, for a frame shown at once
         self.subs = []          # [topic, cb, background, Sub or None]
         self.live = False       # the subscriptions are on
+        self.level = info.get("cpu", heat.DEFAULT)      # what it needs, see cpu()
 
     # --- messages -----------------------------------------------------------
     def subscribe(self, topic, cb, background=False):
@@ -185,6 +188,12 @@ class Context:
         """Leave: an edge pane closes, an app opened from elsewhere goes back."""
         self.shell.later(self.shell.back)
 
+    def cpu(self, level=None):
+        """How fast the CPUs may have to run while this app is in front: "low",
+        "medium", "high" or "full" (heat.py). None: as the manifest says."""
+        self.level = level or self.info.get("cpu", heat.DEFAULT)
+        self.shell.pace()
+
     def stay_awake(self, on=True):
         """While on, the phone does not suspend with the display off."""
         self.shell.hold(self.name, on)
@@ -231,7 +240,7 @@ def installed():
     out = {}
     packages.scan()
     for p in packages.installed("app"):
-        out[p.name] = {"title": p.title, "color": p.color, "package": p}
+        out[p.name] = {"title": p.title, "color": p.color, "package": p, "cpu": p.info.get("cpu", heat.DEFAULT)}
     d = app_dir()
     try:
         names = sorted(os.listdir(d))

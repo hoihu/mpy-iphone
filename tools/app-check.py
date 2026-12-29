@@ -35,9 +35,15 @@ if info:
         bad.append('app.json: "color" is six hex digits')
     if not info.get("title"):
         bad.append('app.json: no "title"')
-    api = int(re.search(r"^API = (\d+)", open(repo + "/system/packages.py").read(), re.M).group(1))
-    if info.get("api") != api:
-        bad.append('app.json: "api" is %s, the system\'s is %d' % (info.get("api"), api))
+    src = open(repo + "/system/packages.py").read()
+    api, oldest = [int(re.search(r"^%s = (\d+)" % v, src, re.M).group(1)) for v in ("API", "OLDEST")]
+    if not isinstance(info.get("api"), int) or not oldest <= info["api"] <= api:
+        bad.append('app.json: "api" is %s, the system serves %d to %d' % (info.get("api"), oldest, api))
+    if "cpu" in info:
+        if info["cpu"] not in ("low", "medium", "high", "full"):
+            bad.append('app.json: "cpu" is low, medium, high or full')
+        if info.get("api") == 1:
+            bad.append('app.json: "cpu" needs "api" 2')
 
 
 def parse(p):

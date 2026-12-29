@@ -201,6 +201,7 @@ static void mat_mul(double *r, const double *a, const double *b)
 
 // One step near Z as a linear map; returns the size of d it holds for.
 #define FINE 3e-8
+#define QUICK 0.01          // on the move a hundred times that: twice as fast, and a few points wrong
 static double jacobian(int formula, pt_t z, double *m)
 {
     double x = 2 * z.x, y = 2 * z.y, a = fabs(z.x), b = fabs(z.y), size = hypot(z.x, z.y), r = 2 * size * FINE;
@@ -325,6 +326,7 @@ static inline double fold(double c, double d)
 static inline __attribute__((always_inline)) void deep_points(const deep_t *D, const plane_t *v, feed_t *f, const int formula)
 {
     const int maxit = v->maxit, julia = v->julia;
+    const double strict = v->quick ? QUICK : 1;
     // the picture's first point, from the reference
     const double wx = 0.5 + v->sub_x - v->w / 2.0, wy = v->sig * (0.5 + v->sub_y - v->h / 2.0);
     const double ox = D->dx + v->ar * wx - v->ai * wy, oy = D->dy + v->ar * wy + v->ai * wx;
@@ -361,6 +363,7 @@ static inline __attribute__((always_inline)) void deep_points(const deep_t *D, c
                 Z = &o->z[0];
             }
             steps++;
+            size *= strict;
             int at = m - 1, l = 0;
             if (m && !(at & 1) && at >> 1 < o->count[1] && o->levels && size < o->r[1][at >> 1]) {
                 l = 1;

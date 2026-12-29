@@ -52,6 +52,7 @@ class Main(appkit.App):
         self.subscribe("cell", self.cell)
         self.subscribe("gps", self.gps)
         self.subscribe("system", self.system)
+        self.subscribe("heat", self.heat)
         self.subscribe("storage", self.storage)
         self.subscribe("light", self.light)
         self.subscribe("ui", self.ui)
@@ -102,6 +103,7 @@ class Main(appkit.App):
         y += 168 + GAP
         cx, cy, cw = rcard(fb, y, 184, "SYSTEM & SENSORS", 0xA78BFA)
         self.sys_up = Label(fb, cx, cy, cw, 32, "mono", CARD, "left")
+        self.sys_ram = self.sys_heat = ""
         self.sys_mem = Label(fb, cx, cy + 32, cw, 32, "mono", CARD, "left")
         self.sys_disk = Label(fb, cx, cy + 64, cw, 32, "mono", CARD, "left")
         self.sys_app = Label(fb, cx, cy + 96, cw, 32, "mono", CARD, "left")
@@ -243,7 +245,16 @@ class Main(appkit.App):
     def system(self, s):
         self.sys_up.set("up   %s   load %s" % (fmt_uptime(s["uptime"]), s["load"] or "n/a"), FG)
         if s["mem_free_mb"] is not None:
-            self.sys_mem.set("ram  %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0), FG)
+            self.sys_ram = "ram  %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0)
+        self.memory()
+
+    def heat(self, h):
+        t = h and h["chip"]
+        self.sys_heat = "" if t is None else "   chip %dC%s" % (t, " slowed" if h["throttled"] else "")
+        self.memory()
+
+    def memory(self):
+        self.sys_mem.set(self.sys_ram + self.sys_heat, WARN if "slowed" in self.sys_heat else FG)
         self.dirty = True
 
     def storage(self, st):

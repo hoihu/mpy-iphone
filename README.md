@@ -281,6 +281,7 @@ A shell and its apps. `main.py` only starts the shell.
 | `appkit.py` | What an app is: the `App` class every app follows |
 | `packages.py` | The installed apps and games, in `/data/apps` |
 | `bus.py` | Messages between apps and services |
+| `heat.py` | How fast the CPUs may run: what the app in front needs, less when the chip is hot; the temperature log |
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
 | `ui.py` | The system panes' palette and widgets |
@@ -316,13 +317,13 @@ The apps:
   scores (kept on `/data`). A running game takes the whole screen; Home
   pauses it. Music and effects play at the system volume: ten steps of 3 dB,
   down to off. The games are packages, see below.
-- **Fractals** (`fractals`, a package): six fractals (Mandelbrot, Burning Ship,
-  Tricorn, Celtic, Cubic, Newton) and their Julia sets over the whole display,
-  down to a zoom of 10^280 (Newton: 10^11). One finger moves the picture; held
-  still, it dives in and follows the finger. Two fingers zoom and turn, held
-  still they back out; a double tap zooms in. A tap shows the controls. Swipes
-  to other panes start at the glass's sides, top or bottom, or on the controls.
-  Volume changes the fractal. The pictures come from a C program of its own
+- **Fractals** (`fractals`, a package): flights into the Mandelbrot set, over
+  the whole display. It flies by itself, slowly, to eight places and shows
+  their names (Seahorse Valley, Double Hook, ...); each flight ends where the
+  whole set is there again, tiny, up to 6 x 10^29 times enlarged. A tap or
+  Volume: another place. A held finger takes over and dives in there, two
+  held back out, dragging and pinching work too (down to 10^-280); left
+  alone, the flights go on. The pictures come from a C program of its own
   (`apps/fractals/src`, both CPUs, NEON); `apps/fractals/tests/check.sh` checks
   its arithmetic against exact numbers.
 - **Camera** (`camera`): viewfinder, photos and their viewer.
@@ -423,6 +424,7 @@ value, so an app loaded late knows at once where things stand.
 | `gps` | the GPS daemon's state | service |
 | `cell` | SIM, operator, signal (`modem/cell.py`) | service |
 | `light` | lux | service |
+| `heat` | the chip's temperature, the clock's limit, whether it is throttled | service (`heat.py`) |
 | `volume` | 0.0 to 1.0 | shell (Volume buttons) |
 | `mute` | the switch's key state | shell |
 | `layout` | the layout in use | shell |
@@ -480,6 +482,8 @@ class Main(appkit.App):
   returning True keeps one touch. `ctx.stay_awake()` forbids the suspend.
 - An exception puts an error pane in the app's place; a tap starts the app
   again. The other apps go on.
+- `"cpu": "low"`, `"medium"`, `"high"` or `"full"` (the default) in the manifest says
+  how fast the CPUs may have to run; `ctx.cpu(level)` changes it on the way.
 - The whole interface, with its defaults, is in `appkit.py`.
 
 ## Workflow
@@ -509,6 +513,8 @@ tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podma
 tools/test-motion.sh       # check the motion sensor library, on made-up sensors
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
+tools/heat.sh [2h]         # the temperature log: how hot each app makes the chip
+tools/test-heat.sh         # check the heat control on a made-up chip
 ```
 
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
@@ -562,11 +568,35 @@ Awake:
 
 - CPU time is what costs: one busy core adds 0.2 W at 300 MHz, 0.6 W at
   840 MHz, 2.2 W at 1392 MHz. The governor goes to the top once a core is
-  busy two thirds of the time.
+  busy two thirds of the time, or as far as the app's `cpu` level allows.
 - Backlight at 40 % and GPS tracking: about 0.1 W each.
 - So pages draw only when something changed, and idle pages stand still.
 - Camera viewfinder: about 28 % of one core. Its battery draw is not
   measured yet.
+
+Heat:
+
+- Nothing in the kernel protects the A8. With both CPUs busy at 1392 MHz the
+  chip gains a degree a second and draws more current the hotter it is:
+  1.1 A at first, 3.6 A a minute later, then the voltage breaks down and the
+  phone resets (twice on 2026-12-29).
+- So `system/heat.py` limits the clock. It is a process of its own and goes on
+  without the shell. Limits by level, and what both CPUs busy gave, on the
+  cable (which adds up to 490 mA at 4.8 V):
+
+| Level | Clock | Chip | From the battery |
+|---|---|---|---|
+| `medium` | 840 MHz | 55 to 57 °C, steady | 0.1 A |
+| `high` | 1128 MHz | 70 to 72 °C, steady | 0.5 A |
+| `full` | 1392 MHz | 80 °C after 32 s; throttled from there | 1.2 A at 80 °C |
+
+- From 80 °C the limit goes down a step every 2 s, below 70 °C up again; at
+  90 °C at once to 600 MHz, at 95 °C to 300 MHz.
+- With the display off the limit is 300 MHz, also into the sleep. What that
+  saves asleep is not measured yet.
+- The temperature is that of two sensors on the chip (`0x20e02b000`, Apple's
+  alarm is at 100 °C). The log is `/data/var/heat.csv`; `tools/heat.sh` sums it
+  up by app.
 
 Asleep:
 

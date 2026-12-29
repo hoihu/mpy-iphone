@@ -2,7 +2,7 @@
 // up to date in a shared file, asked for it by main.py over two FIFOs.
 //
 //   fractal --serve DIR W H      DIR/ask, DIR/say (FIFOs), DIR/picture (W x H
-//                                pixels), DIR/small (SLOTS of SMALL x SMALL)
+//                                pixels), DIR/label (W x LABEL_H pixels: words)
 //
 // Every pixel has a colour position (idx); colours are looked up at the end,
 // so they can move without a point being worked out again.
@@ -38,23 +38,21 @@
 #include "fractal.h"
 
 #define MAGIC 0x54435246u
-enum { FRAME, SMALL_ONE, PALETTE, PAUSE, END };
-#define SMALL 256
+enum { FRAME, LABEL, PALETTE, PAUSE, END };
+#define LABEL_H 160
 #define MAX_W 2048
-#define SLOTS 8
 #define PAL 4096
 #define WORKERS 2
 #define PHASES 64
 #define MAXIT 400000
-#define GLASS 4
 
 typedef struct {            // main.py: ASK
     uint32_t magic, cmd;
-    uint32_t formula, julia, moving, shift, slot, size;
+    uint32_t formula, julia, moving, shift, dissolve, size;
     double ar, ai, sig, cx, cy, zoom, budget;
     int32_t reneg, imneg;
     uint64_t re[LIMBS], im[LIMBS];
-    int16_t glass[GLASS][6];    // x, y, w, h, radius, how much (0 to 256)
+    int32_t label_y, label;     // where the words are, and how much of them (0 to 256)
 } ask_t;
 
 typedef struct {            // main.py: SAY
@@ -63,8 +61,8 @@ typedef struct {            // main.py: SAY
 } say_t;
 
 static int W, H;
-static uint32_t *picture, *small;
-static uint16_t *idx, *old, *raw, *layer[3], small_idx[SMALL * SMALL];
+static uint32_t *picture, *label;
+static uint16_t *idx, *old, *raw, *layer[3];
 static uint32_t pal[PAL], pal_from[PAL], pal_to[PAL];
 static double pal_t0 = -10;
 
@@ -606,71 +604,51 @@ static void do_mirror(void *arg, int who)
 
 static uint32_t shift;
 
-// A pane of frosted glass over the picture: what is behind it blurred and
-// darkened, with round corners and a light rim.
-static void glass(const int16_t *g)
+// The words over the picture, white, and a soft shadow so that they can be read
+// on anything. Their picture says how much of a pixel is theirs.
+static uint8_t *words, *shade;
+
+static void blur(uint8_t *a, int n, int step, int lines, int next, int r)
 {
-    enum { S = 8, MW = 1024 / S + 3, MH = 512 / S + 3 };
-    static float a[MH][MW][3], b[MH][MW][3];
-    int x0 = g[0], y0 = g[1], w = g[2], h = g[3], r = g[4], much = g[5];
-    if (much <= 0 || w < 2 * r || h < 2 * r || w > 1024 || h > 512 || y0 >= H || y0 + h <= 0 || x0 < 0 || x0 + w > W)
-        return;
-    int mw = w / S + 2, mh = h / S + 2;
-    for (int j = 0; j < mh; j++)
-        for (int i = 0; i < mw; i++) {
-            int c[3] = {0, 0, 0};
-            for (int k = 0; k < 4; k++) {
-                int x = x0 + i * S - (k & 1) * S / 2, y = y0 + j * S - (k >> 1) * S / 2;
-                uint32_t p = picture[(y < 0 ? 0 : y >= H ? H - 1 : y) * W + (x < 0 ? 0 : x >= W ? W - 1 : x)];
-                c[0] += p >> 16 & 255; c[1] += p >> 8 & 255; c[2] += p & 255;
-            }
-            for (int k = 0; k < 3; k++)
-                a[j][i][k] = c[k] * 0.25f;
+    uint8_t t[MAX_W];
+    for (int l = 0; l < lines; l++, a += next) {
+        int sum = a[0] * (r + 1);
+        for (int i = 0; i < r; i++)
+            sum += a[(i < n ? i : n - 1) * step];
+        for (int i = 0; i < n; i++) {
+            sum += a[(i + r < n ? i + r : n - 1) * step];
+            t[i] = sum / (2 * r + 2);
+            sum -= a[(i - r > 0 ? i - r : 0) * step];
         }
-    for (int n = 0; n < 3; n++) {
-        for (int j = 0; j < mh; j++)
-            for (int i = 0; i < mw; i++)
-                for (int k = 0; k < 3; k++)
-                    b[j][i][k] = (a[j][i > 1 ? i - 2 : 0][k] + a[j][i ? i - 1 : 0][k] + a[j][i][k]
-                                  + a[j][i + 1 < mw ? i + 1 : i][k] + a[j][i + 2 < mw ? i + 2 : mw - 1][k]) * 0.2f;
-        for (int j = 0; j < mh; j++)
-            for (int i = 0; i < mw; i++)
-                for (int k = 0; k < 3; k++)
-                    a[j][i][k] = (b[j > 1 ? j - 2 : 0][i][k] + b[j ? j - 1 : 0][i][k] + b[j][i][k]
-                                  + b[j + 1 < mh ? j + 1 : j][i][k] + b[j + 2 < mh ? j + 2 : mh - 1][i][k]) * 0.2f;
+        for (int i = 0; i < n; i++)
+            a[i * step] = t[i];
     }
-    for (int y = y0 < 0 ? -y0 : 0; y < h && y0 + y < H; y++) {
-        uint32_t *to = picture + (y0 + y) * W + x0;
-        int j = y / S;
-        float v = (y % S) / (float)S;
-        float row_[MW][3];
-        for (int i = 0; i < mw; i++)
-            for (int k = 0; k < 3; k++)
-                row_[i][k] = a[j][i][k] + (a[j + 1][i][k] - a[j][i][k]) * v;
-        for (int x = 0; x < w; x++) {
-            int i = x / S;
-            float u = (x % S) * (1.0f / S), in = 1, rim = 0;
-            float cx = x < r ? r - 0.5f - x : x >= w - r ? x - (w - r - 0.5f) : 0;
-            float cy = y < r ? r - 0.5f - y : y >= h - r ? y - (h - r - 0.5f) : 0;
-            float d = cx > 0 && cy > 0 ? r - sqrtf(cx * cx + cy * cy) : fminf(fminf(x, w - 1 - x), fminf(y, h - 1 - y)) + 0.5f;
-            if (d < 2) {
-                in = d < -0.5f ? 0 : d > 0.5f ? 1 : d + 0.5f;
-                rim = d < 1.5f ? 0.16f : 0.16f * (2 - d) * 2;
-            }
-            if (in <= 0)
-                continue;
-            in *= much / 256.0f;
-            uint32_t p = to[x], q = 0;
-            static const float tint[3] = {10, 14, 24};
-            for (int k = 0; k < 3; k++) {
-                float c = row_[i][k] + (row_[i + 1][k] - row_[i][k]) * u;
-                c = c * 0.42f + tint[k] * 0.58f + 5;
-                c += (255 - c) * rim;
-                float old_ = p >> (16 - 8 * k) & 255;
-                q |= (uint32_t)(old_ + (c - old_) * in + 0.5f) << (16 - 8 * k);
-            }
-            to[x] = q;
-        }
+}
+
+static void label_new(void)
+{
+    for (int i = 0; i < W * LABEL_H; i++)
+        shade[i] = words[i] = label[i] >> 8 & 255;
+    for (int k = 0; k < 3; k++) {
+        blur(shade, W, 1, LABEL_H, W, 9);
+        blur(shade, LABEL_H, W, W, 1, 9);
+    }
+}
+
+static void label_draw(int y0, int much)
+{
+    if (much <= 0 || y0 < 0 || y0 + LABEL_H > H)
+        return;
+    uint32_t *to = picture + y0 * W;
+    for (int i = 0; i < W * LABEL_H; i++) {
+        int s = shade[i] * 5 / 2, m = words[i] * much >> 8;
+        if (!s && !m)
+            continue;
+        int k = 256 - ((s > 170 ? 170 : s) * much >> 8);
+        uint32_t p = to[i], rb = ((p & 0xFF00FF) * k >> 8) & 0xFF00FF, g = ((p & 0xFF00) * k >> 8) & 0xFF00;
+        rb = ((rb * (255 - m) + 0xFF00FF * (uint32_t)m) >> 8) & 0xFF00FF;
+        g = ((g * (255 - m) + 0xFF00 * (uint32_t)m) >> 8) & 0xFF00;
+        to[i] = rb | g;
     }
 }
 
@@ -932,6 +910,11 @@ static uint32_t *faded;
 static double fade_t0 = -10;
 #define FADE_S 0.35
 
+// A cut to somewhere else: what was shown last fades out over what comes.
+static uint32_t *gone;
+static double gone_t0 = -10;
+#define GONE_S 2.4
+
 static struct { int cell; } thin_of;
 static void do_thin(void *arg, int who)
 {
@@ -1111,7 +1094,7 @@ static void show_to(uint32_t *to)
     }
 }
 
-static int fading(void) { return now() - fade_t0 < FADE_S || (from_keys && now() - key_t0 < key_fade); }
+static int fading(void) { return now() - gone_t0 < GONE_S || now() - fade_t0 < FADE_S || (from_keys && now() - key_t0 < key_fade); }
 
 // Before something finer takes the picture's place.
 static void fade_start(void)
@@ -1236,6 +1219,7 @@ static int key_step(const plane_t *to)
             f = f > 1 ? 1.5 : 1.3;
         n.ar *= f;
         n.ai *= f;
+        n.quick = 1;
         plane_ready(&n);
         key_fade = 0.75 * d;
         grid_start(&n, count, 1, 1);
@@ -1348,14 +1332,21 @@ static void go(const plane_t *to, double budget, int moving)
     turn = 0;
 }
 
+static int label_fresh;
+
 static void frame(const ask_t *a, say_t *s)
 {
     static uint32_t last_shift;
-    static int16_t last_glass[GLASS][6];
+    static int last_label;
     double t0 = now();
     plane_t v;
     plane_from(&v, a, W, H);
     zoom = a->zoom;
+    if (a->dissolve) {
+        memcpy(gone, picture, (size_t)W * H * 4);
+        gone_t0 = t0;
+        version++;
+    }
     int same = valid && is_same(&v, &view), grows = !same && valid && (v.ar != view.ar || v.ai != view.ai);
     double budget = a->budget / 1000;
     if (a->moving && valid && is_kin(&v, &view) && (keyed || grows || (from_keys && !same)) && key_step(&v)) {
@@ -1452,39 +1443,29 @@ static void frame(const ask_t *a, say_t *s)
     int busy = back_on;
     pthread_mutex_unlock(&lock);
     shift = a->shift;
-    s->changed = version != shown || shift != last_shift || memcmp(last_glass, a->glass, sizeof last_glass);
+    s->changed = version != shown || shift != last_shift || a->label != last_label || label_fresh;
     if (s->changed) {
         shown = version;
         last_shift = shift;
         show_to(picture);
-        memcpy(last_glass, a->glass, sizeof last_glass);
-        for (int i = 0; i < GLASS; i++)
-            glass(a->glass[i]);
+        double u = (now() - gone_t0) / GONE_S;
+        if (u < 1) {
+            uint32_t *f = faded;        // (do_fade mixes from there)
+            int k = (int)(128 * u * u * (3 - 2 * u));
+            faded = gone;
+            colour_to = picture;
+            row = 0;
+            together(do_fade, &k);
+            faded = f;
+        }
+        last_label = a->label;
+        label_fresh = 0;
+        label_draw(a->label_y, a->label);
     }
     s->changed |= (busy || palette_moving() || fading()) << 1;     // 2: there is more to come
     s->ms = (now() - t0) * 1000;
     s->mits = all_busy > 0 ? all_its / all_busy / 1e6 * WORKERS : 0;
     s->fresh = cost * 1e9;
-}
-
-static struct { uint32_t *to; int n; } one;
-
-static void small_one(const ask_t *a, say_t *s)
-{
-    int n = a->size > SMALL ? SMALL : a->size;
-    plane_t v;
-    plane_from(&v, a, n, n);
-    v.maxit = v.formula == NEWTON ? 64 : 200;
-    points_t j;
-    points_init(&j, &v, ROWS, 0, 0, small_idx, n, &never);
-    if (j.how == 2)
-        j.how = 1;
-    together(points_sync, &j);
-    shift = a->shift;
-    one.to = small + (a->slot % SLOTS) * SMALL * SMALL;
-    for (int i = 0; i < n * n; i++)
-        one.to[i] = colour(small_idx[i]);
-    s->changed = 1;
 }
 
 static void *share(const char *dir, const char *name, size_t size)
@@ -1526,10 +1507,11 @@ int main(int argc, char **argv)
         return 1;
     }
     picture = share(dir, "picture", (size_t)W * H * 4);
-    small = share(dir, "small", SLOTS * SMALL * SMALL * 4);
+    label = share(dir, "label", (size_t)W * LABEL_H * 4);
+    words = calloc(W, LABEL_H); shade = calloc(W, LABEL_H);
     size_t n = (size_t)W * H * 2;
     idx = malloc(n); old = malloc(n); raw = malloc(n);
-    key[0] = malloc(2 * n); key[1] = malloc(2 * n); thin = malloc(2 * n); faded = malloc(2 * n);
+    key[0] = malloc(2 * n); key[1] = malloc(2 * n); thin = malloc(2 * n); faded = malloc(2 * n); gone = malloc(2 * n);
     for (int i = 0; i < 3; i++)
         layer[i] = malloc(n);
     for (size_t i = 0; i < n / 2; i++)
@@ -1554,9 +1536,10 @@ int main(int argc, char **argv)
         say_t s = {.magic = MAGIC};
         if (a.cmd == FRAME)
             frame(&a, &s);
-        else if (a.cmd == SMALL_ONE)
-            small_one(&a, &s);
-        else if (a.cmd == PALETTE) {
+        else if (a.cmd == LABEL) {
+            label_new();
+            label_fresh = 1;
+        } else if (a.cmd == PALETTE) {
             uint32_t stops[16];
             int c = a.size > 16 ? 16 : a.size < 1 ? 1 : a.size;
             for (int i = 0; i < c; i++)

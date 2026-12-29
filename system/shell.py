@@ -42,6 +42,7 @@ import time
 import appkit
 import bus
 import fbdev
+import heat
 import hw
 import packages
 import recorder
@@ -208,6 +209,9 @@ class Shell:
     def start(self):
         services.setup()
         services.add("ui", 3000, lambda: {"frame_ms": self.frame_ms})
+        services.add("heat", 3000, heat.state)
+        if self.sim is None:
+            heat.start()
         bus.on_error = self.sub_failed
         bus.subscribe("shell", self.on_command, "shell")
         self.volume = _saved_volume(0.5)
@@ -464,6 +468,7 @@ class Shell:
             self.call(old, "leave")
             self.ctxs[old].pause()
         self.active = name
+        self.pace()
         if name is None:
             return
         if name not in self.apps:
@@ -479,6 +484,17 @@ class Shell:
         self.call(name, "enter")
         self.fresh = False
         self.due = None
+
+    def pace(self):
+        """Tell heat.py what the CPUs have to do: what the app in front says it
+        needs, all there is while panes slide, and the least in the dark."""
+        if not self.lit:
+            heat.want("least", heat.DARK)
+        elif self.active is None or self.hdrag is not None or self.vdrag is not None:
+            heat.want("full", self.active or "slide")
+        else:
+            ctx = self.ctxs.get(self.active)
+            heat.want(ctx.level if ctx else heat.DEFAULT, self.active)
 
     def idle(self):
         """The apps that may be unloaded, those longest out of sight first."""
@@ -1063,6 +1079,7 @@ class Shell:
         self.cancel_drags()
         self.set_active(None)
         self.light.off()
+        self.pace()
         services.flush()
         self.dark_since = time.ticks_ms()
 
@@ -1140,6 +1157,7 @@ class Shell:
     def frame(self, t0):
         """Bring the screen up to date. Returns how long that holds, in
         milliseconds (-1: until something happens)."""
+        self.pace()
         if self.vdrag is not None or self.hdrag is not None:
             if self.slid:
                 self.draw_drag()

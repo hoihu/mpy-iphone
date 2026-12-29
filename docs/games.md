@@ -37,6 +37,7 @@ tools/app.sh install comet@0.1.0       # from there, nothing to build
 | `kind` | `game`: in the Arcade. `app`: in the launcher |
 | `version` | three numbers; raise it before a release |
 | `api` | what it was written for: `API` in `system/packages.py` |
+| `cpu` | how fast the CPUs may have to run while it is played: `low` (600 MHz), `medium` (840), `high` (1128), `full` (1392, the default). `medium` can go on for ever; `full` with both CPUs busy gets too hot within a minute and is then slowed down (`system/heat.py`). Try the lowest that stays smooth. Needs `api` 2 |
 | `sounds` | every effect it uses, its own and those of `sdk/music.py` |
 
 ## A game
