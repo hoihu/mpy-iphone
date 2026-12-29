@@ -37,6 +37,7 @@ LCD_RESET=$((0x20e300004))  # pin 1 of the SoC's GPIO block; low resets the pane
 TOUCH_DRV=/sys/bus/spi/drivers/apple-z2
 TOUCH_DEV=spi2.0
 BAT=/sys/class/power_supply/battery
+GAUGE_POLL=/sys/module/bq27xxx_battery/parameters/poll_interval
 # The panel is left alone unless /data/var/panel-sleep holds 1.
 PANEL=$(cat /data/var/panel-sleep 2>/dev/null || echo 0)
 
@@ -47,6 +48,18 @@ cores() {
         [ -e "$c" ] && echo "$1" > "$c" 2>/dev/null
     done
     return 0
+}
+
+# Have the kernel read the battery level now. It hands out a level up to 5 s
+# old, by a clock that stands still in a suspend: right after a long sleep that
+# is the level from before it, and the status bar kept showing it until its
+# next look, 10 s later. A changed poll interval (360 s; a second more or less
+# is nothing) makes the driver read the gauge at once. Whoever asks for the
+# level meanwhile waits for that reading.
+gauge_refresh() {
+    v=$(cat $GAUGE_POLL 2>/dev/null) || return 0
+    if [ "$v" = 360 ]; then v=361; else v=360; fi
+    echo $v > $GAUGE_POLL
 }
 
 rd() { busybox devmem $((DSI + $1)) 32; }
@@ -102,6 +115,7 @@ t0=$(date +%s)
 q0=$(cat $BAT/charge_now 2>/dev/null)
 status=0
 echo freeze > /sys/power/state || status=1
+gauge_refresh
 ua=$(cat $BAT/current_now 2>/dev/null)
 uv=$(cat $BAT/voltage_now 2>/dev/null)
 echo "slept $(( $(date +%s) - t0 )) s; $(( ${ua:-0} / 1000 )) mA at $(( ${uv:-0} / 1000 )) mV at the wake-up; charge ${q0:-?} -> $(cat $BAT/charge_now 2>/dev/null) uAh" > /run/phone-sleep.last
