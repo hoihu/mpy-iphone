@@ -344,10 +344,12 @@ The apps:
 - **Fractals** (`fractals`, a package): flights into the Mandelbrot set, over
   the whole display. It flies by itself, slowly, to eight places and shows
   their names (Seahorse Valley, Double Hook, ...); each flight ends where the
-  whole set is there again, tiny, up to 6 x 10^29 times enlarged, and goes
-  all the way back out in 5 to 11 seconds. A tap: another place. A
-  held finger takes over and dives in there, two held back out, dragging and
-  pinching work too (down to 10^-280); left alone, the flights go on. The
+  whole set is there again, tiny, up to 6 x 10^29 times enlarged, turns once
+  around there and goes all the way back out in 5 to 11 seconds. The zoom
+  counts along at the top right (2.4k, 85 mio, 1.2 mia, 3.2 bio). A tap:
+  another place. A held finger takes over and dives in there, two held back
+  out, dragging and pinching work too (down to 10^-280); left alone, it backs
+  out by itself, slowly, then faster, and the flights go on. The
   sound is made as it flies: a melody in which every fourth note is the same
   melody again, slower (Per Nørgård's infinity series), and the zoom moves
   along its levels. Volume sets it, the mute switch silences it. Pictures and

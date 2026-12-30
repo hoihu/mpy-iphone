@@ -2,9 +2,9 @@
 #
 # It flies by itself: from the whole set down to one of its places, slower where
 # there is something to see, whose name then appears, and on to where the
-# whole set is there again, tiny and complete. Then all the way back out in some
-# seconds, and the next flight, in other colours, which drift slowly all
-# the time.
+# whole set is there again, tiny and complete. Once around that, all the way
+# back out in some seconds, and the next flight, in other colours, which drift
+# slowly all the time. How far it is zoomed in stands small at the top right.
 #
 #   A tap            the next flight
 #   One finger       takes over: it moves the picture; held still, it dives in
@@ -35,7 +35,7 @@ import time
 import appkit
 import fbdev
 
-from .sound import OWN, Sound
+from .sound import END as LAST, OWN, Sound
 
 W, H = 750, 1334
 FG = 0xF2F6FC
@@ -74,7 +74,9 @@ SLOWER = 0.72                           # by this much
 LONG = math.log(1e-15)                  # below this it does not get as slow as it might: it is a long way
 TO_MIDDLE = 4.0                         # and has its goal in the middle after this many
 WHOLE_S = 5.0                           # the whole set stays this long before a flight
-STAY_S = 7.0                            # and what is at its end
+STAY_S = 4.0                            # and what is at its end, before
+TURN_S = 18.0                           # it goes once around in this time.
+SIDE_S = 15                             # What that takes may take so long
 BACK_S, BACK = 3.0, 8                   # the way back out takes so long, and a second more for so many powers of e
 ALONE_S = 25                            # it backs out by itself this long after the last touch;
 AHEAD_S = 10                            # so long before that it begins to make the pictures for it,
@@ -199,7 +201,7 @@ OCEAN, EMBER, ULTRA, NEON, AURORA, DUSK, INK = range(7)
 
 # A flight: the goal (a tiny copy of the whole set), how much of the plane is
 # on the display's height there, the colours, and the sights on the way:
-# (that height, its name[, a second line]). Without a name the zoom is the first
+# (that height, its name[, a second line]); then what its end is called. Without a name the zoom is the first
 # line; the second then says how small that is: if the whole set is something as
 # wide as the display (0.058 m), one sees a piece of it of that many metres.
 #
@@ -210,31 +212,39 @@ OCEAN, EMBER, ULTRA, NEON, AURORA, DUSK, INK = range(7)
 FLIGHTS = (
     ("Seahorse Valley",
      "-0.743643887037158870778064543493642575047610", "0.131825904205312292821097354874767265262989", 6e-15, OCEAN,
-     ((0.13, "Seahorse Valley"), (6e-3, "Seahorse Tail"), (1e-9, "Double Hook"), (2.7e-13, "Maelstrom"))),
+     ((0.13, "Seahorse Valley"), (6e-3, "Seahorse Tail"), (1e-9, "Double Hook"), (2.7e-13, "Maelstrom")),
+     "Inside the Maelstrom"),
     ("Elephant Valley",
      "0.290543476130021940", "0.014062394170608713", 1e-9, AURORA,
-     ((0.05, "Elephant Valley"), (7e-3, "An Elephant"), (1.4e-8, "Spiral Star"))),
+     ((0.05, "Elephant Valley"), (7e-3, "An Elephant"), (1.4e-8, "Spiral Star")),
+     "In the Heart of the Star"),
     ("Triple Spiral Valley",
      "-0.08640464975985293576", "0.65006207450526175395", 2e-12, EMBER,
-     ((0.04, "Triple Spiral Valley"), (2.2e-3, "The Eye"), (2.1e-9, "Embedded Julia Set"))),
+     ((0.04, "Triple Spiral Valley"), (2.2e-3, "The Eye"), (2.1e-9, "Embedded Julia Set")),
+     "At the Bottom of the Eye"),
     ("Lightning",
      "-0.170337571971472377420430678785221470879093", "-1.065060555391518123972264054539814232480797", 2e-11, ULTRA,
-     ((0.02, "Lightning"),)),
+     ((0.02, "Lightning"),),
+     "Where the Lightning Began"),
     ("Scepter Valley",
      "-1.2517385932543618030", "0.0293608849438009255", 3e-11, DUSK,
-     ((0.02, "Scepter Valley"), (1.5e-3, "A Scepter"), (5.8e-10, "Pinwheel"))),
+     ((0.02, "Scepter Valley"), (1.5e-3, "A Scepter"), (5.8e-10, "Pinwheel")),
+     "At the Hub of the Pinwheel"),
     ("Double Spiral",
      "-0.76122910836898373474", "-0.08478880049602419955", 1.5e-12, ULTRA,
-     ((1e-3, "Double Spiral"), (4.5e-11, "Whirlpool"))),
+     ((1e-3, "Double Spiral"), (4.5e-11, "Whirlpool")),
+     "At the Bottom of the Whirlpool"),
     ("Quad Spiral Valley",
      "0.2874947397954773", "0.4833896727178446", 5e-8, OCEAN,
-     ((0.03, "Quad Spiral Valley"),)),
+     ((0.03, "Quad Spiral Valley"),),
+     "Where Four Spirals Meet"),
     ("the smallest things there are",
      "-0.74364388703713216450515030547441364286", "0.13182590420533889613878775636196747683", 7e-30, INK,
      tuple((HOME_H / 0.058 * m, None, "what you see would now be as small as " + what) for m, what in (
          (7e-5, "a hair is thin"), (1e-7, "a virus"), (2.5e-9, "a strand of DNA"), (1e-10, "an atom"),
          (1.7e-15, "a proton"), (1e-19, "the smallest distance ever measured")))
-     + ((HOME_H / 0.058 * 1e-28, None, "a billion times smaller than anything ever measured"),)),
+     + ((HOME_H / 0.058 * 1e-28, None, "a billion times smaller than anything ever measured"),),
+     "The Bottom of Everything"),
 )
 
 
@@ -242,6 +252,8 @@ def times(z):
     """How far it is zoomed in, in words."""
     if z < 10:
         return "%.1f times" % z
+    if z >= 1e36:
+        return "%.1fe%d times" % _parts(z)
     unit = ""
     while z >= 0.9995e9:
         z /= 1e9
@@ -254,6 +266,23 @@ def times(z):
         z = z // 100 * 100          # nobody reads more digits than that
         return "%d,%03d%s times" % (z // 1000, z % 1000, unit)
     return "%d%s times" % (z, unit)
+
+
+def _parts(z):
+    n = int(math.log10(z) + 1e-9)
+    return z / 10 ** n, n
+
+
+UNITS = "", "k", " mio", " mia", " bio", " bia", " trio", " tria", " quadrio", " quadria", " quintio", " quintia"
+
+
+def short(z):
+    """The same for the corner: 2.4k, 13 mio, 1.7 bio (each 1000 times the last)."""
+    i = _parts(z * 1.0005)[1] // 3          # (999.6 is 1.0k)
+    if i >= len(UNITS):
+        return "%.1fe%d" % _parts(z)
+    m = z / 1000 ** i
+    return ("%.1f" % m if m < 9.95 else "%d" % (m + 0.5)) + UNITS[i]
 
 
 def ease(u):
@@ -410,6 +439,10 @@ class Main(appkit.App):
         self.shift0 = None      # where the colours were when they began to run back
         self.drift = None       # the user has let go of it: seconds since it backs out by itself
         self.caught = False     # this touch stopped that
+        self.todo = []          # pictures to make for the turn at a flight's end,
+        self.side = None        # the one of them that lies on its side,
+        self.turn = None        # how long it has been turning,
+        self.part = 1           # and how much of such a picture is enough
         self.next = None        # the picture that is being made for it: (View, number, whether that one goes)
         self._t = time.ticks_ms()
         self.fly_to(0)
@@ -421,13 +454,13 @@ class Main(appkit.App):
     def fly_to(self, n):
         """Flight n, from the whole set."""
         self.n = n % len(FLIGHTS)
-        _, x, y, end, self.pi, self.sights = FLIGHTS[self.n]
+        _, x, y, end, self.pi, self.sights, self.last = FLIGHTS[self.n]
         self.goal = dec(x), dec(y)
         self.view = View(complex(HOME, 0), HOME_H / H, 1j)
         self.goal_w = self.view.where(*self.goal)       # where on the display it is at first
         self.lz0 = self.lz = math.log(HOME_H)           # the display's height in the plane, its logarithm
         self.lz1 = math.log(end)
-        self.stage = 0          # 0 the whole set, 1 on the way, 2 there, 3 about to go on, 4 on the way back
+        self.stage = 0          # 0 the whole set, 1 on the way, 2 there, 3 once around it, 4 on the way back
         self.stage_s = 0.0
         self.own = False        # the user flies
         self.drift = self.shift0 = None
@@ -557,7 +590,7 @@ class Main(appkit.App):
         self.pace = 0.0
         if not self.playing:
             self.here = self.view.copy()
-        self.want = "Slowly Back Out", "touch it to stay here"
+        self.want = None
 
     def _catch(self):
         """A touch: from here on it is the user's."""
@@ -655,9 +688,7 @@ class Main(appkit.App):
         self.waited += dt
         t = self.drift - NUDGE_S
         want = min(FASTEST, NUDGE * math.exp(t / FASTER_S)) if t > 0 else NUDGE * ease(self.drift / NUDGE_S)
-        if t > 5:
-            self.want = None
-        else:
+        if t <= 5:
             want = min(want, max(good, 0 if wait else 0.3))
         reach, top = self._reach(FAR), trail[0]
         end = reach >= math.log(top.k / v.k) - 1e-9 and (top.k > 0.8 * HOME_H / H or not View(complex(HOME, 0), HOME_H / H, 1j).holds(top))
@@ -700,6 +731,52 @@ class Main(appkit.App):
         if self.pace >= 1:
             self.fly_to(self.n + 1)
 
+    def _around(self):
+        """What it takes to turn the picture at the end, all of it made before:
+        one that lies on its side, and one that is wide enough for the corners.
+        What was kept on the way in is coarse there."""
+        v = self.view
+        wide, side = v.copy(), v.copy()
+        # (every second point of every second row, where all would take too long;
+        # and there the first one reaches into the corners by itself)
+        self.part = 1 if self._cost() < 3 else 0.27
+        wide.k *= 2.1
+        side.k *= 1.004 if self.part == 1 else 2.0
+        side.u *= 1j
+        wide.shift = side.shift = self.shift
+        self.todo = [side, wide]
+        self.side = None
+        self.turn = None
+
+    def _around_make(self, said):
+        trail = self.trail
+        if self.next and said[4] >= self.part and (self.part < 1 or not said[1] & 2):
+            p = self.next[0]
+            self.next = None
+            i = len(trail) - 1
+            if self.side is None:
+                self.side = p
+            else:
+                i -= self.side in trail
+                while trail[i - 1].k < p.k * 0.95:      # it is better than those
+                    i -= 1
+                    del trail[i]
+                    self.engine.film(len(trail) + 1, i)
+            if self.engine.film(len(trail), None, 2, i) > len(trail):
+                trail.insert(i, p)
+        if not self.next and self.todo:
+            p = self.todo.pop(0)
+            self.next = p, 0, False
+            self.engine.next(p)
+
+    def _around_done(self):
+        self.next = None
+        self.todo = []
+        if self.side in self.trail:
+            i = self.trail.index(self.side)
+            del self.trail[i]
+            self.engine.film(len(self.trail) + 1, i)
+
     def _fly(self, dt):
         self.stage_s += dt
         name = FLIGHTS[self.n][0]
@@ -721,7 +798,7 @@ class Main(appkit.App):
                         z = "zoomed in " + times(HOME_H / s[0])
                         want = (s[1], z) if s[1] else (z[0].upper() + z[1:], s[2])
             if left < 0.6:
-                want = "And the Whole Set Again", "zoomed in " + times(HOME_H / math.exp(self.lz1))
+                want = self.last, "zoomed in " + times(HOME_H / math.exp(self.lz1))
             self.want = want
             self.pace = min(1.0, self.pace + dt / FLY_EASE)
             lz = self.lz - min(rate * self._slow() * ease(self.pace), 0.35 * left + 0.02) * dt
@@ -731,18 +808,37 @@ class Main(appkit.App):
                 self.stage_s = 0.0
             self._at(lz)
         elif self.stage == 2:
-            # (not before the picture is finished)
-            if self.stage_s > STAY_S and (not self.more or self.stage_s > 4 * STAY_S):
-                self.stage = 3
-                self.want = None
-        elif self.stage == 3:
-            if self.lab <= 0:
-                if self.trail and self.trail[0].k > 0.99 * HOME_H / H and self._add(2):
+            # (not before the picture is finished, or, where that takes long, half finished)
+            if self.stage_s > STAY_S and (not self.more or self.stage_s > 3 * STAY_S and not self.said[1] & 4):
+                if self.want and self.trail and self.trail[0].k > 0.99 * HOME_H / H and self._add(2):
                     self.playing = True
+                    self.stage = 3
+                    self.stage_s = 0.0
+                    self._around()
+                else:
+                    self.want = None
+                    if self.lab <= 0:
+                        self.fly_to(self.n + 1)
+        elif self.stage == 3:
+            v = self.view
+            if not self.playing:
+                self.fly_to(self.n + 1)
+            elif self.turn is None:
+                if self.side or self.stage_s > SIDE_S:
+                    self.turn = 0.0
+                    v.k *= 1.0002       # (between the two that were made for it)
+            else:
+                self.turn += dt
+                u = min(1.0, self.turn / TURN_S)
+                v.u = cmath.rect(1, math.pi * (0.5 + 2 * ease(u)))
+                v.hold(self.goal, 0j)
+                if u > 0.65:
+                    self.want = None
+                if u >= 1:
+                    v.u = 1j
+                    self._around_done()
                     self.stage = 4
                     self.stage_s = 0.0
-                else:
-                    self.fly_to(self.n + 1)
         else:
             far = self.lz0 - self.lz1
             u = self.stage_s / (BACK_S + far / BACK)
@@ -826,8 +922,8 @@ class Main(appkit.App):
     def _hear(self):
         name = None
         if not self.own and self.want and self.stage and self.lz < self.lz0 - 0.25:
-            name = self.want[0]
-        self.sound.frame(self.n, OWN if self.own else self.stage, math.log(self.view.k * H), name)
+            name = LAST if self.want[0] == self.last else self.want[0]
+        self.sound.frame(self.n, OWN if self.own else 2 if self.stage == 3 else self.stage, math.log(self.view.k * H), name)
 
     # --- touch ----------------------------------------------------------------------------
 
@@ -952,13 +1048,13 @@ class Main(appkit.App):
     # --- frames ---------------------------------------------------------------------------------
 
     def _moving(self):
-        return self.stage in (1, 4) if not self.own else bool(self.diving or self.grab or self.drift is not None)
+        return self.stage in (1, 3, 4) if not self.own else bool(self.diving or self.grab or self.drift is not None)
 
     def wait_ms(self):
         """How long the shell may sleep, counted from this frame's start."""
         if not self.engine or not self.engine.ok:
             return 1000
-        return 16 if self.diving or self.drift is not None or 0 < self.lab < 1 or self.stage in (1, 4) and not self.own else 33
+        return 16 if self.diving or self.drift is not None or 0 < self.lab < 1 or self.stage in (1, 3, 4) and not self.own else 33
 
     def preview(self):
         if not self.said:
@@ -1019,6 +1115,8 @@ class Main(appkit.App):
             self._keep()
         elif self.playing and self.own:
             self._make(s)
+        elif self.playing and self.stage == 3:
+            self._around_make(s)
         self._hear()
         self._pace()
         self.more = bool(s[1] & 2)
@@ -1026,7 +1124,19 @@ class Main(appkit.App):
             return False
         self.redraw = False
         self.engine.picture(self.fb)
+        self._meter()
         return True
+
+    def _meter(self):
+        """How far it is zoomed in, in the corner."""
+        z = HOME_H / H / self.view.k
+        if z < 1.5:
+            return
+        fb, t = self.fb, short(z)
+        x, y = W - 28 - fb.measure(t, "sans")[0], 22
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 2), (1, 1)):
+            fb.text(t, x + dx, y + dy, 0x101418, 1, None, "sans")
+        fb.text(t, x, y, 0xD8DDE6, 1, None, "sans")
 
     def _broken(self):
         if not self.redraw:

@@ -45,7 +45,7 @@
 struct say {
     uint32_t magic;
     int32_t flight, stage;  // stage: main.py's, 5 is the user's own flight
-    int32_t name;           // 0: no place here; 1: the whole set again; else a number of its own
+    int32_t name;           // 0: no place here; 1: the end of a flight; else a number of its own
     float lz;               // the display's height is e**lz in the plane
     float gain;             // the volume, 0..1
 };

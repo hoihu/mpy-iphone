@@ -334,6 +334,9 @@ static double extra;            // iterations allowed beyond the usual limit
 static double zoom;
 static points_t back;           // the background job
 static int back_prep;           // before it can run: 1 deep has to be made ready, 2 somebody is at it
+static plane_t next;             // what is being made unseen
+static double next_zoom;
+static int next_on;
 static int back_on, back_in, back_even;     // it runs; threads on it; it began with phase 0
 static int level;               // EDGES: the layer it makes
 static atomic_int stop, never;
@@ -395,7 +398,7 @@ static int back_next(void)
         // Points still there at the limit: would they leave a little later?
         // As long as others did shortly before it.
         plane_t v = view;
-        if (back.unknown && v.formula != NEWTON && v.maxit < MAXIT && extra < 15 * (v.maxit - extra)
+        if (back.unknown && !next_on && v.formula != NEWTON && v.maxit < MAXIT && extra < 15 * (v.maxit - extra)
             && back.late > W * H / 2000) {
             v.maxit = v.maxit * 2 > MAXIT ? MAXIT : v.maxit * 2;
             extra += v.maxit - view.maxit;
@@ -792,9 +795,31 @@ static void mix(uint32_t *to, const uint32_t *a, const uint32_t *b, int n, int f
     }
 }
 
+#define OUT 0xFF000000u
+static void sample_turned(uint32_t *to, const view_t *q, int y, int x0, int x1)
+{
+    const int64_t one = 1 << 16, w = (int64_t)((q->w - 1.001) * one), h = (int64_t)((q->h - 1.001) * one);
+    int64_t u = (int64_t)((q->x + y * q->yx) * one), v = (int64_t)((q->y + y * q->yy) * one);
+    int64_t du = (int64_t)(q->xx * one), dv = (int64_t)(q->xy * one);
+    u += x0 * du;
+    v += x0 * dv;
+    for (int x = x0; x < x1; x++, u += du, v += dv) {
+        int64_t a = u < 0 ? 0 : u > w ? w : u, b = v < 0 ? 0 : v > h ? h : v;
+        const uint32_t *p = q->from + (b >> 16) * q->stride + (a >> 16);
+        int f = a >> 9 & 127, g = b >> 9 & 127;
+        uint8x8_t k = vcreate_u8((uint64_t)f * 0x0101010100000000u + (uint64_t)(128 - f) * 0x01010101u);
+        uint16x8_t c = vmull_u8(vld1_u8((const uint8_t *)p), k), d = vmull_u8(vld1_u8((const uint8_t *)(p + q->stride)), k);
+        uint16x4_t e = vadd_u16(vget_low_u16(c), vget_high_u16(c)), i = vadd_u16(vget_low_u16(d), vget_high_u16(d));
+        uint32x4_t m = vmlal_n_u16(vmull_n_u16(e, 128 - g), i, g);
+        uint16x4_t n = vrshrn_n_u32(m, 14);
+        to[x] = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(n, n))), 0) & ~OUT;
+        if (a != u || b != v)
+            to[x] |= OUT;
+    }
+}
+
 // Row y of what q shows; what is not in it is as its rim. Returns whether the row is.
 // Turned, every pixel says for itself: OUT is set in those that are not.
-#define OUT 0xFF000000u
 static int sample(uint32_t *to, const view_t *q, sampler_t *s, int y)
 {
     if (q->plain) {
@@ -813,22 +838,7 @@ static int sample(uint32_t *to, const view_t *q, sampler_t *s, int y)
         mix(to, s->a, s->b, W, f);
         return in;
     }
-    const int64_t one = 1 << 16, w = (int64_t)((q->w - 1.001) * one), h = (int64_t)((q->h - 1.001) * one);
-    int64_t u = (int64_t)((q->x + y * q->yx) * one), v = (int64_t)((q->y + y * q->yy) * one);
-    int64_t du = (int64_t)(q->xx * one), dv = (int64_t)(q->xy * one);
-    for (int x = 0; x < W; x++, u += du, v += dv) {
-        int64_t a = u < 0 ? 0 : u > w ? w : u, b = v < 0 ? 0 : v > h ? h : v;
-        const uint32_t *p = q->from + (b >> 16) * q->stride + (a >> 16);
-        int f = a >> 9 & 127, g = b >> 9 & 127;
-        uint8x8_t k = vcreate_u8((uint64_t)f * 0x0101010100000000u + (uint64_t)(128 - f) * 0x01010101u);
-        uint16x8_t c = vmull_u8(vld1_u8((const uint8_t *)p), k), d = vmull_u8(vld1_u8((const uint8_t *)(p + q->stride)), k);
-        uint16x4_t e = vadd_u16(vget_low_u16(c), vget_high_u16(c)), i = vadd_u16(vget_low_u16(d), vget_high_u16(d));
-        uint32x4_t m = vmlal_n_u16(vmull_n_u16(e, 128 - g), i, g);
-        uint16x4_t n = vrshrn_n_u32(m, 14);
-        to[x] = vget_lane_u32(vreinterpret_u32_u8(vmovn_u16(vcombine_u16(n, n))), 0) & ~OUT;
-        if (a != u || b != v)
-            to[x] |= OUT;
-    }
+    sample_turned(to, q, y, 0, W);
     return 1;
 }
 
@@ -1120,9 +1130,6 @@ static shot_t film[FILMED];
 static int film_n;
 static uint32_t *film_from, *film_to;
 
-static plane_t next;             // what is being made unseen
-static double next_zoom;
-static int next_on;
 
 static int covers(double x, double y, double xx, double xy, double yx, double yy, int w, int h)
 {
@@ -1249,11 +1256,11 @@ static view_t film_out;
 
 // How much of row y of q there is in each pixel, of 128: none outside, and all
 // `rim` pixels from its edges.
-static void film_rims(uint8_t *to, const view_t *q, int y, double rim, int part)
+static void film_rims(uint8_t *to, const view_t *q, int y, double rim, int part, int x0, int x1)
 {
-    float s = 1 / (hypot(q->xx, q->xy) * rim), u = (q->x + y * q->yx + 0.5) * s, v = (q->y + y * q->yy + 0.5) * s;
+    float s = 1 / (hypot(q->xx, q->xy) * rim), u = (q->x + y * q->yx + x0 * q->xx + 0.5) * s, v = (q->y + y * q->yy + x0 * q->xy + 0.5) * s;
     float du = q->xx * s, dv = q->xy * s, w = q->w * s, h = q->h * s;
-    for (int x = 0; x < W; x++, u += du, v += dv) {
+    for (int x = x0; x < x1; x++, u += du, v += dv) {
         float a = u < w - u ? u : w - u, b = v < h - v ? v : h - v;
         a = a < b ? a : b;
         a = a < 0 ? 0 : a > 1 ? 1 : a;
@@ -1261,39 +1268,100 @@ static void film_rims(uint8_t *to, const view_t *q, int y, double rim, int part)
     }
 }
 
-static void film_over(uint32_t *to, const uint32_t *from, const uint8_t *part)
+static void film_over(uint32_t *to, const uint32_t *from, const uint8_t *part, int x0, int x1)
 {
-    for (int x = 0; x < W; x++) {
+    for (int x = x0; x < x1; x++) {
         uint32_t p = to[x], q = from[x], f = part[x], g = 128 - f;
         to[x] = ((((p & 0xFF00FF) * g + (q & 0xFF00FF) * f) >> 7) & 0xFF00FF) | ((((p & 0xFF00) * g + (q & 0xFF00) * f) >> 7) & 0xFF00);
     }
+}
+
+// Which pixels of row y are at least `rim` of them inside q: from *x0 to *x1.
+static void film_inside(const view_t *q, int y, double rim, int *x0, int *x1)
+{
+    double m = rim * hypot(q->xx, q->xy), lo = 0, hi = W;
+    double at[2] = {q->x + y * q->yx + 0.5, q->y + y * q->yy + 0.5}, step[2] = {q->xx, q->xy}, size[2] = {q->w, q->h};
+    for (int i = 0; i < 2; i++) {
+        double a = m - at[i], b = size[i] - m - at[i];          // a <= x * step <= b
+        if (fabs(step[i]) < 1e-9) {
+            if (a > 0 || b < 0)
+                hi = lo;
+            continue;
+        }
+        a /= step[i]; b /= step[i];
+        lo = fmax(lo, ceil(fmin(a, b)));
+        hi = fmin(hi, floor(fmax(a, b)) + 1);
+    }
+    lo = fmin(lo, W);           // (a row may be beside it)
+    *x0 = lo;
+    *x1 = hi > lo ? hi : lo;
+}
+
+static void film_row(uint32_t *to, const view_t *q, sampler_t *s, int y, int x0, int x1)
+{
+    if (x0 >= x1)
+        return;
+    if (!q->plain) {
+        sample_turned(to, q, y, x0, x1);
+        return;
+    }
+    uint32_t r[MAX_W];
+    sample(r, q, s, y);
+    memcpy(to + x0, r + x0, (x1 - x0) * 4);
+}
+
+// q over what is in a row already from x0 to x1; all of it from *in0 to *in1.
+static void film_layer(uint32_t *to, const view_t *q, sampler_t *s, int y, double rim, int part, int in0, int in1, int x0, int x1)
+{
+    uint32_t r[MAX_W];
+    uint8_t f[MAX_W];
+    int a, b;
+    film_inside(q, y, 0, &a, &b);
+    x0 = x0 > a ? x0 : a;
+    x1 = x1 < b ? x1 : b;
+    if (x0 >= x1)
+        return;
+    in0 = in0 < x0 ? x0 : in0 > x1 ? x1 : in0;
+    in1 = in1 < in0 ? in0 : in1 > x1 ? x1 : in1;
+    film_row(r, q, s, y, x0, x1);
+    film_rims(f, q, y, rim, part, x0, in0);
+    film_rims(f, q, y, rim, part, in1, x1);
+    film_over(to, r, f, x0, in0);
+    film_over(to, r, f, in1, x1);
+    memcpy(to + in0, r + in0, (in1 - in0) * 4);
 }
 
 static void do_film_turned(void *arg, int who)
 {
     (void)arg; (void)who;
     sampler_t s, t, o;
-    uint32_t r[MAX_W];
-    uint8_t part[MAX_W];
+    const double rim = 0.12 * W;
     for (int y; (y = atomic_fetch_add(&row, 24)) < H;) {
         sampler_ready(&s);
         sampler_ready(&t);
         sampler_ready(&o);
         for (int k = y; k < y + 24 && k < H; k++) {
             uint32_t *to = two.to + k * W;
-            if (film_out.from) {
-                sample(to, &film_out, &o, k);
-                sample(r, &two.a, &s, k);
-                film_rims(part, &two.a, k, 0.12 * W, 128);
-                film_over(to, r, part);
-            } else {
-                sample(to, &two.a, &s, k);
+            int b0 = 0, b1 = 0, a0 = 0, a1 = 0, on = two.part > 0 && two.b.from;
+            if (on && two.part == 128)
+                film_inside(&two.b, k, film_rim, &b0, &b1);     // (nothing below is seen there)
+            if (film_out.from)
+                film_inside(&two.a, k, rim, &a0, &a1);
+            for (int side = 0; side < 2; side++) {
+                int x0 = side ? b1 : 0, x1 = side ? W : b0;
+                if (x0 >= x1)
+                    continue;
+                if (film_out.from) {
+                    int m0 = a0 < x0 ? x0 : a0 > x1 ? x1 : a0, m1 = a1 < m0 ? m0 : a1 > x1 ? x1 : a1;
+                    film_row(to, &film_out, &o, k, x0, m0);
+                    film_row(to, &film_out, &o, k, m1, x1);
+                    film_layer(to, &two.a, &s, k, rim, 128, m0, m1, x0, x1);
+                } else {
+                    film_row(to, &two.a, &s, k, x0, x1);
+                }
             }
-            if (two.part > 0 && two.b.from) {
-                sample(r, &two.b, &t, k);
-                film_rims(part, &two.b, k, film_rim, two.part);
-                film_over(to, r, part);
-            }
+            if (on)
+                film_layer(to, &two.b, &t, k, film_rim, two.part, b0, b1, 0, W);
         }
     }
 }
@@ -1316,7 +1384,7 @@ static void film_play(const plane_t *v)
         two.a = two.b;
         film_view(&two.b, &film[i + 1], v);
         double t = log(k / film[i + 1].k) / log(film[i].k / film[i + 1].k);
-        two.part = t >= 1 ? 0 : (int)(128 * (1 - t * t));
+        two.part = t >= 1 ? 0 : (int)(128 * (1 - t * t) + 0.5);
         if (two.b.from && two.a.plain && two.b.plain) {
             // (as it comes to fill the display, its rim gets thin)
             film_rim = 1 + 0.3 * W * (k / film[i + 1].k - 1);
@@ -1494,7 +1562,8 @@ static void go(const plane_t *to, double budget, int moving)
     int kin = valid && !from_keys && is_kin(to, &view);
     keyed = from_keys = raw_n = 0;
     fade_t0 = -10;
-    if (!valid || to->formula != view.formula || to->julia != view.julia) {
+    // (one made unseen is next to what is shown: what was learned there holds)
+    if ((!valid && !next_on) || to->formula != view.formula || to->julia != view.julia) {
         extra = 0;
         cost = 4e-8;
         turn = 0;
@@ -1509,7 +1578,7 @@ static void go(const plane_t *to, double budget, int moving)
         deep_ready(deep, &v);
     points_t j;
     double q = was.ar * was.ar + was.ai * was.ai, far = (v.ar * v.ar + v.ai * v.ai) / (q + 1e-300);
-    if (!moving && (!kin || far > 4 || far < 0.25)) {     // somewhere new: what does a point take here?
+    if (!moving && !next_on && (!kin || far > 4 || far < 0.25)) {     // somewhere new: what does a point take here?
         points_init(&j, &v, TURNS, 0, 1, old, W, &never);
         together(points_sync, &j);
         if (j.points && j.busy > 0)
@@ -1518,11 +1587,12 @@ static void go(const plane_t *to, double budget, int moving)
     int half = two_halves(&v);
     double all = (double)W * H * cost / WORKERS / (half ? 2 : 1);
     // (one that stays may take a little longer, if then it is there at once)
-    if (all < (moving ? budget : 6 * budget)) {
+    int soon = moving || next_on;       // (or the film would stop for it)
+    if (all < (soon ? budget : 6 * budget)) {
         points_init(&j, &v, ROWS, 0, 0, idx, W, &never);
         if (half)
             j.total = H / 2;
-        j.deadline = t0 + (moving ? 4 : 10) * budget;
+        j.deadline = t0 + (soon ? 4 : 10) * budget;
         together(points_sync, &j);
         learn(&j);
         whole = j.done == j.total;
@@ -1536,6 +1606,14 @@ static void go(const plane_t *to, double budget, int moving)
         }
         turn = kin = 0;     // (some of idx is the new picture already)
         all = (double)W * H * cost / WORKERS / (half ? 2 : 1);
+    }
+    if (next_on) {          // nobody sees it: all of it from the start, by the threads
+        for (int i = 0; i < W * H; i++)
+            idx[i] = IDX_HOLE;
+        grain = 64;
+        clean = 0;
+        turn = 0;
+        return;
     }
     if (kin && move_set(&v, &was)) {
         int only_moved = v.ar == was.ar && v.ai == was.ai;
@@ -1588,7 +1666,7 @@ static void advance(plane_t v, const ask_t *a, say_t *s, double t0)
     double budget = a->budget / 1000;
     if (a->moving && valid && is_kin(&v, &view) && (keyed || grows || (from_keys && !same)) && key_step(&v)) {
         same = 1;
-    } else if (!same && !a->moving && from_keys && is_kin(&v, &view) && move_set(&v, &key_view[key_new])) {
+    } else if (!same && valid && !a->moving && from_keys && is_kin(&v, &view) && move_set(&v, &key_view[key_new])) {
         back_stop();            // the last little step
         keyed = raw_n = 0;
         v.maxit = limit(&v);
@@ -1745,6 +1823,7 @@ static void frame(const ask_t *a, say_t *s)
         label_draw(a->label_y, a->label);
     }
     s->changed |= (busy || palette_moving() || fading()) << 1;     // 2: there is more to come
+    s->changed |= from_keys << 2;           // 4: from pictures in the colours they had
     s->ms = (now() - t0) * 1000;
     s->mits = all_busy > 0 ? all_its / all_busy / 1e6 * WORKERS : 0;
     s->fresh = cost * 1e9;

@@ -14,7 +14,7 @@ RUN = "/run/fractals-sound"
 SAY = "<I3i2f"
 MAGIC = 0x444E4F53
 OWN = 5                                 # the stage of a flight by hand; the others are main.py's
-WHOLE = "And the Whole Set Again"
+END = "\n"                              # the place at the end of a flight, whatever its name
 LOOK_MS = 2000                          # so often it is looked after,
 AGAIN_MS = 5000                         # and one that has died is started again after so long,
 TRIES = 3                               # and not more often than this
@@ -40,10 +40,10 @@ def muted():
 
 
 def number(name):
-    """A place's number for the player: 0 for none, 1 for the whole set."""
+    """A place's number for the player: 0 for none, 1 for the end of a flight."""
     if not name:
         return 0
-    if name == WHOLE:
+    if name == END:
         return 1
     n = 0
     for c in name:
