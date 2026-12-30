@@ -1,8 +1,8 @@
-From 40c056aa6e85f05e038020d24db116f068802fe7 Mon Sep 17 00:00:00 2001
+From 0c5b3d040fbc4f465bcb58c5120241eef9e3d2a8 Mon Sep 17 00:00:00 2001
 From: mpy <mpy@localhost>
 Date: Tue, 29 Dec 2026 19:34:08 +0100
-Subject: [PATCH 22/22] media: apple: t8010-isp: the iPhone 6's exposure,
- metering, light and look
+Subject: [PATCH] media: apple: t8010-isp: the iPhone 6's exposure, metering,
+ light and look
 
 The A8's camera firmware takes the same 3A commands as the A10's, but the
 driver left the iPhone 6 at its defaults: exposures no longer than 1/16 s,
@@ -25,11 +25,11 @@ balance, focus, locks) and add, for it:
 Measured on an iPhone 6: all of them take effect on both cameras (focus
 and light on the rear one).
 ---
- drivers/media/platform/apple/isp/t8010_isp.c | 216 +++++++++++++++++--
- 1 file changed, 201 insertions(+), 15 deletions(-)
+ drivers/media/platform/apple/isp/t8010_isp.c | 202 ++++++++++++++++++-
+ 1 file changed, 193 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/media/platform/apple/isp/t8010_isp.c b/drivers/media/platform/apple/isp/t8010_isp.c
-index 2ff25587f..06e95934e 100644
+index 10ad973a4..d336aecf8 100644
 --- a/drivers/media/platform/apple/isp/t8010_isp.c
 +++ b/drivers/media/platform/apple/isp/t8010_isp.c
 @@ -159,6 +159,12 @@
@@ -45,7 +45,7 @@ index 2ff25587f..06e95934e 100644
  #define CMD_CH_TORCH_OFF	0x602
  #define CMD_CH_TORCH_ON		0x603	/* u32 level 1-255 of 50 mA per driver */
  #define CMD_CH_FOCUS_POSITION	0x702	/* u8 0-255; u32 tag */
-@@ -369,6 +375,11 @@ struct isp_soc {
+@@ -375,6 +381,11 @@ struct isp_soc {
  	bool rate_cmds;
  	/* the frame metadata's layout is known, without the controls (A12) */
  	bool meta_known;
@@ -57,7 +57,7 @@ index 2ff25587f..06e95934e 100644
  };
  
  /* first-fit allocator over part of the window, units of 1 << order bytes */
-@@ -433,6 +444,7 @@ struct isp_video {
+@@ -439,6 +450,7 @@ struct isp_video {
  	bool af_on;			/* continuous AF running (isp->lock) */
  	struct {			/* the controls as set (isp->lock): what is applied */
  		s32 exp_auto, exp_us, again, ev, awb, wb_temp, lock, focus_auto, focus;
@@ -65,7 +65,7 @@ index 2ff25587f..06e95934e 100644
  	} set;
  	struct v4l2_ctrl *af_status, *exp_us;
  	struct isp_meta md;		/* the newest frame's, kept after the stream (isp->lock) */
-@@ -511,6 +523,7 @@ struct t8010_isp {
+@@ -517,6 +529,7 @@ struct t8010_isp {
  	const struct isp_board *board;	/* by the platform id, or none */
  	const char *fw_default;
  	struct isp_boot_seq boot_seq[MAX_CAM_CHANS];
@@ -73,15 +73,15 @@ index 2ff25587f..06e95934e 100644
  	u32 pool_id[MAX_CAM_CHANS][2];	/* A9: each channel's metadata and frame pools */
  	u32 meta_size[MAX_CAM_CHANS];	/* A9: each channel's metadata size */
  
-@@ -927,6 +940,7 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
+@@ -933,6 +946,7 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
  	struct isp_meta *md;
  	u32 n, off[5] = { 0 }, i, size;
  
 +	isp->meta_rel = b->rel;
- 	if (!isp->soc->controls && !isp->soc->meta_known)	/* the A9's layout is not known */
- 		return;
+ 	if (!isp->soc->controls && !isp->soc->meta_known && !isp->soc->has_3a)
+ 		return;	/* the A9's layout is not known */
  	if (!isp->streaming)
-@@ -950,12 +964,22 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
+@@ -956,12 +970,22 @@ static void isp_parse_meta(struct t8010_isp *isp, struct isp_buf *b)
  	md->frame = get_unaligned_le32(m + 0x0c);
  	isp_capture_time(isp, isp->streaming, md);
  	if (isp_meta_has(off[2], 0x28, size)) {	/* auto exposure */
@@ -104,7 +104,7 @@ index 2ff25587f..06e95934e 100644
  	}
  	if (isp_meta_has(off[3], 0x1aa, size)) {	/* autofocus */
  		md->af_settled = get_unaligned_le16(m + off[3] + 0x18);
-@@ -2587,7 +2611,7 @@ static void isp_video_fmt(struct isp_video *v, const struct isp_mode *m, u32 pix
+@@ -2593,7 +2617,7 @@ static void isp_video_fmt(struct isp_video *v, const struct isp_mode *m, u32 pix
  			  struct v4l2_pix_format *f)
  {
  	isp_fill_fmt(m, v->isp->soc->controls ? pixfmt : V4L2_PIX_FMT_NV12, f);
@@ -113,7 +113,7 @@ index 2ff25587f..06e95934e 100644
  		f->quantization = V4L2_QUANTIZATION_LIM_RANGE;
  }
  
-@@ -2799,6 +2823,62 @@ static int isp_apply_focus(struct t8010_isp *isp, struct isp_video *v)
+@@ -2805,6 +2829,62 @@ static int isp_apply_focus(struct t8010_isp *isp, struct isp_video *v)
  	return ret;
  }
  
@@ -175,9 +175,9 @@ index 2ff25587f..06e95934e 100644
 +
  static int isp_apply_controls(struct t8010_isp *isp, struct isp_video *v)
  {
- 	int ret = isp_apply_exposure(isp, v);
-@@ -2807,6 +2887,12 @@ static int isp_apply_controls(struct t8010_isp *isp, struct isp_video *v)
- 		ret = isp_apply_bias(isp, v);
+ 	int ret;
+@@ -2819,6 +2899,12 @@ static int isp_apply_controls(struct t8010_isp *isp, struct isp_video *v)
+ 		ret = isp_apply_exposure(isp, v) ?: isp_apply_bias(isp, v);
  	if (!ret)
  		ret = isp_apply_wb(isp, v);
 +	if (!ret && isp->soc->controls_a8) {
@@ -189,7 +189,7 @@ index 2ff25587f..06e95934e 100644
  	v->af_on = false;
  	if (!ret && v->focus_auto)
  		ret = isp_apply_focus(isp, v);
-@@ -2927,8 +3013,8 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
+@@ -2939,8 +3025,8 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
  	u32 stride = v->fmt.bytesperline, ch = v->ch;
  	u32 sel[2] = { ch, m->preset }, on[2] = { ch, 1 };
  	u32 crop[5] = { ch, 0, 0, m->crop_w, m->crop_h };
@@ -200,7 +200,7 @@ index 2ff25587f..06e95934e 100644
  	struct isp_vb *ivb, *batch[BUF_MSG_MAX];
  	unsigned int idx[BUF_MSG_MAX], i, n;
  	int ret;
-@@ -2989,6 +3075,11 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
+@@ -3001,6 +3087,11 @@ static int isp_stream_start_a8(struct t8010_isp *isp, struct isp_video *v)
  			dev_warn(isp->dev, "channel %u: AE rate %u..%u fps not taken\n", ch,
  				 photo ? m->max_fps : m->max_fps / 2, m->max_fps);
  	}
@@ -209,10 +209,10 @@ index 2ff25587f..06e95934e 100644
 +			dev_warn(isp->dev, "channel %u: a control was not taken\n", ch);
 +		return 0;
 +	}
- 	if (!ret && v->cam->af) {
- 		u32 af_en[2] = { ch, 1 };
- 
-@@ -3886,6 +3977,9 @@ static int isp_torch_led_set(struct led_classdev *led, enum led_brightness b)
+ 	if (!ret && isp->soc->has_3a)
+ 		ret = isp_apply_controls(isp, v);
+ 	if (!ret && v->cam->af && !isp->soc->has_3a) {
+@@ -3910,6 +4001,9 @@ static int isp_torch_led_set(struct led_classdev *led, enum led_brightness b)
  /* applied now while streaming, else when the stream starts */
  #define ISP_CID_HIGH_FRAME_RATE	(V4L2_CID_USER_BASE | 0x1f00)
  #define ISP_CID_UHD_VIDEO	(V4L2_CID_USER_BASE | 0x1f01)
@@ -222,7 +222,7 @@ index 2ff25587f..06e95934e 100644
  
  static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
  {
-@@ -3941,6 +4035,24 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
+@@ -3965,6 +4059,24 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
  	case V4L2_CID_FOCUS_ABSOLUTE:
  		v->set.focus = ctrl->val;
  		break;
@@ -247,7 +247,7 @@ index 2ff25587f..06e95934e 100644
  	}
  	if (isp->streaming == v && isp->booted) {
  		switch (ctrl->id) {
-@@ -3971,6 +4083,20 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
+@@ -4002,6 +4114,20 @@ static int isp_s_ctrl(struct v4l2_ctrl *ctrl)
  		case V4L2_CID_AUTO_FOCUS_START:
  			ret = isp_ch_cmd(isp, v->ch, CMD_CH_AF_ONE_SHOT, 0xc, NULL, 0);
  			break;
@@ -268,7 +268,7 @@ index 2ff25587f..06e95934e 100644
  		}
  	}
  	mutex_unlock(&isp->lock);
-@@ -4063,24 +4189,56 @@ static void isp_torch_ctrls(struct isp_video *v)
+@@ -4094,10 +4220,42 @@ static void isp_torch_ctrls(struct isp_video *v)
  				     1, max, 1, DIV_ROUND_UP(max, 2));
  }
  
@@ -302,17 +302,19 @@ index 2ff25587f..06e95934e 100644
 +	v->set.mains = V4L2_CID_POWER_LINE_FREQUENCY_50HZ;
 +}
 +
- /* the A10's controls: 3A, the rear's focus and torch, sizes and rates */
- static int isp_video_ctrls(struct isp_video *v)
+ /* the 3A controls: the A10's and the A7/A8/A8X's (has_3a) run the same commands */
+ static int isp_3a_ctrls(struct isp_video *v)
  {
  	const struct isp_cam *cam = v->cam;
 +	bool a8 = v->isp->soc->controls_a8;
 +	s32 max_us = a8 ? 800000 : 340000;
+ 	/* the H6ISP firmware ignores the integration time command: auto or manual */
+ 	u32 exp_max = v->isp->soc->has_3a ? V4L2_EXPOSURE_MANUAL :
+ 					     V4L2_EXPOSURE_SHUTTER_PRIORITY;
+@@ -4105,15 +4263,15 @@ static int isp_3a_ctrls(struct isp_video *v)
  
  	v->exp_auto = v4l2_ctrl_new_std_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE_AUTO,
- 					     V4L2_EXPOSURE_SHUTTER_PRIORITY,
- 					     BIT(V4L2_EXPOSURE_APERTURE_PRIORITY),
- 					     V4L2_EXPOSURE_AUTO);
+ 					     exp_max, exp_mask, V4L2_EXPOSURE_AUTO);
 -	/* 100 us units, up to the longest frame (2.9 fps) */
 +	/* 100 us units, up to the longest frame (2.9 fps; an A8 phone's rear sensor: 1.2) */
  	v->exp_abs = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_EXPOSURE_ABSOLUTE,
@@ -329,29 +331,7 @@ index 2ff25587f..06e95934e 100644
  	v->ev_bias = v4l2_ctrl_new_int_menu(&v->ctrls, &isp_ctrl_ops, V4L2_CID_AUTO_EXPOSURE_BIAS,
  					    ARRAY_SIZE(isp_ev_mev) - 1, 6, isp_ev_mev);
  	v->awb = v4l2_ctrl_new_std(&v->ctrls, &isp_ctrl_ops, V4L2_CID_AUTO_WHITE_BALANCE,
-@@ -4103,12 +4261,16 @@ static int isp_video_ctrls(struct isp_video *v)
- 						 V4L2_AUTO_FOCUS_STATUS_REACHED |
- 						 V4L2_AUTO_FOCUS_STATUS_FAILED, 0, 0);
- 	}
--	if (cam->torch) {	/* the rear camera: the flash, high frame rates */
--		if (isp_has_torch(v->isp))
--			isp_torch_ctrls(v);
--		v4l2_ctrl_new_custom(&v->ctrls, &isp_hfr_ctrl, NULL);
-+	if (a8) {
-+		isp_video_a8_ctrls(v);
-+	} else {
-+		if (cam->torch) {	/* the rear camera: the flash, high frame rates */
-+			if (isp_has_torch(v->isp))
-+				isp_torch_ctrls(v);
-+			v4l2_ctrl_new_custom(&v->ctrls, &isp_hfr_ctrl, NULL);
-+		}
-+		v4l2_ctrl_new_custom(&v->ctrls, &isp_uhd_ctrl, NULL);
- 	}
--	v4l2_ctrl_new_custom(&v->ctrls, &isp_uhd_ctrl, NULL);
- 	if (v->ctrls.error)
- 		return v->ctrls.error;
- 	/* reads give what the auto modes chose; writes still reach s_ctrl */
-@@ -4176,7 +4338,7 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
+@@ -4224,7 +4382,7 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
  	INIT_LIST_HEAD(&v->pending);
  	mutex_init(&v->lock);
  
@@ -360,16 +340,18 @@ index 2ff25587f..06e95934e 100644
  	v4l2_ctrl_new_std_menu(&v->ctrls, NULL, V4L2_CID_CAMERA_ORIENTATION,
  			       V4L2_CAMERA_ORIENTATION_EXTERNAL, 0,
  			       cam->front ? V4L2_CAMERA_ORIENTATION_FRONT :
-@@ -4188,7 +4350,7 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
- 	 * controls are known: userspace needs it to turn the picture.
- 	 */
- 	v4l2_ctrl_new_std(&v->ctrls, NULL, V4L2_CID_CAMERA_SENSOR_ROTATION, 270, 270, 1, 270);
--	if (isp->soc->controls) {
-+	if (isp->soc->controls || isp->soc->controls_a8) {
+@@ -4240,6 +4398,10 @@ static int isp_video_register(struct t8010_isp *isp, unsigned int i,
  		ret = isp_video_ctrls(v);
+ 	} else if (isp->soc->has_3a) {
+ 		ret = isp_3a_ctrls(v);
++		if (!ret && isp->soc->controls_a8) {
++			isp_video_a8_ctrls(v);
++			ret = v->ctrls.error;
++		}
+ 		if (!ret)
+ 			isp_3a_ctrls_setup(v);
  	} else {
- 		if (cam->torch && isp_has_torch(isp))	/* the A9: the torch only */
-@@ -4590,6 +4752,25 @@ static int isp_meta_show(struct seq_file *sf, void *unused)
+@@ -4642,6 +4804,25 @@ static int isp_meta_show(struct seq_file *sf, void *unused)
  }
  DEFINE_SHOW_ATTRIBUTE(isp_meta);
  
@@ -395,7 +377,7 @@ index 2ff25587f..06e95934e 100644
  static ssize_t isp_pins_write(struct file *f, const char __user *ubuf, size_t len, loff_t *pos)
  {
  	struct t8010_isp *isp = file_inode(f)->i_private;
-@@ -4855,6 +5036,7 @@ static int isp_probe(struct platform_device *pdev)
+@@ -4907,6 +5088,7 @@ static int isp_probe(struct platform_device *pdev)
  	debugfs_create_file("cmd", 0200, isp->dbg, isp, &isp_cmd_fops);
  	debugfs_create_file("regs", 0400, isp->dbg, isp, &isp_regs_fops);
  	debugfs_create_file("meta", 0400, isp->dbg, isp, &isp_meta_fops);
@@ -403,7 +385,7 @@ index 2ff25587f..06e95934e 100644
  	debugfs_create_file("pins", 0200, isp->dbg, isp, &isp_pins_fops);
  	debugfs_create_file("queue", 0200, isp->dbg, isp, &isp_queue_fops);
  	debugfs_create_file("frame", 0400, isp->dbg, isp, &isp_frame_fops);
-@@ -5431,7 +5613,7 @@ static const struct isp_mode isp_t7000_n56_front_modes[] = {
+@@ -5498,7 +5680,7 @@ static const struct isp_mode isp_t7000_n56_front_modes[] = {
  };
  
  static const struct isp_cam isp_t7000_n56_cams[] = {
@@ -412,17 +394,12 @@ index 2ff25587f..06e95934e 100644
  	  .modes = isp_t7000_n56_rear_modes,
  	  .n_modes = ARRAY_SIZE(isp_t7000_n56_rear_modes) },
  	{ .name = "front", .label = "Front camera", .ch = 1, .shutdown = 2, .front = true,
-@@ -5479,6 +5661,10 @@ static const struct isp_soc isp_t7000 = {
- 	.boards = isp_t7000_boards,
- 	.n_boards = ARRAY_SIZE(isp_t7000_boards),
- 	.a8_stream = true,
+@@ -5594,6 +5776,8 @@ static const struct isp_soc isp_t7000 = {
+ 	/* its metadata: magic 0x32c, the A10's sections, the reported size */
+ 	.meta_magic = 0x32c,
+ 	.meta_known = true,
 +	.controls_a8 = true,
-+	.meta_known = true,
-+	.meta_magic = 0x32c,
 +	.torch_max = 16,
  	/* CH_BUFFER_POOL_CONFIG_GET: the A9's numbering, as on the A7 */
  	.chan_pools = 15,
  	.meta_pool = 1,
--- 
-2.50.1 (Apple Git-155)
-

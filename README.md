@@ -77,8 +77,9 @@ Three kinds of code touch the hardware, and they are easy to mix up:
 | Buttons | `gpio-keys` (Linux) | evdev | `buttons`, `hw.Buttons` |
 | Speaker (CS35L19) | ASoC codec (Orchard), audio path in the device tree (ours, `0009`–`0010`) | ALSA PCM | `alsa` C module |
 | Microphones (CS42L67) | ASoC codec (**ours**, `0008`) | ALSA PCM | `alsa`, `mic`, `recorder` |
-| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes and exposure controls ours, `0006`–`0007`, `0022`) | V4L2 | `v4l2` C module, `camera` |
-| JPEG codec | `apple_jpeg` (Orchard, `0020`–`0021`) | V4L2 memory-to-memory | `v4l2` C module |
+| Cameras | `t8010_isp` + Apple's ISP firmware (Orchard; fixes and more controls ours, `0006`–`0007`, `0020`) | V4L2 | `v4l2` C module, `camera` |
+| JPEG codec | `apple_jpeg` (Orchard) | V4L2 memory-to-memory | `v4l2` C module |
+| H.264 encoder | `apple-ave` + Apple's firmware (Orchard) | V4L2 memory-to-memory | the Webcam app's own program |
 | Battery, charger | bq27540, SN2400 (Orchard) | power_supply sysfs | `sysinfo` |
 | PMU (D2186): ADC, RTC, GPIOs | Orchard | IIO, RTC, gpiochip | `pmu` |
 | Accelerometer, gyroscope, compass (M8 coprocessor) | `apple-oscar` + Apple's M8 firmware (Orchard) | IIO: sysfs and a buffered `/dev/iio:deviceN` | `motion` |
@@ -123,8 +124,9 @@ What the wrappers add of their own, in C, with no Linux library underneath:
 
 ### Kernel patches (`kernel/patches`, on Orchard's `apple-4k` tree)
 
-The base is Orchard's `main` of 2026-12-29 (`ce692f892`, Linux 7.4), which
-has the drivers for the cameras and the motion sensors, among much else.
+The base is Orchard's `main` of 2026-12-29 (`9f150f524`, Linux 7.4), which
+has the drivers for the cameras, the JPEG and H.264 codecs and the motion
+sensors, among much else.
 
 - `0001`–`0005` modem: HSIC PHY, baseband power, QMI (Tom Ballard).
 - `0006` ours: hands the ISP's I2C pads back after the flashlight used them.
@@ -143,8 +145,7 @@ has the drivers for the cameras and the motion sensors, among much else.
   (a camera adapter makes the phone a USB host).
 - `0018` how the motion sensors sit in the iPhone 6 (Daniele Zotta, linux#701).
 - `0019` ours: more modules left out, for the 20 MB limit.
-- `0020`–`0021` the A8's JPEG codec (kohei, from Orchard's later `main`).
-- `0022` ours: the cameras' exposure, metering, focus, light and colours
+- `0020` ours: the cameras' exposure, metering, focus, light and colours
   under control; before it a dim room came out dark.
 
 Details: `kernel/README.md`, `modem/README.md`.
@@ -529,6 +530,7 @@ tools/kernel-build.sh      # build that kernel from the patches, into build/kern
 tools/camera-fw.sh         # fetch the camera firmware from Apple's restore image
 tools/camera-tuning.sh     # the same for the sensors' tuning (without it: duller pictures)
 tools/motion-fw.sh         # the same for the motion coprocessor's
+tools/encoder-fw.sh        # the same for the video encoder's
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
 tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)

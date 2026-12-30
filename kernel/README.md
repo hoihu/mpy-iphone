@@ -1,7 +1,7 @@
 # Kernel
 
-Orchard's apple-4k kernel (OrchardLinux/linux `ce692f892`, its `main` of
-2026-12-29, Linux 7.4) plus `patches/`:
+Orchard's apple-4k kernel (OrchardLinux/linux `9f150f524`, its `main` of
+the evening of 2026-12-29, Linux 7.4) plus `patches/`:
 
 - `0001` to `0005`, the iPhone 6 (N61) cellular modem work by Tom Ballard
   (tcballard/linux, branch `n61-cellular`, 2026-12-02): HSIC PHY driver,
@@ -56,21 +56,24 @@ Orchard's apple-4k kernel (OrchardLinux/linux `ce692f892`, its `main` of
   `apple/n61-oscar.bin`, which `tools/motion-fw.sh` fetches. The compass's
   mounting is not known.
 - `0019`: like `0013`, for what Orchard has added since: the drivers of the
-  Samsung Exynos boards, the Secure Enclave and Touch ID. The image is at
+  Samsung Exynos and MediaTek boards, the Secure Enclave and Touch ID. The image is at
   19.8 MB with it.
-- `0020` and `0021`, the A8's JPEG codec, by kohei: backports of Orchard's
-  `a015cc584435` and `ac301671784e`, which came after our base (drop them
-  when the base has them). The driver, `apple_jpeg`, makes two V4L2
-  memory-to-memory devices, `apple-jpeg-enc` and `apple-jpeg-dec`. The
-  `v4l2` module does without them if they are missing, more slowly.
-- `0022`, ours: the controls of `t8010_isp` that Orchard has for the A10,
-  for the iPhone 6 too, and more: exposures longer than 1/16 s (the
+- `0020`, ours: more controls of `t8010_isp` for the iPhone 6. Orchard has
+  the basic ones for the A8 by now (exposure, gain, white balance, focus);
+  this adds exposures longer than 1/16 s (the
   automatic one may slow down to 1 frame a second, by hand up to 0.8 s),
   windows to meter and focus in, saturation, sharpness, mains flicker, the
   rear LED as a torch, full-range colours and the metadata of every frame.
   Exposure, gain and colour temperature of the light are read from the
   latter. The firmware finds the LED driver chip only if its enable line
   (GPIO 8) is high when the camera starts; `system/camera.py` sees to it.
+
+The JPEG codec (`apple_jpeg`) and the H.264 encoder (`apple-ave`) are
+Orchard's, without patches. The encoder runs Apple's firmware,
+`apple/ave-t7001.bin`, which `tools/encoder-fw.sh` fetches; it takes the
+camera's buffers as they are (dma-buf), so video costs the CPU next to
+nothing. On an iPhone 6, camera to H.264 at 30 frames a second, none lost:
+1920x1080 in 11 ms a frame, 1280x720 in 6.5 ms, 1 % of a core.
 
 A new base with another kernel version means a new kernel, new modules in the
 initrd and a new device tree, all three: `tools/install-boot.sh` writes them
@@ -95,6 +98,9 @@ and then `system/mic.py`, the sound page and the recorder need rewriting for
 one microphone, and the speaker is no longer sure to be card 0, device 0.
 
 ## History
+
+Until 2026-12-30 the base was `ce692f892`, a day older, with 22 patches; the
+two for the JPEG codec went, as `main` has it now.
 
 Until 2026-12-20 the base was `0a808a73c`, the source of the published
 nightly 2026-11-30, with 14 patches. Orchard's `main` was 2,879 commits

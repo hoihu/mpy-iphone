@@ -14,6 +14,8 @@ KERNEL_DIR=${KERNEL_DIR:-$repo/build/linux}
 CAMERA_FW=${CAMERA_FW:-$HOME/Library/Caches/mpy-iphone/isp-s5l8960x.bin}
 # The same for the motion coprocessor's, by tools/motion-fw.sh.
 MOTION_FW=${MOTION_FW:-$HOME/Library/Caches/mpy-iphone/n61-oscar.bin}
+# The same for the video encoder's, by tools/encoder-fw.sh.
+ENCODER_FW=${ENCODER_FW:-$HOME/Library/Caches/mpy-iphone/ave-t7001.bin}
 # The camera sensors' tuning files, a directory: tools/camera-tuning.sh.
 CAMERA_TUNING=${CAMERA_TUNING:-$HOME/Library/Caches/mpy-iphone/camera-tuning}
 

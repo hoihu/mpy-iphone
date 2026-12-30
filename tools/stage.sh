@@ -58,6 +58,15 @@ if set=$("$repo/tools/camera-tuning.sh"); then
 else
     echo "stage: no camera tuning (tools/camera-tuning.sh failed); the image goes without" >&2
 fi
+# The video encoder's firmware (H.264 for the Webcam app), likewise.
+fw=$("$repo/tools/encoder-fw.sh") || fw=
+if [ -n "$fw" ]; then
+    mkdir -p "$root/lib/firmware/apple"
+    install -m 644 "$fw" "$root/lib/firmware/apple/ave-t7001.bin"
+else
+    echo "stage: no encoder firmware (tools/encoder-fw.sh failed); the image goes without" >&2
+    rm -f "$root/lib/firmware/apple/ave-t7001.bin"
+fi
 # The motion coprocessor's firmware, likewise. Without it there is no
 # accelerometer, gyroscope or compass.
 fw=$("$repo/tools/motion-fw.sh") || fw=
