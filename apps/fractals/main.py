@@ -6,7 +6,7 @@
 # seconds, and the next flight, in other colours, which drift slowly all
 # the time.
 #
-#   A tap            the next flight; the volume buttons: next and previous
+#   A tap            the next flight
 #   One finger       takes over: it moves the picture; held still, it dives in
 #                    there, and follows the finger to wherever it goes next
 #   Two fingers      zoom and turn it; held still, they back out
@@ -14,6 +14,9 @@
 #
 # A touch that begins on the picture is the picture's. Swipes to other panes
 # start at a side of the glass, or at its top or bottom.
+#
+# What is heard with it is in src/sound.c (and sound.py); the volume buttons and the mute switch
+# are for that.
 #
 # The picture is not made here: src/ is a program in C that does it, on both
 # CPUs (see there), with the words on top. This file asks it for a frame and
@@ -29,6 +32,8 @@ import time
 
 import appkit
 import fbdev
+
+from .sound import OWN, Sound
 
 W, H = 750, 1334
 FG = 0xF2F6FC
@@ -348,6 +353,7 @@ class Main(appkit.App):
         self.more = True        # the engine is not done with the picture
         self.said = None
         self.pace = 0.0         # how far a dive or a flight has got to its full speed
+        self.sound = Sound()
         self.level = None       # what was asked of the CPUs: None, or "high"
         self._t = time.ticks_ms()
         self.fly_to(0)
@@ -475,7 +481,12 @@ class Main(appkit.App):
         if self.engine.ok:
             self.engine.palette(PALETTES[self.pi][1])
 
+    def open(self):
+        self.subscribe("volume", self.sound.set_volume)
+        self.subscribe("mute", self.sound.set_mute)
+
     def enter(self):
+        self.sound.start()
         self._t = self.t_up = time.ticks_ms()
         if self.engine and not self.engine.ok:
             self.engine = None      # another try
@@ -483,6 +494,7 @@ class Main(appkit.App):
         self.dots_until = time.ticks_add(self._t, DOTS_MS) or 1
 
     def leave(self):
+        self.sound.stop()
         self.nf = 0
         self.grab = False
         self.diving = 0
@@ -491,6 +503,7 @@ class Main(appkit.App):
 
     def close(self):
         """Unloaded: the buffers go back at once."""
+        self.sound.stop()
         if self.engine:
             self.engine.end()
         self.paper.close()
@@ -503,12 +516,6 @@ class Main(appkit.App):
             self.quick = False
             self.hint = False
             self.fly_to(self.n + 1)
-
-    def on_button(self, name, kind):
-        if kind == "press" and name in ("vol_up", "vol_down"):
-            self.fly_to(self.n + (1 if name == "vol_up" else -1))
-            return True
-        return False
 
     # --- the caption --------------------------------------------------------------------
 
@@ -528,6 +535,12 @@ class Main(appkit.App):
                 fb.text(t, (W - tw) // 2, y, col, 1, None, font)
             self.engine.words(fb)
         return int(256 * ease(self.lab))
+
+    def _hear(self):
+        name = None
+        if not self.own and self.want and self.stage and self.lz < self.lz0 - 0.25:
+            name = self.want[0]
+        self.sound.frame(self.n, OWN if self.own else self.stage, math.log(self.view.k * H), name)
 
     # --- touch ----------------------------------------------------------------------------
 
@@ -705,6 +718,7 @@ class Main(appkit.App):
             self.redraw = True
             return self._broken()
         self.said = s
+        self._hear()
         self._pace()
         self.more = bool(s[1] & 2)
         if not (s[1] & 1 or self.redraw):

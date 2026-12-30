@@ -323,11 +323,14 @@ The apps:
   the whole display. It flies by itself, slowly, to eight places and shows
   their names (Seahorse Valley, Double Hook, ...); each flight ends where the
   whole set is there again, tiny, up to 6 x 10^29 times enlarged, and goes
-  all the way back out in 5 to 11 seconds. A tap or Volume: another place. A
+  all the way back out in 5 to 11 seconds. A tap: another place. A
   held finger takes over and dives in there, two held back out, dragging and
   pinching work too (down to 10^-280); left alone, the flights go on. The
-  pictures come from a C program of its own (`apps/fractals/src`, both CPUs,
-  NEON); `apps/fractals/tests/check.sh` checks its arithmetic against exact
+  sound is made as it flies: a melody in which every fourth note is the same
+  melody again, slower (Per Nørgård's infinity series), and the zoom moves
+  along its levels. Volume sets it, the mute switch silences it. Pictures and
+  sound come from two C programs of its own (`apps/fractals/src`);
+  `apps/fractals/tests/check.sh` checks the pictures' arithmetic against exact
   numbers.
 - **Camera** (`camera`): viewfinder, photos and their viewer.
   - A tap focuses and exposes for that spot, a drag beside it makes it
