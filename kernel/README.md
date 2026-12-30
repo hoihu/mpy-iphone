@@ -67,6 +67,18 @@ the evening of 2026-12-29, Linux 7.4) plus `patches/`:
   Exposure, gain and colour temperature of the light are read from the
   latter. The firmware finds the LED driver chip only if its enable line
   (GPIO 8) is high when the camera starts; `system/camera.py` sees to it.
+- `0021` to `0023`, ours, for third-party Lightning to USB adapters. They
+  report the ID of Apple's camera adapter, `11 f0`, and the driver asks them
+  what iOS asks Apple's. `0021`: when an adapter leaves some of that
+  unanswered, it is used all the same from the third try on, about four
+  seconds later. `0022`: an adapter without a charger on it gets a power
+  handshake too, as on the iPhone XR. `0023`: a charger on the adapter gives
+  the phone 500 mA, not 2.1 A. Written without an adapter at hand: checked
+  against a simulated port chip; a phone boots with them, no adapter was
+  tried.
+- `0024`: USB serial drivers for boards on such an adapter, `/dev/ttyACM0`
+  (Raspberry Pi Pico) and `/dev/ttyUSB0` (CH341, CP210x, FTDI). As linux#556;
+  drop it when the base has that. USB audio and exFAT stay out (`0013`).
 
 The JPEG codec (`apple_jpeg`) and the H.264 encoder (`apple-ave`) are
 Orchard's, without patches. The encoder runs Apple's firmware,

@@ -1,0 +1,37 @@
+From a4884c2179f5b31664c2ab7d0cfb0265c76c4554 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Wed, 30 Dec 2026 13:26:14 +0100
+Subject: [PATCH 24/24] arm64: configs: orchard_apple4k_defconfig: common USB
+ serial drivers
+
+With a camera adapter the iPhone 6 is a USB host, but boards such as the
+Raspberry Pi Pico (CDC ACM), the ESP32 and the Arduino (CH341, CP210x, FTDI)
+got no serial port. Build their drivers as modules; they load when such a
+device is plugged in. The same as linux#556, which is not merged yet.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ arch/arm64/configs/orchard_apple4k_defconfig | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
+index 90ff309ef..f63d034f4 100644
+--- a/arch/arm64/configs/orchard_apple4k_defconfig
++++ b/arch/arm64/configs/orchard_apple4k_defconfig
+@@ -385,8 +385,12 @@ CONFIG_USB_OHCI_HCD_PLATFORM=y
+ CONFIG_APPLE_A7_WLAN=m
+ CONFIG_USB_STORAGE=m
+ CONFIG_USB_UAS=m
++CONFIG_USB_ACM=m
+ CONFIG_USB_WDM=m
+ CONFIG_USB_SERIAL=m
++CONFIG_USB_SERIAL_CH341=m
++CONFIG_USB_SERIAL_CP210X=m
++CONFIG_USB_SERIAL_FTDI_SIO=m
+ CONFIG_USB_SERIAL_OPTION=m
+ CONFIG_USB_SERIAL_QUALCOMM=m
+ CONFIG_USB_DWC2=y
+-- 
+2.50.1 (Apple Git-155)
+

@@ -1,0 +1,204 @@
+From b599df2f59da71c10be06a0e2fc9478f93edc880 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Wed, 30 Dec 2026 13:25:59 +0100
+Subject: [PATCH 22/24] power: supply: apple_tristar: power handshake without
+ input power
+
+The policy agrees on power with a camera adapter (0x72, 0x70) only once
+VBUS is there, that is with a charger on the adapter. An adapter that runs
+from the phone's battery was left without any request for 15 seconds and
+then for good.
+
+On the iPhone XR, whose role switch has its own code for this, such adapters
+are sent 0x70 with the accessory-powered flag; they acknowledge it, and hub
+and devices run without a charger. Do the same here when there is no VBUS a
+second after host entry. A charger that comes within the 15 seconds still
+gets its own handshake, and only that one raises the input limit.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../power/supply/apple_tristar_accessory.c    | 69 +++++++++++++++----
+ 1 file changed, 57 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/power/supply/apple_tristar_accessory.c b/drivers/power/supply/apple_tristar_accessory.c
+index c362eb946..c3d6188d7 100644
+--- a/drivers/power/supply/apple_tristar_accessory.c
++++ b/drivers/power/supply/apple_tristar_accessory.c
+@@ -19,6 +19,11 @@
+  * the unidentified-source fallback. The charger still applies its board
+  * maximum and battery guards; no USB data-line sampling is needed here.
+  *
++ * An adapter without input power runs from the accessory power, so from the
++ * phone's battery. When no VBUS shows up within a second of host entry, the
++ * policy agrees with it on that, as the T8020's role switch does (0x70 with
++ * the accessory-powered flag).
++ *
+  * Every 250 ms the policy reads the Tristar status (0x0c: bits 0-1 VBUS,
+  * bit 6 orientation, bit 7 an attached plug). With a plug attached it asks
+  * for the digital ID 300 ms after the plug edge, then every 2 s, or every
+@@ -121,7 +126,7 @@ enum tristar_auto_phase {
+ 	TRISTAR_AUTO_DEVICE,	/* attached, device role, GetID pending */
+ 	TRISTAR_AUTO_OTHER,	/* identified, not a host-mode accessory */
+ 	TRISTAR_AUTO_ENTER,	/* switch to host requested */
+-	TRISTAR_AUTO_HANDSHAKE,	/* host is on; wait for VBUS, then 0x72/0x70 */
++	TRISTAR_AUTO_HANDSHAKE,	/* host is on; 0x72/0x70, for VBUS or accessory power */
+ 	TRISTAR_AUTO_SESSION,	/* host is on; USB 3 adapter's ID-bus session */
+ 	TRISTAR_AUTO_HOST,	/* host role, owned by this policy */
+ 	TRISTAR_AUTO_INHIBIT,	/* role taken over or entry failed; wait for unplug */
+@@ -130,7 +135,8 @@ enum tristar_auto_phase {
+ enum tristar_auto_action {
+ 	TRISTAR_AUTO_NONE,
+ 	TRISTAR_AUTO_PROBE,		/* GetID */
+-	TRISTAR_AUTO_POWER_HANDSHAKE,
++	TRISTAR_AUTO_POWER_HANDSHAKE,	/* the adapter has input power */
++	TRISTAR_AUTO_ACC_HANDSHAKE,	/* it runs from the accessory power alone */
+ 	TRISTAR_AUTO_TO_HOST,
+ 	TRISTAR_AUTO_TO_DEVICE,
+ 	TRISTAR_AUTO_SESSION_RUN,	/* the USB 3 adapter's session, until it asks for a host */
+@@ -147,6 +153,7 @@ struct tristar_auto_cfg {
+ 	unsigned int owned_replug_polls; /* bit 7 clear this long, then back: a replug */
+ 	unsigned int handshake_tries;
+ 	unsigned int handshake_wait_ms;	/* host-on deadline for strict VBUS */
++	unsigned int acc_wait_ms;	/* without VBUS this long after host-on: no input power */
+ 	int input_ua;			/* host role, after a good power handshake */
+ 	int usb3_input_ua;		/* ... of the USB 3 adapter */
+ 	int floor_ua;			/* host role, no power handshake */
+@@ -162,6 +169,7 @@ static const struct tristar_auto_cfg tristar_auto_cfg = {
+ 	.owned_replug_polls = 2,
+ 	.handshake_tries = 2,
+ 	.handshake_wait_ms = 15000,
++	.acc_wait_ms = 1000,
+ 	.input_ua = 2100000,
+ 	.usb3_input_ua = 1500000,
+ 	.floor_ua = 500000,
+@@ -180,6 +188,9 @@ struct tristar_auto {
+ 	unsigned int ph_tries;
+ 	unsigned long ph_deadline;
+ 	bool ph_ok;
++	unsigned int acc_tries;		/* handshakes without VBUS */
++	unsigned long acc_due;
++	bool acc_done;
+ 	bool id_pending;		/* no GetID result since the plug edge */
+ };
+ 
+@@ -354,6 +365,8 @@ static void tristar_auto_forget(struct tristar_auto *ta)
+ 	ta->usb3 = false;
+ 	ta->ph_ok = false;
+ 	ta->ph_tries = 0;
++	ta->acc_done = false;
++	ta->acc_tries = 0;
+ }
+ 
+ static void tristar_auto_init(struct tristar_auto *ta)
+@@ -361,6 +374,15 @@ static void tristar_auto_init(struct tristar_auto *ta)
+ 	*ta = (struct tristar_auto){ .phase = TRISTAR_AUTO_EMPTY, .status = -1 };
+ }
+ 
++/* Host mode is on: wait for VBUS or do without. */
++static void tristar_auto_await_power(struct tristar_auto *ta,
++				     const struct tristar_auto_cfg *cfg, unsigned long now)
++{
++	ta->phase = TRISTAR_AUTO_HANDSHAKE;
++	ta->ph_deadline = now + cfg->handshake_wait_ms;
++	ta->acc_due = now + cfg->acc_wait_ms;
++}
++
+ /* One poll. The caller then runs the returned action and reports back. */
+ static enum tristar_auto_action
+ tristar_auto_step(struct tristar_auto *ta, const struct tristar_auto_cfg *cfg,
+@@ -443,8 +465,14 @@ tristar_auto_step(struct tristar_auto *ta, const struct tristar_auto_cfg *cfg,
+ 		/* Without strict VBUS the handshake would fail: do not spend tries on it. */
+ 		if ((in->status & TRISTAR_AUTO_VBUS) == TRISTAR_AUTO_VBUS)
+ 			return TRISTAR_AUTO_POWER_HANDSHAKE;
+-		if (tristar_auto_due(in->now, ta->ph_deadline))
++		if (tristar_auto_due(in->now, ta->ph_deadline)) {
+ 			ta->phase = TRISTAR_AUTO_HOST;
++			return TRISTAR_AUTO_NONE;
++		}
++		/* No input power: ask the adapter to run from the accessory power. */
++		if (attached && !(in->status & TRISTAR_AUTO_VBUS) && !ta->acc_done &&
++		    tristar_auto_due(in->now, ta->acc_due))
++			return TRISTAR_AUTO_ACC_HANDSHAKE;
+ 		return TRISTAR_AUTO_NONE;
+ 	case TRISTAR_AUTO_SESSION:
+ 		if (!in->host) {
+@@ -454,8 +482,7 @@ tristar_auto_step(struct tristar_auto *ta, const struct tristar_auto_cfg *cfg,
+ 		return attached ? TRISTAR_AUTO_SESSION_RUN : TRISTAR_AUTO_NONE;
+ 	case TRISTAR_AUTO_ENTER:
+ 		if (in->host) {
+-			ta->phase = TRISTAR_AUTO_HANDSHAKE;
+-			ta->ph_deadline = in->now + cfg->handshake_wait_ms;
++			tristar_auto_await_power(ta, cfg, in->now);
+ 			return TRISTAR_AUTO_NONE;
+ 		}
+ 		return TRISTAR_AUTO_TO_HOST;
+@@ -535,6 +562,19 @@ static void tristar_auto_handshake_done(struct tristar_auto *ta,
+ 	ta->phase = TRISTAR_AUTO_HOST;
+ }
+ 
++/*
++ * Power handshake without VBUS finished. It says nothing about input power:
++ * the port keeps waiting for a charger, whose handshake then replaces it.
++ */
++static void tristar_auto_acc_handshake_done(struct tristar_auto *ta,
++					    const struct tristar_auto_cfg *cfg, int ret)
++{
++	if (ta->phase != TRISTAR_AUTO_HANDSHAKE)
++		return;
++	ta->acc_tries++;
++	ta->acc_done = !ret || ta->acc_tries >= cfg->handshake_tries;
++}
++
+ /* Host entry finished. No retry on failure: the next unplug starts over. */
+ static void tristar_auto_host_done(struct tristar_auto *ta,
+ 				   const struct tristar_auto_cfg *cfg,
+@@ -550,9 +590,8 @@ static void tristar_auto_host_done(struct tristar_auto *ta,
+ 		ta->phase = TRISTAR_AUTO_SESSION;
+ 		return;
+ 	}
+-	ta->phase = TRISTAR_AUTO_HANDSHAKE;
+ 	ta->next_probe = now + cfg->verify_ms;
+-	ta->ph_deadline = now + cfg->handshake_wait_ms;
++	tristar_auto_await_power(ta, cfg, now);
+ }
+ 
+ /*
+@@ -932,23 +971,29 @@ tristar_accessory_act(struct tristar_accessory *acc, enum tristar_auto_action ac
+ {
+ 	struct tristar_auto *ta = &acc->autop;
+ 	enum tristar_auto_phase old;
+-	bool usb3, wait, asked;
++	bool usb3, wait, asked, acc_on;
+ 	int ret = 0;
+ 
+ 	switch (action) {
+ 	case TRISTAR_AUTO_PROBE:
+ 		return tristar_accessory_probe_id(acc);
+ 	case TRISTAR_AUTO_POWER_HANDSHAKE:
++	case TRISTAR_AUTO_ACC_HANDSHAKE:
++		acc_on = action == TRISTAR_AUTO_ACC_HANDSHAKE;
+ 		mutex_lock(acc->lock);
+ 		if (!acc->id_ok || time_after(jiffies, acc->id_at +
+ 					      msecs_to_jiffies(TRISTAR_ACCESSORY_ID_WINDOW_MS)))
+ 			ret = -ENOLINK;
+ 		else
+-			ret = tristar_idbus_power_handshake(&acc->ib, false, true);
++			ret = tristar_idbus_power_handshake(&acc->ib, acc_on, !acc_on);
+ 		old = ta->phase;
+-		tristar_auto_handshake_done(ta, &tristar_auto_cfg, ret);
+-		dev_info(acc->dev, "accessory: power handshake %s (%d), try %u\n",
+-			 ret ? "failed" : "done", ret, ta->ph_tries);
++		if (acc_on)
++			tristar_auto_acc_handshake_done(ta, &tristar_auto_cfg, ret);
++		else
++			tristar_auto_handshake_done(ta, &tristar_auto_cfg, ret);
++		dev_info(acc->dev, "accessory: power handshake %s%s (%d), try %u\n",
++			 acc_on ? "without input power " : "", ret ? "failed" : "done", ret,
++			 acc_on ? ta->acc_tries : ta->ph_tries);
+ 		tristar_accessory_phase(acc, old);
+ 		mutex_unlock(acc->lock);
+ 		break;
+-- 
+2.50.1 (Apple Git-155)
+

@@ -147,6 +147,9 @@ sensors, among much else.
 - `0019` ours: more modules left out, for the 20 MB limit.
 - `0020` ours: the cameras' exposure, metering, focus, light and colours
   under control; before it a dim room came out dark.
+- `0021`–`0023` ours: USB host mode with third-party Lightning adapters too (no
+  adapter tried yet).
+- `0024` ours: drivers for USB serial adapters and boards.
 
 Details: `kernel/README.md`, `modem/README.md`.
 

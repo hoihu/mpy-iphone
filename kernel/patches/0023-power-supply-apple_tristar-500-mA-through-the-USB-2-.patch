@@ -1,0 +1,52 @@
+From 47c623b4e9dc3cdc8eab23d734fa895c37545615 Mon Sep 17 00:00:00 2001
+From: Martin Fischer <fischerfm@siemens.com>
+Date: Wed, 30 Dec 2026 13:25:59 +0100
+Subject: [PATCH 23/24] power: supply: apple_tristar: 500 mA through the USB 2
+ camera adapter
+
+Kconfig says that a charger on the power port of the older camera adapter is
+allowed 500 mA, but after the power handshake it was 2.1 A. Apple's adapter
+with this ID has no power port, so such an adapter is a third-party one,
+with contacts and a cable of unknown quality in the path. Stay at 500 mA.
+
+Assisted-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ drivers/power/supply/apple_tristar_accessory.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/apple_tristar_accessory.c b/drivers/power/supply/apple_tristar_accessory.c
+index c3d6188d7..16170bb5c 100644
+--- a/drivers/power/supply/apple_tristar_accessory.c
++++ b/drivers/power/supply/apple_tristar_accessory.c
+@@ -13,10 +13,10 @@
+  * unplugged, the port returns to the USB device controller.
+  *
+  * The powered camera adapter supplies input power while the iPad hosts
+- * its hub. After its power handshake, use the input limit validated on
+- * the adapter with iOS and Linux (2.1 A, or 1.5 A behind the USB 3
+- * adapter). Before a successful handshake, keep
+- * the unidentified-source fallback. The charger still applies its board
++ * its hub. Allow it 500 mA, whatever the power handshake says: only
++ * third-party adapters report this ID and have a power input. Behind the
++ * USB 3 adapter it is 1.5 A after the handshake, and before that the
++ * unidentified-source fallback. The charger still applies its board
+  * maximum and battery guards; no USB data-line sampling is needed here.
+  *
+  * An adapter without input power runs from the accessory power, so from the
+@@ -170,7 +170,11 @@ static const struct tristar_auto_cfg tristar_auto_cfg = {
+ 	.handshake_tries = 2,
+ 	.handshake_wait_ms = 15000,
+ 	.acc_wait_ms = 1000,
+-	.input_ua = 2100000,
++	/*
++	 * Apple's USB 2 adapter has no power input: with VBUS, 11 f0 is a
++	 * third-party adapter, and nothing tells what its wiring can take.
++	 */
++	.input_ua = 500000,
+ 	.usb3_input_ua = 1500000,
+ 	.floor_ua = 500000,
+ };
+-- 
+2.50.1 (Apple Git-155)
+
