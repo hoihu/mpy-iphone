@@ -1,0 +1,9 @@
+# a pyramid by day, its door open
+tile FFD98A E08A3A
+disc 74 27 11 FFF6D0
+poly C46F2A 0 78 0 100 100 100 100 78
+poly FFE0A0 46 22 10 80 58 80
+poly B4642A 46 22 58 80 90 80
+line 1.6 E0A85C 34.5 42 50 42
+line 1.6 E0A85C 22 61 54 61
+poly 3A1C10 28 80 28 68 33 62 38 68 38 80

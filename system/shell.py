@@ -3,35 +3,37 @@
 # app's pane to the screen. Apps (apps/*.py, see appkit.py) draw and react;
 # services (services.py) feed them over the bus (bus.py).
 #
-# Where the apps are (the layout):
-#   strip    the panes swiped sideways, in this order
-#   start    the pane shown first, and the one Home leads to
-#   top      the pane pulled down from the top edge (the status shade)
-#   bottom   the pane pulled up from the bottom edge (the launcher)
-#   loaded   how many apps stay loaded besides the one in front
-# An app outside the strip can still be opened (from the launcher, or by
-# another app): it then shows in front of the strip until it is left.
+# There is one place, the home screen (apps/home.py), and the apps are opened
+# from it and left to it:
+#   Home            leads there from any app; pressed again at once, to the
+#                   app that was in front before. The open apps are there, as
+#                   small pictures.
+#   down, on home   the status shade
+#   up, on home     all apps (apps/launcher.py)
+# In an app every touch is the app's. The shell takes none of them.
 #
-# The layout is the built-in one (DEFAULT_LAYOUT) unless /data/var/layout.json
-# says otherwise, e.g. {"strip": ["home", "camera", "arcade"]}. The launcher
-# writes that file; after editing it by hand:
+# An app that is left stays open and is paused, or goes on working if it can
+# (App.works), or is closed: as the layout says for it. Of the paused ones the
+# oldest is closed when there are more than "loaded"; never one that is locked.
+#
+# The layout (DEFAULT_LAYOUT unless /data/var/layout.json says otherwise):
+#   dock     the four apps at the bottom of the home screen (null: none)
+#   leave    {app: "work", "pause" or "close"}, where it is not as usual
+#   locked   the apps that are never closed to make room
+#   loaded   how many paused apps stay open
+# The home screen writes that file; after editing it by hand:
 #   echo 'shell reload' > /run/bus
 #
 # Buttons, in this order:
 #   1. Power is the system's: a press puts the phone to sleep or wakes it,
-#      held 2 s it powers off. Home held long always leads to the home pane.
+#      held 2 s it powers off. Home held long always leads home.
 #   2. The app in front gets everything else (on_button) and may take it.
-#   3. What it leaves: Home closes an edge pane, else leads to the home pane
-#      and from there to the launcher; Volume sets the system volume (the
+#   3. What it leaves: Home, as above; Volume sets the system volume (the
 #      "volume" topic). The mute switch's position is published as "mute".
-#
-# Touches: a swipe sideways changes the pane, a swipe down or up pulls an
-# edge pane in, a tap is the app's. An app can keep a touch for itself
-# (on_touch) or all of them (fullscreen).
 #
 # /run/bus takes messages from outside, a line each: "topic value". The
 # shell's own topic:
-#   shell reload | home | back | open NAME
+#   shell reload | home | back | open NAME | close NAME
 import gc
 import json
 import os
@@ -45,6 +47,8 @@ import fbdev
 import heat
 import hw
 import icons
+import letters
+import look
 import packages
 import recorder
 import services
@@ -53,23 +57,26 @@ import sysinfo
 import ui
 from ui import W, H
 
+HOME, SHADE, LAUNCHER = "home", "shade", "launcher"
+EDGES = {"top": SHADE, "bottom": LAUNCHER}      # pulled over the home screen from its edges
+SYSTEM = (HOME, SHADE, LAUNCHER)
 DEFAULT_LAYOUT = {
-    "strip": ["light", "home", "compass", "graphics", "sound", "arcade", "fractals", "camera"],
-    "start": "home",
-    "top": "shade",
-    "bottom": "launcher",
-    "dock": ["light", "shade", "graphics", "arcade"],
-    "loaded": 4,
+    "dock": ["camera", "photos", "calendar", "arcade"],
+    "leave": {},
+    "locked": [],
+    "loaded": 8,
+    "seen": False,      # whether all apps have been found once: until then home says how
 }
-LAUNCHER = "launcher"
+WAYS = ("work", "pause", "close")
 # Kept on /data when it is mounted, else in RAM until the next boot.
 LAYOUT_FILES = ("/data/var/layout.json", "/run/layout.json")
 STATE_FILES = ("/data/var/shell.json", "/run/shell.json")
 INLET = "/run/bus"
 
 SLIDE_MS = 200        # how long a pane slides once the finger lets go
+ZOOM_MS = 230         # how long an app takes to grow from its place, or back into it
+AGAIN_MS = 380        # Home pressed again so soon after it led home: the app before
 REFRESH_MS = 17       # the display's: a frame of a slide where nothing keeps time
-SWIPE = 150           # a sideways drag this long changes the pane
 PULL = 120            # a vertical one this long opens or closes an edge pane
 LONG_MS = 700         # a button held this long is a long press
 POWER_OFF_MS = 2000   # Power held this long powers off
@@ -165,7 +172,6 @@ class Crashed(appkit.App):
         fb = self.fb
         info = self.ctx.info
         fb.gradient(0, 0, W, H, ui.BG_TOP, ui.BG_BOT)
-        fb.rect(0, 0, W, 3, ui.BAD)
         icons.draw(fb, (W - 132) // 2, 300, 132, info, dim=True)
         ui.text_center(fb, info["title"], 470, ui.FG, "sans_lg")
         ui.text_center(fb, "stopped working", 536, ui.BAD, "sans")
@@ -187,17 +193,20 @@ class Shell:
         self.installed = appkit.installed()
         self.icons_due = []
         self.layout = {}
-        self.strip = []
-        self.pos = 0
-        self.guest = None       # an app shown in front of the strip
-        self.over = None        # the edge pane that is open: "top" or "bottom"
+        self.base = HOME        # what is in front: the home screen or an app
+        self.over = None        # the edge pane that is open over it: "top" or "bottom"
+        self.running = []       # the open apps, in the order they were opened
+        self.recent = []        # the same, the last one used first
+        self.came = {}          # name -> the app that opened it, for back()
+        self.home_at = None     # ticks_ms when Home led home, for the second press
+        self.left = None        # ... and from where
+        self.changes = 0        # counts what the topic "open" tells
         self.apps = {}          # name -> the loaded app (or its error pane)
         self.ctxs = {}          # name -> its Context
         self.used = {}          # name -> ticks_ms when it was last in front
         self.args = {}          # name -> what open() passed, until it enters
         self.active = None      # the app that has been told enter()
-        self.hdrag = None       # a sideways drag in progress: its offset
-        self.vdrag = None       # a vertical one: (edge, pixels revealed)
+        self.vdrag = None       # a vertical drag in progress: (edge, pixels revealed)
         self.slid = False       # that drag has moved on: frame() draws it
         self.peeks = set()      # apps not in front whose panes that drag shows
         self.spare = fbdev.FB(None, W, H)   # stands in for a pane not loaded
@@ -255,7 +264,6 @@ class Shell:
                 print("buttons", self.buttons.path)
             self.open_inlet()
         print("screen %dx%d %dbpp" % (self.screen.width, self.screen.height, self.screen.bpp))
-        print("strip", " ".join(self.strip))
 
     def open_inlet(self):
         try:
@@ -285,52 +293,21 @@ class Shell:
         self.apply_layout(lay)
 
     def apply_layout(self, lay):
-        """Take a layout as far as it makes sense: unknown apps are left out,
-        and there is always a strip and a start pane."""
+        """Take a layout as far as it makes sense: unknown apps are left out."""
         inst = self.installed
-        edges = {}
-        for which in ("top", "bottom"):
-            name = lay.get(which)
-            edges[which] = name if name in inst else None
-        strip = []
-        for name in lay.get("strip") or ():
-            if name in inst and name not in strip and name not in edges.values():
-                strip.append(name)
-        if not strip:
-            strip = [n for n in DEFAULT_LAYOUT["strip"] if n in inst and n not in edges.values()]
-        if not strip:
-            strip = [n for n in sorted(inst) if not inst[n].get("system")][:1] or sorted(inst)[:1]
-        start = lay.get("start")
-        if start not in strip:
-            start = "home" if "home" in strip else strip[0]
         try:
             loaded = max(1, int(lay.get("loaded", DEFAULT_LAYOUT["loaded"])))
         except (TypeError, ValueError):
             loaded = DEFAULT_LAYOUT["loaded"]
         dock = lay.get("dock")
-        dock = [n if n in inst else None for n in (dock if isinstance(dock, list) else ())]
+        dock = [n if n in inst and n not in SYSTEM else None for n in (dock if isinstance(dock, list) else ())]
         dock = (dock + [None] * 4)[:4]      # None: an empty slot
-        first = not self.layout
-        shown = self.guest or (self.strip[self.pos] if self.strip else None)
-        self.cancel_drags()
-        if self.over and edges[self.over] != self.layout.get(self.over):
-            self.over = None
-        self.layout = {"strip": strip, "start": start, "top": edges["top"],
-                       "bottom": edges["bottom"], "dock": dock, "loaded": loaded}
-        self.icons_due = self.launcher_icons()
-        self.strip = strip
-        if first or shown is None:
-            self.pos = strip.index(start)
-        elif shown in strip:
-            self.pos = strip.index(shown)   # the pane in front stays in front
-            self.guest = None
-        elif self.guest is None:
-            self.pos = strip.index(start)   # it left the strip
-        else:
-            self.pos = min(self.pos, len(strip) - 1)
-        for name in list(self.apps):
-            if name not in strip and name not in edges.values() and name != self.guest:
-                self.unload(name)
+        leave = lay.get("leave")
+        leave = {n: w for n, w in leave.items() if w in WAYS} if isinstance(leave, dict) else {}
+        locked = lay.get("locked")
+        locked = [n for n in locked if isinstance(n, str)] if isinstance(locked, list) else []
+        self.layout = {"dock": dock, "leave": leave, "locked": locked, "loaded": loaded, "seen": bool(lay.get("seen"))}
+        self.icons_due = self.all_icons()
         self.fresh = False
         bus.publish("layout", self.layout)
 
@@ -351,10 +328,8 @@ class Shell:
                 continue
             if new is not None:
                 self.restart(name)      # it was installed anew
-            elif name == self.guest:
-                self.set_active(None)
-                self.guest = None       # it is gone
-                self.unload(name)
+            else:
+                self.close(name)        # it is gone
         self.load_layout()
         self.scans += 1
         bus.publish("packages", self.scans)
@@ -365,24 +340,30 @@ class Shell:
         return self.light.is_on
 
     @property
-    def base(self):
-        """The app in front of the strip: its pane, or a guest."""
-        return self.guest or self.strip[self.pos]
-
-    @property
     def front(self):
         """The app that is in front and gets the input."""
-        return self.layout[self.over] if self.over else self.base
+        return EDGES[self.over] if self.over else self.base
 
     def info(self, name):
         return self.installed.get(name) or {"title": name, "color": ui.BAD}
 
-    def launcher_icons(self):
-        """The icons the launcher will want: made one at a time while nothing
-        else goes on (step), so that it is there at once when it is pulled up."""
-        lay = self.layout
-        due = [(n, icons.LARGE) for n in self.installed if n == lay["top"] or not self.installed[n].get("system")]
-        due += [(n, icons.SMALL) for n in lay["strip"]] + [(n, icons.MID) for n in lay["dock"] if n]
+    def title(self, name):
+        """What an open app is called now: a game by its own name."""
+        return self.flag(name, "card") or self.info(name)["title"]
+
+    def way(self, name):
+        """What becomes of an app that is left: "work", "pause" or "close"."""
+        way = self.layout["leave"].get(name)
+        works = self.flag(name, "works")
+        if way is None or way == "work" and not works:
+            way = "work" if works else "pause"
+        return way
+
+    def all_icons(self):
+        """The icons home and the list of all apps will want: made one at a
+        time while nothing else goes on (step), so that they are there at once."""
+        due = [(n, icons.DOCK) for n in self.layout["dock"] if n]
+        due += [(n, icons.SMALL) for n in self.installed if n not in SYSTEM]
         return [(self.installed[n], size) for n, size in due]
 
     def load(self, name):
@@ -404,7 +385,7 @@ class Shell:
                 ctx.drop()
                 self.apps.pop(name, None)
                 for n in self.idle():
-                    self.unload(n)
+                    self.close(n)
                 for n in list(self.apps):
                     self.call(n, "spare")
                 gc.collect()
@@ -452,6 +433,30 @@ class Shell:
             packages.forget(name)
         if was_active or self.front == name:
             self.set_active(name)
+        elif name in self.running:
+            self.running.remove(name)       # its small picture is of what is gone
+            self.changed()
+
+    def close(self, name):
+        """The app is closed: by its picture thrown away, by its own setting,
+        to make room, or because it is no longer installed."""
+        if name in SYSTEM:
+            return
+        if name == self.base:
+            self.go_home(fast=True)
+        if self.flag(name, "doing"):
+            self.call(name, "rest")
+        self.unload(name)
+        for l in (self.running, self.recent):
+            if name in l:
+                l.remove(name)
+        self.came.pop(name, None)
+        self.changed()
+
+    def changed(self):
+        """Tell the home screen that the open apps are others now."""
+        self.changes += 1
+        bus.publish("open", self.changes)
 
     def crash(self, name, exc):
         """An app raised: its pane says so, everything else goes on."""
@@ -489,6 +494,8 @@ class Shell:
             return None
 
     def flag(self, name, attr):
+        if name not in self.apps:
+            return getattr(appkit.App, attr)
         try:
             return getattr(self.apps[name], attr)
         except Exception as e:
@@ -509,9 +516,10 @@ class Shell:
         if name is None:
             return
         if name not in self.apps:
-            self.screen.begin()
-            self.screen.blit(self.splash(name), 0, 0)
-            self.screen.show()
+            if name not in SYSTEM:
+                self.screen.begin()
+                self.screen.blit(self.splash(name), 0, 0)
+                self.screen.show()
             self.load(name)
         self.apps[name].args = self.args.pop(name, {})
         self.ctxs[name].resume()
@@ -527,7 +535,7 @@ class Shell:
         needs, all there is while panes slide, and the least in the dark."""
         if not self.lit:
             heat.want("least", heat.DARK)
-        elif self.active is None or self.hdrag is not None or self.vdrag is not None:
+        elif self.active is None or self.vdrag is not None:
             heat.want("full", self.active or "slide")
         else:
             ctx = self.ctxs.get(self.active)
@@ -538,20 +546,35 @@ class Shell:
                     level = most
             heat.want(level, self.active)
 
+    def carry(self, name, x, y):
+        """All apps' list lets go of an app that a finger picked up there: the
+        home screen has it now, to put it at the bottom."""
+        self.close_edge()
+        self.call(HOME, "take", name, x, y)
+
+    def glance(self, name):
+        """A new small picture of an open app that goes on working out of sight."""
+        if name not in self.apps or name == self.active:
+            return
+        self.peek(name)
+        self.call(HOME, "shot", name, self.apps[name].fb)
+        self.peeks.discard(name)
+        self.ctxs[name].pause()
+
     def idle(self):
-        """The apps that may be unloaded, those longest out of sight first."""
-        edges = (self.layout["top"], self.layout["bottom"])
-        idle = [n for n in self.apps if n != self.front and n != self.base and n not in edges]
-        idle = [n for n in idle if not self.flag(n, "keep")]
+        """The open apps that may be closed to make room, those longest out of
+        sight first: not one that works, holds something or is locked."""
+        idle = [n for n in self.apps if n not in SYSTEM and n != self.base and n != self.active
+                and n not in self.layout["locked"] and not self.flag(n, "keep") and not self.flag(n, "doing")]
         idle.sort(key=lambda n: time.ticks_diff(self.used.get(n, 0), time.ticks_ms()))
         return idle
 
     def trim(self):
-        """Unload the apps longest out of sight, down to the layout's
-        "loaded". Edge panes stay, and so does an app that asks to (keep)."""
         idle = self.idle()
         while len(idle) > self.layout["loaded"]:
-            self.unload(idle.pop(0))
+            name = idle.pop(0)
+            print("closed", name, "to make room")
+            self.close(name)
 
     def hold(self, name, on):
         if on:
@@ -571,9 +594,10 @@ class Shell:
             self.spare_for = name
             fb = self.spare
             info = self.info(name)
-            fb.gradient(0, 0, W, H, ui.BG_TOP, ui.BG_BOT)
-            icons.draw(fb, (W - 168) // 2, 470, 168, info)
-            ui.text_center(fb, info["title"], 676, ui.FG, "sans_lg")
+            c = info["color"]
+            fb.gradient(0, 0, W, H, ui.mix(c, 0x0A0E18, 0.62), ui.mix(c, 0x0A0E18, 0.88))
+            icons.draw(fb, (W - 168) // 2, 500, 168, info)
+            letters.draw(fb, "date", info["title"], W // 2, 744, ui.FG, "center")
         return self.spare
 
     def peek(self, name):
@@ -596,46 +620,26 @@ class Shell:
         self.peeks = set()
 
     def pane(self, name):
-        """The buffer to show for an app next to the one in front."""
+        """The buffer to show for an app about to come to the front."""
         if name not in self.apps:
             return self.splash(name)
         self.peek(name)
         return self.apps[name].fb
-
-    def dots_on(self, name):
-        return (self.guest is None and not self.flag(name, "fullscreen")
-                and self.flag(name, "dots"))
-
-    def draw_dots(self):
-        """iOS-style pill page indicator at the bottom of the screen."""
-        fb = self.screen
-        total = len(self.strip)
-        y = H - 38
-        pill_w, dot_w, gap = 36, 10, 14
-        x = (W - ((total - 1) * dot_w + pill_w + (total - 1) * gap)) // 2
-        for i in range(total):
-            if i == self.pos:
-                fb.rrect(x, y, pill_w, 10, 5, ui.ACCENT)
-                x += pill_w + gap
-            else:
-                fb.rrect(x, y, dot_w, 10, 5, ui.CARD_HI)
-                x += dot_w + gap
 
     def draw_hud(self):
         """The volume, for a moment after it changed."""
         if self.hud_until is None:
             return
         fb = self.screen
-        w, h = 420, 76
-        x, y = (W - w) // 2, 96
-        fb.rrect(x, y, w, h, 38, ui.CARD_HI)
-        fb.rrect(x + 2, y + 2, w - 4, h - 4, 36, ui.CARD)
-        fb.text("VOL", x + 30, y + 22, ui.DIM, 1, None, "mono")
-        bx, bw = x + 104, w - 104 - 34
-        fb.rrect(bx, y + 31, bw, 14, 7, ui.LINE)
+        w, h = 460, 80
+        x, y = (W - w) // 2, 84
+        fb.rrect(x, y, w, h, 40, 0x10141E)
+        letters.draw(fb, "small", "Volume", x + 34, y + 49, 0xB9C2D2)
+        bx, bw = x + 146, w - 146 - 36
+        fb.rrect(bx, y + 33, bw, 14, 7, 0x353D4E)
         fill = int(bw * self.volume)
         if fill >= 14:
-            fb.rrect(bx, y + 31, fill, 14, 7, ui.ACCENT)
+            fb.rrect(bx, y + 33, fill, 14, 7, 0xFFFFFF)
 
     def draw_pane(self, name):
         app = self.apps[name]
@@ -644,14 +648,12 @@ class Shell:
             self.call(name, "present", self.screen)
 
     def show_base(self):
-        """The strip's pane (or the guest) on the screen, not yet shown."""
+        """What is in front, an edge pane aside, on the screen, not yet shown."""
         name = self.base
         if name not in self.apps:
             self.screen.blit(self.splash(name), 0, 0)
             return
         self.draw_pane(name)
-        if self.dots_on(name):
-            self.draw_dots()
 
     # Every frame is drawn from edge to edge, straight into the page of the
     # screen that is hidden (begin), and appears as a whole (show).
@@ -676,14 +678,27 @@ class Shell:
         s.begin()
         s.blit(cur, offset, 0)
         if offset:
-            x = offset + W if offset < 0 else offset - W
-            if other is not None:
-                s.blit(other, x, 0)
-                s.rect(max(x, offset) - 1, 0, 2, H, ui.CARD_HI)
-            else:
-                s.rect(x, 0, W, H, ui.BG_TOP)
-        if self.guest is None:
-            self.draw_dots()
+            s.blit(other, offset + W if offset < 0 else offset - W, 0)
+        s.show()
+
+    def composite_zoom(self, pane, under, place, u):
+        """An app on its way between its place on the pane under it (u = 0)
+        and the whole screen (u = 1)."""
+        x0, y0, w0, h0, r0 = place
+        x, y = int(x0 * (1 - u)), int(y0 * (1 - u))
+        w, h = int(w0 + (W - w0) * u), int(h0 + (H - h0) * u)
+        s = self.screen
+        s.begin()
+        if y > 0:
+            s.blit(under, 0, 0, 0, 0, 0, W, y)
+        if y + h < H:
+            s.blit(under, 0, y + h, 0, 0, y + h, W, H - y - h)
+        if x > 0:
+            s.blit(under, 0, y, 0, 0, y, x, h)
+        if x + w < W:
+            s.blit(under, x + w, y, 0, x + w, y, W - x - w, h)
+        s.sblit(pane, x, y, w, h, 0)
+        look.corners(s, under, x, y, w, h, int(r0 + (36 - r0) * min(1, u * 2) if u < 0.93 else 36 * (1 - u) / 0.07))
         s.show()
 
     def composite_v(self, which, reveal):
@@ -692,124 +707,185 @@ class Shell:
         s.begin()
         if reveal < H:
             self.show_base()
-        over = self.apps[self.layout[which]].fb
+        over = self.apps[EDGES[which]].fb
         if reveal >= H:
             s.blit(over, 0, 0)
         elif reveal > 0:
             if which == "top":
                 s.blit(over, 0, reveal - H)
-                s.rect(0, reveal, W, 3, ui.ACCENT)
             else:
                 s.blit(over, 0, H - reveal)
-                s.rect(0, H - reveal - 3, W, 3, ui.ACCENT)
         s.show()
 
-    def animate(self, start, end, draw):
-        """Ease-out cubic from start to end in SLIDE_MS, a frame per
+    def animate(self, start, end, draw, ms=SLIDE_MS):
+        """Ease-out cubic from start to end in ms, a frame per
         draw(position), as many as the display takes: a slow frame costs
         frames, not time."""
         dist = end - start
-        if abs(dist) < 2:
+        if not dist:
             draw(end)
             return
         self.screen.wait()
         t0 = time.ticks_add(time.ticks_ms(), -REFRESH_MS)    # the first frame moves already
         while True:
             now = time.ticks_ms()
-            u = min(1.0, time.ticks_diff(now, t0) / SLIDE_MS)
-            draw(int(start + dist * (1.0 - (1.0 - u) ** 3)))
+            u = min(1.0, time.ticks_diff(now, t0) / ms)
+            draw(start + dist * (1.0 - (1.0 - u) ** 3))
             if u >= 1.0:
                 return
             self.screen.wait()
             if not self.screen.synced:
                 time.sleep_ms(max(0, REFRESH_MS - time.ticks_diff(time.ticks_ms(), now)))
 
-    # --- moving between panes ----------------------------------------------------
-    def neighbor(self, direction):
-        """The app a swipe leads to: direction 1 is the pane on the right."""
-        if self.guest:
-            return self.strip[self.pos]     # either way: back to the strip
-        i = self.pos + direction
-        return self.strip[i] if 0 <= i < len(self.strip) else None
+    # --- between the home screen and the apps -------------------------------------
+    def resolve(self, name, args=None):
+        """A game is opened by the app that runs it: (that app, args)."""
+        via = self.info(name).get("via")
+        if via:
+            args = dict(args or {}, game=name)
+            name = via
+        return name, args or {}
 
-    def switch(self, name, direction, start=0):
-        """Slide to another app: it comes in from the right (direction 1) or
-        the left (-1), from where a drag has brought it (start)."""
-        old = self.base
-        if name == old:
-            return
-        self.set_active(None)
-        old_fb = self.apps[old].fb if old in self.apps else self.splash(old)
-        if self.info(name).get("quick"):
-            # it slides in as it will be, not as an icon
-            self.load(name).args = self.args.pop(name, {})
-        new_fb = self.pane(name)
-        was_guest = self.guest
-        self.animate(start, -direction * W, lambda x: self.composite_h(old_fb, new_fb, x))
-        if name in self.strip:
-            self.pos = self.strip.index(name)
-            self.guest = None
-        else:
-            self.guest = name
-        self.hdrag = None
-        self.set_active(name)
-        self.unpeek()
-        if was_guest and was_guest != name and was_guest not in self.strip:
-            if not self.flag(was_guest, "keep"):
-                self.unload(was_guest)      # a guest that left has left
-        self.trim()
-
-    def open(self, name, args=None):
-        """Bring an app to the front, wherever it lives."""
+    def open(self, name, args=None, place=None):
+        """Bring an app to the front. It grows out of place (x, y, w, h, its
+        corners' radius), or else out of its picture on the home screen."""
         if name not in self.installed:
             print("open: no app", name)
             return
+        name, args = self.resolve(name, args)
         if args:
             self.args[name] = args
-        for which in ("top", "bottom"):
-            if self.layout[which] == name:
-                self.open_edge(which)
-                return
-        if self.over:
-            self.close_edge()
+        if name == HOME:
+            self.go_home()
+            return
+        if name in EDGES.values():
+            if self.base != HOME:
+                self.go_home()
+            self.open_edge("top" if name == SHADE else "bottom")
+            return
         if name == self.base:
             if self.active == name and args:
                 self.apps[name].args = self.args.pop(name)
                 self.call(name, "enter")
             return
-        if self.guest:
-            direction = -1 if name in self.strip else 1    # a guest comes and goes on the right
-        elif name in self.strip:
-            direction = 1 if self.strip.index(name) > self.pos else -1
+        old = self.base
+        home = self.load(HOME)
+        self.set_active(None)
+        quick = self.info(name).get("quick")
+        if quick and name not in self.apps:
+            self.load(name).args = self.args.get(name, {})      # it comes as it will be, not as an icon
+        if old == HOME:
+            if self.over:
+                under = self.apps[EDGES[self.over]].fb
+            else:
+                if place is None and name in self.running:
+                    place = self.call(HOME, "lift", name)      # its picture leaves its place
+                under = home.fb
+            game = args.get("game")
+            pane = self.splash(game) if game and self.title(name) != self.info(game)["title"] else self.pane(name)
+            place = place or ((W - 300) // 2, (H - 534) // 2, 300, 534, 36)
+            self.over = None
+            self.animate(0.0, 1.0, lambda u: self.composite_zoom(pane, under, place, u), ZOOM_MS)
+            self.call(HOME, "lift", None)
         else:
-            direction = 1
-        self.switch(name, direction)
+            back = self.came.get(old) == name
+            old_fb = self.apps[old].fb if old in self.apps else self.splash(old)
+            new_fb = self.pane(name)
+            to = W if back else -W
+            self.animate(0, to, lambda x: self.composite_h(old_fb, new_fb, int(x)))
+            if back:
+                self.came.pop(old, None)
+            else:
+                self.came[name] = old
+            self.call(HOME, "shot", old, old_fb)
+        self.base = name
+        if old != HOME:
+            self.settle(old)
+        if name not in self.running:
+            self.running.append(name)
+        if name in self.recent:
+            self.recent.remove(name)
+        self.recent.insert(0, name)
+        self.home_at = None
+        self.load(name)             # (now, while the screen still shows where it came from)
+        self.set_active(name)
+        self.unpeek()
+        self.trim()
+        self.changed()
+
+    def settle(self, name):
+        """An app has been left: what its setting says becomes of it."""
+        if name not in self.apps:
+            return
+        way = self.way(name)
+        if way != "work" and self.flag(name, "doing"):
+            self.call(name, "rest")
+            if way == "pause":
+                self.glance(name)       # its picture says that it has stopped
+        if way == "close":
+            self.close(name)
 
     def back(self):
+        """Leave: to the app that opened this one, or home."""
         if self.over:
             self.close_edge()
-        elif self.guest:
-            self.switch(self.strip[self.pos], -1)
-
-    def go_home(self):
-        """Home: the start pane; from there, the launcher."""
-        if self.over:
-            self.close_edge()
-            return
-        start = self.layout["start"]
-        if self.base != start:
-            if self.guest:
-                self.pos = self.strip.index(start)
-                self.switch(start, -1)
+        elif self.base != HOME:
+            came = self.came.get(self.base)
+            if came in self.running:
+                self.open(came)
             else:
-                self.switch(start, 1 if self.strip.index(start) > self.pos else -1)
-        elif LAUNCHER in self.installed:
-            self.open(LAUNCHER)
+                self.go_home()
+
+    def go_home(self, fast=False):
+        """The app in front shrinks into its place among the open ones."""
+        if self.over:
+            self.close_edge()
+        name = self.base
+        if name == HOME:
+            return
+        self.came = {}
+        pane = self.apps[name].fb if name in self.apps else self.splash(name)
+        closing = fast or self.way(name) == "close"
+        self.set_active(None)
+        self.base = HOME
+        self.load(HOME)
+        self.peek(HOME)
+        place = self.call(HOME, "lift", name, closing)  # room for it, and it is not there yet
+        if not place:
+            place = (W // 2 - 20, H // 2 - 36, 40, 72, 8)
+        if not fast:
+            under = self.apps[HOME].fb
+            self.animate(1.0, 0.0, lambda u: self.composite_zoom(pane, under, place, u), ZOOM_MS)
+        if not closing:
+            self.call(HOME, "shot", name, pane)
+        self.call(HOME, "lift", None)
+        if not fast:
+            self.settle(name)
+        self.set_active(HOME)
+        self.unpeek()
+        self.changed()
+        self.fresh = False
+
+    def home_button(self):
+        """Home: the home screen. Pressed again at once, the app used before
+        this one, or at home the last one."""
+        now = time.ticks_ms()
+        at, self.home_at = self.home_at, None
+        if self.base == HOME and not self.over and at is not None and time.ticks_diff(now, at) < AGAIN_MS:
+            others = [n for n in self.recent if n != self.left]
+            if others:
+                self.open(others[0])
+            return
+        self.left = self.base if self.base != HOME else None
+        if self.over:
+            self.close_edge()
+        self.go_home()
+        self.home_at = time.ticks_ms()
 
     # --- the edge panes --------------------------------------------------------------
     def ready_edge(self, which):
         """Get an edge's app ready to be pulled in: loaded, up to date."""
-        name = self.layout[which]
+        name = EDGES[which]
         self.load(name)
         self.peek(name)
 
@@ -821,24 +897,23 @@ class Shell:
         self.unpeek()
 
     def open_edge(self, which):
-        if self.over == which or not self.layout[which]:
+        if self.over == which or self.base != HOME:
             return
         if self.over:
             self.close_edge()
         self.ready_edge(which)
-        self.animate(0, H, lambda r: self.composite_v(which, r))
+        self.animate(0, H, lambda r: self.composite_v(which, int(r)))
         self.set_edge(which)
 
     def close_edge(self):
         which = self.over
         if not which:
             return
-        self.animate(H, 0, lambda r: self.composite_v(which, r))
+        self.animate(H, 0, lambda r: self.composite_v(which, int(r)))
         self.set_edge(None)
 
     def cancel_drags(self):
         """Forget a swipe in progress (a button, the display going off)."""
-        self.hdrag = None
         self.vdrag = None
         self.slid = False
         self.unpeek()
@@ -883,7 +958,7 @@ class Shell:
             return
         if not self.lit:
             return
-        dragging = self.hdrag is not None or self.vdrag is not None
+        dragging = self.vdrag is not None
         name = self.front
         owned = False
         if not dragging:
@@ -897,42 +972,15 @@ class Shell:
             if kind == "tap":
                 self.call(name, "on_tap", g[1], g[2])
                 self.fresh = False
-            elif owned or self.flag(name, "fullscreen"):
+            elif owned or self.base != HOME or self.flag(name, "fullscreen"):
                 pass
             elif kind == "vdrag":
                 self.on_vdrag(g[1])
             elif kind == "vdrag_end":
                 self.on_vdrag_end(g[1])
-            elif self.over:
-                pass                    # no sideways swipes under an edge pane
-            elif kind == "drag":
-                self.on_drag(g[1])
-            elif kind == "drag_end":
-                self.on_drag_end(g[1])
         if dragging and not touch.down and self.front in self.apps:
             # the swipe is over: the app in front hears that the finger is up
             self.call(self.front, "on_touch", touch)
-
-    def on_drag(self, dx):
-        other = self.neighbor(-1 if dx > 0 else 1)
-        if other is None:
-            dx //= 3        # the end of the strip gives a little, and no more
-        self.hdrag = dx
-        self.slid = True
-
-    def on_drag_end(self, dx):
-        start = self.hdrag if self.hdrag is not None else 0
-        direction = -1 if dx > 0 else 1
-        other = self.neighbor(direction)
-        if other is not None and abs(dx) >= SWIPE:
-            self.switch(other, direction, start)
-        else:
-            cur = self.apps[self.base].fb
-            other_fb = self.pane(other) if other else None
-            self.animate(start, 0, lambda x: self.composite_h(cur, other_fb, x))
-        self.hdrag = None
-        self.unpeek()
-        self.fresh = False
 
     def _pull(self, dy):
         """What a vertical drag of dy means: (edge, pixels revealed)."""
@@ -944,8 +992,6 @@ class Shell:
 
     def on_vdrag(self, dy):
         which, reveal = self._pull(dy)
-        if not self.layout[which]:
-            return
         self.ready_edge(which)
         self.vdrag = (which, min(H, max(0, reveal)))
         self.slid = True
@@ -955,25 +1001,18 @@ class Shell:
         the finger reports. Returns when that is on the glass, so that the
         next frame starts from where the finger is then."""
         self.slid = False
-        if self.vdrag is not None:
-            self.composite_v(*self.vdrag)
-        else:
-            other = self.neighbor(-1 if self.hdrag > 0 else 1)
-            self.composite_h(self.apps[self.base].fb, self.pane(other) if other else None, self.hdrag)
+        self.composite_v(*self.vdrag)
         self.screen.wait()
 
     def on_vdrag_end(self, dy):
         which, reveal = self._pull(dy)
-        if not self.layout[which]:
-            self.vdrag = None
-            return
         self.ready_edge(which)
         if self.over:
             want = (H - reveal) < PULL
         else:
             want = reveal >= PULL
         cur = self.vdrag[1] if self.vdrag else min(H, max(0, reveal))
-        self.animate(cur, H if want else 0, lambda r: self.composite_v(which, r))
+        self.animate(cur, H if want else 0, lambda r: self.composite_v(which, int(r)))
         self.set_edge(which if want else None)
 
     # --- buttons -------------------------------------------------------------------------
@@ -1041,14 +1080,11 @@ class Shell:
 
     def button(self, name, kind):
         """A button on its way: the system's own, then the app, then the default."""
-        if self.hdrag is not None or self.vdrag is not None:
+        if self.vdrag is not None:
             self.cancel_drags()
         if name == "home" and kind == "long":
             # never the app's: the way out of anything
-            if self.over:
-                self.close_edge()
-            if self.base != self.layout["start"]:
-                self.go_home()
+            self.go_home()
             return
         if kind == "press":
             self.taken.discard(name)
@@ -1064,7 +1100,7 @@ class Shell:
         # is not also a short one.
         if name == "home":
             if kind == "release" and name not in self.taken and name not in self.longed:
-                self.go_home()
+                self.home_button()
         elif kind == "press":
             if name == "vol_up":
                 self.set_volume(self.volume + 0.1)
@@ -1107,7 +1143,7 @@ class Shell:
         bus.publish(topic, value)
 
     def on_command(self, cmd):
-        """The "shell" topic: reload, home, back, open NAME."""
+        """The "shell" topic: reload, home, back, open NAME, close NAME."""
         if not isinstance(cmd, str):
             return
         word, _, arg = cmd.partition(" ")
@@ -1119,6 +1155,8 @@ class Shell:
             self.later(self.back)
         elif word == "open" and arg:
             self.later(self.open, arg.strip())
+        elif word == "close" and arg:
+            self.later(self.close, arg.strip())
 
     # --- sleep ------------------------------------------------------------------------------------
     def sleep(self):
@@ -1258,7 +1296,7 @@ class Shell:
         """Bring the screen up to date. Returns how long that holds, in
         milliseconds (-1: until something happens)."""
         self.pace()
-        if self.vdrag is not None or self.hdrag is not None:
+        if self.vdrag is not None:
             if self.slid:
                 self.draw_drag()
             return 12
@@ -1322,8 +1360,9 @@ class Shell:
                 timeout = w if timeout < 0 else min(timeout, w)
         if self.lit and (bus.pending() or self.todo):
             timeout = 0
-        elif self.lit and self.icons_due and (timeout < 0 or timeout > 60) and self.vdrag is None and self.hdrag is None:
-            icons.tile(*self.icons_due.pop(0))
+        elif self.lit and self.icons_due and (timeout < 0 or timeout > 60) and self.vdrag is None:
+            info, size = self.icons_due.pop(0)
+            icons.tile(info, size, False, look.tint())
             timeout = 1
         if not (self.touch or self.buttons or self.inlet):
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)

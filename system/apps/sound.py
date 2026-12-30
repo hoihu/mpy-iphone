@@ -4,7 +4,7 @@
 # the scope to the bottom microphone's live waveform, with a level meter for
 # each of the three built-in microphones. REC starts and stops the background
 # recorder (recorder.py: the bottom microphone to a WAV file on /data, which
-# keeps running on other pages and with the display off) and PLAY plays the
+# keeps running out of sight and with the display off) and PLAY plays the
 # newest recording back on the speaker, normalized and scaled by the volume.
 APP = {"title": "Sound", "color": 0xE879F9}
 ICON = """
@@ -124,6 +124,16 @@ class Main(appkit.App):
         self.draw_chrome()
         self.subscribe("volume", self.on_volume)
 
+    works = True
+
+    @property
+    def doing(self):
+        return "Recording" if self.mode == "rec" and recorder.running() else None
+
+    def rest(self):
+        if self.mode == "rec":
+            self._rec_toggle()
+
     def leave(self):
         self.close()
 
@@ -135,7 +145,6 @@ class Main(appkit.App):
     def draw_chrome(self):
         fb = self.fb
         fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
-        fb.rect(0, 0, W, 3, 0xE879F9)
         fb.text("Sound Synth", MARGIN, 28, FG, 1, None, "sans_lg")
         self._draw_status()
         # Oscilloscope card

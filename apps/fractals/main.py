@@ -14,9 +14,6 @@
 #                    noticed at first, then faster and faster; at the whole set
 #                    the flights go on. A touch on the way stops it there
 #
-# A touch that begins on the picture is the picture's. Swipes to other panes
-# start at a side of the glass, or at its top or bottom.
-#
 # What is heard with it is in src/sound.c (and sound.py); the volume buttons and the mute switch
 # are for that.
 #
@@ -90,7 +87,6 @@ SHOTS = 192                             # so many pictures the engine keeps (FIL
 SHOTS_FULL = 5                          # the first ones at full size
 SHOT_S = 0.6                            # not one after the other faster than this where a finger pans
 FAR = 40                                # pictures further apart than this are not enough to play
-DOTS_MS = 4000                          # the shell's page dots go after this
 
 LABEL_H = 160                           # the caption: its height and place
 LABEL_Y = 1132
@@ -426,7 +422,6 @@ class Main(appkit.App):
         self.held_u = 1 + 0j
         self.cur_w = 0j
         self.hint = True        # the first time, a word about the fingers
-        self.dots_until = 0     # ticks_ms, or 0
         self.redraw = True      # there is something to show, whatever the engine says
         self.more = True        # the engine is not done with the picture
         self.said = None
@@ -849,10 +844,6 @@ class Main(appkit.App):
 
     # --- the shell --------------------------------------------------------------------
 
-    @property
-    def dots(self):
-        return self.dots_until != 0
-
     def _start(self):
         self.engine = Engine()
         self.trail.clear()      # it has none of them
@@ -872,7 +863,6 @@ class Main(appkit.App):
         if self.engine and not self.engine.ok:
             self.engine = None      # another try
         self.redraw = self.more = True
-        self.dots_until = time.ticks_add(self._t, DOTS_MS) or 1
 
     def leave(self):
         self.sound.stop()
@@ -1069,9 +1059,6 @@ class Main(appkit.App):
         now = time.ticks_ms()
         dt = min(100, time.ticks_diff(now, self._t)) / 1000
         self._t = now
-        if self.dots_until and time.ticks_diff(now, self.dots_until) >= 0:
-            self.dots_until = 0
-            self.redraw = True
         if not self.own:
             self._fly(dt)
         elif not self.nf:

@@ -160,9 +160,19 @@ class Main(appkit.App):
         self.shown = None           # what the screen shows
 
     # --- life ---------------------------------------------------------------
+    works = True
+
     @property
     def keep(self):
         return self.server is not None
+
+    @property
+    def doing(self):
+        return "Streaming" if self.server is not None else None
+
+    def rest(self):
+        self.stop()
+        self.dirty = self.draw() or self.dirty
 
     def open(self):
         self.draw()

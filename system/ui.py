@@ -1,5 +1,5 @@
-# Shared look of the system panes (home, status shade, launcher) and of the
-# shell itself: the palette and a few widgets on top of fbdev.
+# Palette and widgets of the panes with figures and rows (details.py,
+# settings.py), on top of fbdev. The home screen has its own: look.py, letters.py.
 W, H = 750, 1334
 MARGIN = 32
 BG_TOP = 0x050914
@@ -120,29 +120,3 @@ def mix(c0, c1, t):
     g = int(((c0 >> 8) & 255) * (1 - t) + ((c1 >> 8) & 255) * t)
     b = int((c0 & 255) * (1 - t) + (c1 & 255) * t)
     return (r << 16) | (g << 8) | b
-
-
-# The dock: four apps to open with a tap, on the home pane, and at the same
-# place in the launcher, where they are put into it.
-DOCK_Y, DOCK_H, DOCK_ICON = 1084, 140, 104
-
-
-def dock_slots():
-    """Where its icons are: [(x, y)]."""
-    pitch = (W - 2 * MARGIN) // 4
-    return [(MARGIN + i * pitch + (pitch - DOCK_ICON) // 2, DOCK_Y + (DOCK_H - DOCK_ICON) // 2) for i in range(4)]
-
-
-def dock_ground(fb, edge=CARD_HI):
-    fb.rrect(MARGIN, DOCK_Y, W - 2 * MARGIN, DOCK_H, 40, edge)
-    fb.rrect(MARGIN + 1, DOCK_Y + 1, W - 2 * MARGIN - 2, DOCK_H - 2, 39, CARD)
-
-
-def dock_empty(fb, x, y, edge=0x2A3A5C, body=0x0E1626, plus=True):
-    """A slot without an app."""
-    s = DOCK_ICON
-    fb.rrect(x, y, s, s, s * 9 // 40, edge)
-    fb.rrect(x + 2, y + 2, s - 4, s - 4, s * 9 // 40 - 2, body)
-    if plus:
-        fb.rrect(x + s // 2 - 14, y + s // 2 - 2, 28, 4, 2, MUTED)
-        fb.rrect(x + s // 2 - 2, y + s // 2 - 14, 4, 28, 2, MUTED)

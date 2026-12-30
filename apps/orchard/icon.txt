@@ -1,0 +1,11 @@
+# an apple with a leaf
+tile C6EE6E 4E9E34
+disc 39 57 22 E23B3B
+disc 61 57 22 E23B3B
+disc 43 66 19 E23B3B
+disc 57 66 19 E23B3B
+disc 35 52 8 FF8A78
+disc 33 49 4 FFD6CC
+line 5 6B3E1E 50 40 52 27 57 18
+poly 2C7A2A 54 32 62 20 80 18 72 32
+line 2 9BDC62 57 31 74 21

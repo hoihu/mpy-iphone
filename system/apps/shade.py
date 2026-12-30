@@ -1,307 +1,191 @@
-# The status shade, pulled down from the top edge: battery, Wi-Fi, cellular, GPS and
-# system details, each from its topic on the bus. The services behind them
-# run while the shade is on the screen.
+# The status shade, pulled down over the home screen: the day, the battery, the
+# switches and the two sliders one needs often, in the colours of the picture.
+# All the figures are in Details (details.py), everything else in Settings.
 APP = {"title": "Status", "color": 0x3DDC84, "system": True}
-ICON = """
-tile 9C9DFF 3B2FC0
-line 7 FFFFFF 17 53 33 53 43 26 57 76 67 53 83 53
-"""
-
 import time
 
 import appkit
+import haptic
+import letters
+import look
 import services
+import settings
 import switches
-from ui import (W, H, MARGIN, CARD, CARD_HI, LINE, FG, DIM, ACCENT, GOOD, WARN, BAD,
-                Label, PillBar, Switch, card_state, rcard, text_center)
+from ui import W, H, mix
 
-GAP = 10                    # between two cards
-GEAR = (360, 22, 164, 48)   # the button to the settings
-
-
-def fmt_uptime(s):
-    if s is None:
-        return "n/a"
-    s = int(s)
-    d, s = divmod(s, 86400)
-    h, s = divmod(s, 3600)
-    m, s = divmod(s, 60)
-    return ("%dd %02d:%02d" % (d, h, m)) if d else ("%02d:%02d:%02d" % (h, m, s))
-
-
-def cell_strength(c):
-    """The signal for its bar: 0..1 (None without one) and the colour."""
-    if c["radio"] != "online":
-        return None, LINE
-    if c["rsrp"] is not None:
-        q = (c["rsrp"] + 120) / 40      # LTE: -120 dBm is the edge, -80 is good
-    elif c["rssi"] is not None:
-        q = (c["rssi"] + 110) / 50
-    else:
-        return None, LINE
-    return q, GOOD if q > 0.5 else (WARN if q > 0.2 else BAD)
+M, G = 32, 20
+TW, TH = (W - 2 * M - G) // 2, 150      # a switch
+TILES_Y = 290
+BAR_H = 112
+BARS = (("display.level", "Brightness"), ("sound.volume", "Volume"))
+BARS_Y = TILES_Y + 2 * (TH + G) + 26
+FOOT_Y = BARS_Y + 2 * (BAR_H + G) + 26
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+GOOD = 0x2FC46E
 
 
 class Main(appkit.App):
-    """Pull-down telemetry shade showing full Battery, Wi-Fi, Cellular, GPS, and System details."""
-
     def open(self):
-        self.sw = {}            # name: Switch
-        self.g = None           # the GPS state last heard
-        self.lux = None
-        self.frame_ms = 0
-        self._build()
-        self.subscribe("time", self.clock_tick)
-        self.subscribe("battery", self.battery)
-        self.subscribe("wifi", self.wifi)
-        self.subscribe("cell", self.cell)
-        self.subscribe("gps", self.gps)
-        self.subscribe("system", self.system)
-        self.subscribe("heat", self.heat)
-        self.subscribe("storage", self.storage)
-        self.subscribe("light", self.light)
-        self.subscribe("ui", self.ui)
+        self.now = time.localtime()
+        self.batt = self.net = self.phone = None
+        self.grab = None            # the slider under the finger
+        self.eat = False
+        self.subscribe("time", self.on_time)
+        self.subscribe("battery", self.on_battery)
+        self.subscribe("wifi", self.on_wifi)
+        self.subscribe("cell", self.on_cell)
+        self.subscribe("volume", self.on_any)
+        self.subscribe("setting/display.level", self.on_any)
 
-    def _build(self):
-        fb = self.fb
-        fb.gradient(0, 0, W, H, 0x070D1C, 0x0E1B33)
-        fb.rect(0, 0, W, 3, ACCENT)
+    def preview(self):
+        self.dirty = True
+        self.tick()
 
-        # Header
-        fb.text("System Details", MARGIN, 20, FG, 1, None, "sans_lg")
-        fb.rrect(*GEAR, 24, CARD_HI)
-        text_center(fb, "Settings", GEAR[1] + 6, FG, "sans", GEAR[0] + GEAR[2] // 2)
-        self.shade_clock = Label(fb, W - MARGIN - 160, 26, 160, 40, "mono", 0x070D1C, "right")
+    def leave(self):
+        self.grab = None
 
-        # Each card: title and state on one line, the main value with the
-        # figures beside it, a bar, and lines of detail.
-        y = 88
-        cx, cy, cw = rcard(fb, y, 122, "BATTERY", GOOD)
-        self.bat_status = card_state(fb, y)
-        self.bat_main = Label(fb, cx, cy, 150, 48, "sans_lg", CARD, "left")
-        self.bat_detail = Label(fb, cx + 150, cy + 8, cw - 150, 34, "mono", CARD, "right")
-        self.bat_bar = PillBar(fb, cx, cy + 54, cw, 10)
-
-        y += 122 + GAP
-        cx, cy, cw = rcard(fb, y, 156, "WI-FI", ACCENT)
-        self.wifi_state = card_state(fb, y, switch=True)
-        self.sw["wifi"] = Switch(fb, y)
-        self.wifi_ssid = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
-        self.wifi_bar = PillBar(fb, cx, cy + 54, cw, 10)
-        self.wifi_detail = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
-
-        y += 156 + GAP
-        cx, cy, cw = rcard(fb, y, 188, "CELLULAR", 0x2DD4BF)
-        self.cell_state = card_state(fb, y, switch=True)
-        self.sw["cell"] = Switch(fb, y)
-        self.cell_net = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
-        self.cell_bar = PillBar(fb, cx, cy + 54, cw, 10)
-        self.cell_signal = Label(fb, cx, cy + 70, cw, 32, "mono", CARD, "left")
-        self.cell_detail = Label(fb, cx, cy + 102, cw, 32, "mono", CARD, "left")
-
-        y += 188 + GAP
-        cx, cy, cw = rcard(fb, y, 168, "GPS", WARN)
-        self.gps_age = card_state(fb, y, "mono", switch=True)
-        self.sw["gps"] = Switch(fb, y)
-        self.gps_state = Label(fb, cx, cy, cw, 48, "sans_lg", CARD, "left")
-        self.gps_pos = Label(fb, cx, cy + 52, cw, 32, "mono", CARD, "left")
-        self.gps_detail = Label(fb, cx, cy + 84, cw, 32, "mono", CARD, "left")
-
-        y += 168 + GAP
-        cx, cy, cw = rcard(fb, y, 184, "SYSTEM & SENSORS", 0xA78BFA)
-        self.sys_up = Label(fb, cx, cy, cw, 32, "mono", CARD, "left")
-        self.sys_ram = self.sys_heat = ""
-        self.sys_mem = Label(fb, cx, cy + 32, cw, 32, "mono", CARD, "left")
-        self.sys_disk = Label(fb, cx, cy + 64, cw, 32, "mono", CARD, "left")
-        self.sys_app = Label(fb, cx, cy + 96, cw, 32, "mono", CARD, "left")
-
-        # Bottom swipe-up grabber + hint
-        hint = "^  Swipe up to close"
-        hw_px, _ = fb.measure(hint, "mono")
-        fb.text(hint, (W - hw_px) // 2, H - 96, DIM, 1, None, "mono")
-        fb.rrect((W - 104) // 2, H - 36, 104, 8, 4, 0x3A5078)
-        # Subtle bottom accent border when sliding
-        fb.rect(0, H - 3, W, 3, CARD_HI)
-
-    def clock_tick(self, t):
-        self.shade_clock.set("%02d:%02d:%02d" % t[3:6], DIM)
-        self._gps_age()
+    def on_any(self, _):
         self.dirty = True
 
-    def battery(self, b):
-        cap = b["capacity"]
-        color = GOOD if (cap or 0) >= 35 else (WARN if (cap or 0) >= 15 else BAD)
-        if cap is None:
-            self.bat_main.set("n/a", DIM)
-            self.bat_status.set("", DIM)
-            self.bat_bar.set(None, LINE)
+    def on_time(self, t):
+        if t[:5] != self.now[:5]:
+            self.dirty = True
+        self.now = t
+
+    def on_battery(self, b):
+        self.batt = b
+        self.dirty = True
+
+    def on_wifi(self, w):
+        self.net = w
+        self.dirty = True
+
+    def on_cell(self, c):
+        self.phone = c
+        self.dirty = True
+
+    # --- what the switches say -------------------------------------------------
+    def tiles(self):
+        """[(name, title, what it says, whether it is on)]."""
+        w, c = self.net or {}, self.phone or {}
+        wifi = switches.on("wifi")
+        said = {"connected": w.get("ssid") or "Connected", "joining": "Joining…", "no address": "Joining…",
+                "starting": "Starting…", "noconfig": "Not set up", "nodev": "Not there"}.get(w.get("state"), "On") if wifi else "Off"
+        cell = switches.on("cell")
+        if not cell:
+            phone = "Off"
+        elif c.get("error"):
+            phone = "Not possible"
+        elif c.get("radio") == "online":
+            phone = c.get("net") or ("Connected" if c.get("reg") == "registered" else "No service")
         else:
-            self.bat_main.set("%d%%" % cap, FG)
-            st = b["status"] or ""
-            self.bat_status.set(st, GOOD if st == "Charging" else DIM)
-            self.bat_bar.set(cap / 100, color)
-        parts = []
-        if b["volts"] is not None:
-            parts.append("%.2fV" % b["volts"])
-        if b["milliamps"] is not None:
-            parts.append("%+.0fmA" % b["milliamps"])
-        if b["celsius"] is not None:
-            parts.append("%.1fC" % b["celsius"])
-        self.bat_detail.set("   ".join(parts), DIM)
-        self.dirty = True
+            phone = "Starting…"
+        gps = switches.on("gps")
+        shell = self.ctx.shell
+        light = "light" in shell.apps and bool(shell.flag("light", "doing"))
+        return (("wifi", "Wi-Fi", said, wifi), ("cell", "Cellular", phone, cell),
+                ("gps", "Location", "When needed" if gps else "Off", gps), ("light", "Light", "On" if light else "Off", light))
 
-    def wifi(self, w):
-        state = w["state"]
-        self.sw["wifi"].set(switches.on("wifi"))
-        labels = {"off": ("Off", DIM), "nodev": ("No Wi-Fi", BAD), "noconfig": ("Not set", WARN),
-                  "joining": ("Joining...", WARN), "starting": ("Starting", DIM),
-                  "connected": ("Connected", GOOD), "no address": ("DHCP...", WARN)}
-        text, color = labels.get(state, (state, WARN))
-        self.wifi_state.set(text if state != "off" else "", color)
-        self.wifi_ssid.set(w["ssid"] or (text if state != "connected" else "Wi-Fi"), FG if w["ssid"] else DIM)
-        dbm = w["dbm"]
-        if dbm is None:
-            self.wifi_bar.set(None, LINE)
-        else:
-            q = (dbm + 90) / 50
-            self.wifi_bar.set(q, GOOD if q > 0.5 else (WARN if q > 0.2 else BAD))
-        parts = [p for p in (w["ip"], ("%d dBm" % dbm) if dbm is not None else None, w["bitrate"]) if p]
-        self.wifi_detail.set("  ".join(parts), DIM)
-        self.dirty = True
+    def tick(self):
+        if not self.dirty:
+            return False
+        self.dirty = False
+        fb, p, t = self.fb, look.picture(), self.now
+        ink, soft = p.ink, p.soft
+        field = mix(p.sheet, ink, 0.09)
+        fb.fill(p.sheet)
+        if t[0] >= 2025:
+            letters.draw(fb, "title", "%02d:%02d" % t[3:5], M + 6, 92, ink)
+            letters.draw(fb, "text", "%s, %d %s" % (DAYS[t[6]], t[2], MONTHS[t[1] - 1]), M + 6, 146, soft)
+        b = self.batt or {}
+        if b.get("capacity") is not None:
+            letters.draw(fb, "title", "%d %%" % b["capacity"], W - M - 6, 92, ink, "right")
+            say = "Charging" if b["status"] == "Charging" else "Full" if b["status"] == "Full" else "Battery"
+            letters.draw(fb, "text", say, W - M - 6, 146, GOOD if say == "Charging" else soft, "right")
+        for i, (name, title, say, on) in enumerate(self.tiles()):
+            x, y = self.tile_at(i)
+            fb.rrect(x, y, TW, TH, 44, p.tint if on else field)
+            letters.draw(fb, "list", title, x + 32, y + 68, 0xFFFFFF if on else ink)
+            letters.draw(fb, "label", letters.fit("label", say, TW - 56), x + 32, y + 112, mix(p.tint, 0xFFFFFF, 0.78) if on else soft)
+        for i, (key, title) in enumerate(BARS):
+            y = BARS_Y + i * (BAR_H + G)
+            v = settings.get(key)
+            w = W - 2 * M
+            fb.rrect(M, y, w, BAR_H, 44, field)
+            n = int(w * v / 100)
+            if n > 0:
+                fill = mix(p.tint, 0xFFFFFF, 0.25) if p.dark else p.tint
+                fb.rrect(M, y, max(n, 88), BAR_H, 44, fill)
+                if n < 88:              # (narrower than its round ends)
+                    fb.rect(M + max(n, 44), y, 88 - max(n, 44), BAR_H, field)
+            over = n > 200
+            letters.draw(fb, "text", title, M + 32 if over else M + max(n, 88 if n else 0) + 24, y + 68, 0xFFFFFF if over else ink)
+            letters.draw(fb, "text", "%d %%" % v if v else "Off", W - M - 32, y + 68, 0xFFFFFF if n > w - 40 else ink, "right")
+        for i, title in enumerate(("Settings", "Details")):
+            x = M + i * (TW + G)
+            fb.rrect(x, FOOT_Y, TW, 100, 50, field)
+            letters.draw(fb, "text", title, x + TW // 2, FOOT_Y + 62, ink, "center")
+        fb.rrect(W // 2 - 60, H - 34, 120, 8, 4, mix(p.sheet, ink, 0.25))
+        return True
 
-    def cell(self, c):
-        self.dirty = True
-        radio = c["radio"]
-        want = switches.on("cell")
-        self.sw["cell"].set(want)
-        self.cell_bar.set(*cell_strength(c))
-        if radio is None:
-            text = {"on": "Reading...", "booting": "Starting", "off": "Modem off"}.get(c["modem"], "No modem")
-            self.cell_net.set(text, DIM)
-            for label in (self.cell_state, self.cell_signal, self.cell_detail):
-                label.set("", DIM)
-            return
-        if radio == "online":
-            reg = c["reg"] or "?"
-            good = reg == "registered"
-            self.cell_net.set(c["net"] or (reg[0].upper() + reg[1:]), FG if good else WARN)
-            state = "Roaming" if c["roaming"] else "Connected" if good else "No service"
-            self.cell_state.set(state, GOOD if state == "Connected" else WARN)
-        else:
-            self.cell_net.set("Turning on..." if want else "Radio off" if radio == "low power" else "Radio: " + radio, DIM)
-            self.cell_state.set("", DIM)
-        parts = []
-        if c["tech"]:
-            parts.append(c["tech"] + (" B%d" % c["band"] if c["band"] else ""))
-        dbm = c["rsrp"] if c["rsrp"] is not None else c["rssi"]
-        if dbm is not None:
-            parts.append("%d dBm" % dbm)
-        if c["rsrq"] is not None:
-            parts.append("RSRQ %d" % c["rsrq"])
-        if c["snr"] is not None:
-            parts.append("SNR %.0f" % c["snr"])
-        if not parts:
-            parts.append("Modem calibrated" if c["calibrated"] else "Modem not calibrated")
-        if c.get("error"):
-            self.cell_signal.set(c["error"], BAD)
-        else:
-            self.cell_signal.set("  ".join(parts), FG if dbm is not None else DIM)
-        parts = [c["sim"]]
-        if c["cell"] is not None:
-            parts.append("cell %d" % c["cell"])
-        parts.append(c["data"] or "data off")
-        self.cell_detail.set("  ".join(parts), DIM)
+    def tile_at(self, i):
+        return M + i % 2 * (TW + G), TILES_Y + i // 2 * (TH + G)
 
-    def gps(self, g):
-        self.g = g
-        on = switches.on("gps")
-        self.sw["gps"].set(on)
-        self.dirty = True
+    # --- fingers -----------------------------------------------------------------
+    def slide(self, key, x):
+        s = settings.find(key)
+        v = min(100, max(0, (x - M) * 100 / (W - 2 * M)))
+        v = max(s.low, round(v / s.step) * s.step)
+        if v != settings.get(key):
+            settings.set(key, v)
+            self.dirty = True
+
+    def on_touch(self, touch):
+        x, y = touch.x, touch.y
+        if not touch.down or x is None or y is None:
+            g, self.grab = self.grab, None
+            return g is not None and g[1]
+        g = self.grab
         if g is None:
-            self.gps_state.set("No daemon", DIM)
-            self.gps_pos.set("", DIM)
-            self.gps_detail.set("", DIM)
-            self.gps_age.set("", DIM)
-            return
-        if not on:
-            g = {"state": "off"}
-        state = g.get("state") or "?"
-        if g.get("fix") and g.get("lat") is not None:
-            self.gps_state.set("Fix (%s sats)" % (g.get("sats_used") or "?"), GOOD)
-            lat, lon = g["lat"], g["lon"]
-            self.gps_pos.set("%.5f %s   %.5f %s" % (abs(lat), "N" if lat >= 0 else "S",
-                                                    abs(lon), "E" if lon >= 0 else "W"), FG)
-        else:
-            color = WARN if state in ("searching", "starting", "modem booting") else (DIM if state in ("off", "no ticket", "no modem") else BAD)
-            self.gps_state.set((state[0].upper() + state[1:]) if state else "?", color)
-            self.gps_pos.set("Waiting for satellites..." if on else "", DIM)
-        parts = []
-        if g.get("sats_seen") is not None:
-            parts.append("%d in view" % g["sats_seen"])
-        if g.get("acc") is not None:
-            parts.append("+/-%dm" % g["acc"])
-        if g.get("alt") is not None:
-            parts.append("%dm alt" % g["alt"])
-        self.gps_detail.set("   ".join(parts), DIM)
-        self._gps_age()
-
-    def _gps_age(self):
-        upd = self.g.get("updated") if self.g and self.sw["gps"].on else None
-        self.gps_age.set(("%ds ago" % max(0, int(time.time() - upd))) if upd else "", DIM)
-
-    def system(self, s):
-        self.sys_up.set("up   %s   load %s" % (fmt_uptime(s["uptime"]), s["load"] or "n/a"), FG)
-        if s["mem_free_mb"] is not None:
-            self.sys_ram = "ram  %d / %d MB free" % (s["mem_free_mb"], s["mem_total_mb"] or 0)
-        self.memory()
-
-    def heat(self, h):
-        t = h and h["chip"]
-        self.sys_heat = "" if t is None else "   chip %dC%s" % (t, " slowed" if h["throttled"] else "")
-        self.memory()
-
-    def memory(self):
-        self.sys_mem.set(self.sys_ram + self.sys_heat, WARN if "slowed" in self.sys_heat else FG)
-        self.dirty = True
-
-    def storage(self, st):
-        if st and st.get("mounted") and st.get("free_gb") is not None:
-            self.sys_disk.set("disk %.1f / %.1f GB free" % (st["free_gb"], st["total_gb"]), GOOD)
-        else:
-            self.sys_disk.set("disk /data not mounted", DIM)
-        self.dirty = True
-
-    def light(self, lux):
-        self.lux = lux
-        self._app_line()
-
-    def ui(self, u):
-        self.frame_ms = u["frame_ms"]
-        self._app_line()
-
-    def _app_line(self):
-        if self.lux is not None:
-            self.sys_app.set("als  %.1f lux   ui %d ms" % (self.lux, self.frame_ms), ACCENT)
-        else:
-            self.sys_app.set("ui   %d ms" % self.frame_ms, DIM)
-        self.dirty = True
-
-    def flip(self, name):
-        want = not self.sw[name].on
-        switches.set(name, want)
-        self.sw[name].set(want)
-        self.dirty = True
-        services.poke(name)
+            self.eat = False
+            i = (y - BARS_Y) // (BAR_H + G) if y >= BARS_Y else -1
+            key = BARS[i][0] if 0 <= i < len(BARS) and M <= x < W - M else None
+            self.grab = [key, False, x, y]
+            return False
+        if g[0] and not g[1] and abs(x - g[2]) > 12 and abs(x - g[2]) > abs(y - g[3]):
+            g[1] = self.eat = True
+        if g[1]:
+            self.slide(g[0], x)
+        return g[1]
 
     def on_tap(self, x, y):
-        if x is None or y is None:
+        if self.eat or x is None or y is None:
             return
-        if y < 88 and GEAR[0] - 10 <= x < GEAR[0] + GEAR[2] + 10:
-            self.ctx.open("settings")
-            return
-        for name, sw in self.sw.items():
-            if sw.hit(x, y):
-                self.flip(name)
+        for i, (name, _, _, on) in enumerate(self.tiles()):
+            tx, ty = self.tile_at(i)
+            if tx <= x < tx + TW and ty <= y < ty + TH:
+                haptic.click()
+                self.flip(name, not on)
                 return
-        if y >= H - 140:
+        for i, (key, _) in enumerate(BARS):
+            if 0 <= y - BARS_Y - i * (BAR_H + G) < BAR_H:
+                self.slide(key, x)
+                return
+        if FOOT_Y <= y < FOOT_Y + 100:
+            self.ctx.open("settings" if x < W // 2 else "details")
+        elif y > H - 80:
             self.ctx.back()
+
+    def flip(self, name, want):
+        shell = self.ctx.shell
+        self.dirty = True
+        if name != "light":
+            switches.set(name, want)
+            services.poke(name)
+        elif want:
+            self.ctx.open("light", on=True)
+        else:
+            shell.call("light", "rest")
+            shell.glance("light")

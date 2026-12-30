@@ -335,7 +335,7 @@ class Main(appkit.App):
         self._draw_top()
         self._draw_bottom()
         if self.state == "off":
-            self._message("Camera", "swipe here to start it")
+            self._message("Camera", "one moment")
         self._changed = True
 
     def _switches(self):

@@ -23,9 +23,9 @@ import time
 
 import fbdev
 
-SMALL, MID, LARGE = 76, 104, 132    # in the launcher: on the strip, in the dock, in the grid
+SMALL, DOCK = 76, 120       # in the list of all apps, at the bottom of the home screen
 DIMMED = 0x0A1020
-_done = {}          # (icon, colour, size, dim, the day if it shows it): FB
+_done = {}          # (icon, colour, size, dim, the day if it shows it, calm): FB
 _bad = set()        # icons that cannot be read
 
 
@@ -106,16 +106,49 @@ def changes(info):
     return any(line.startswith(("day ", "weekday ")) for line in (info.get("icon") or "").split("\n"))
 
 
-def _shape(fb, u, what, a):
+def _light(c):
+    return (((c >> 16) & 255) * 77 + ((c >> 8) & 255) * 151 + (c & 255) * 28) / 65280
+
+
+class _Tone:
+    """An icon in one colour and white. Light shapes are white and dark ones
+    the tile's colour, or the other way about if the icon is drawn dark on
+    light (the first shape on its tile says)."""
+
+    def __init__(self, icon, tint):
+        self.tint = tint
+        self.pale = self.turned = False
+        lines = [v for v in [v.split("#")[0].split() for v in icon.split("\n")] if v and v[0] != "glow"]
+        if len(lines) > 1 and lines[0][0] == "tile":
+            tile = _light(int(lines[0][1], 16))
+            first = [v for v in lines[1][1:] if len(v) == 6 and "." not in v]
+            self.pale = tile > 0.93             # a white tile stays a white one
+            self.turned = not self.pale and bool(first) and _light(int(first[0], 16)) < tile - 0.25
+
+    def __call__(self, c):
+        v = _light(c)
+        if self.turned:
+            v = 1 - v
+        return _mix(self.tint, 0xFFFFFF, max(0.0, min(0.96, (v - 0.28) * 1.5)))
+
+    def tile(self, c0, c1):
+        if self.pale:
+            return self(c0), self(c1)
+        return _mix(self.tint, 0xFFFFFF, 0.12), _mix(self.tint, 0, 0.08)
+
+
+def _shape(fb, u, what, a, tone=None):
     """One line of an icon; u pixels are one of its hundred units."""
     def n(i):
         return int(float(a[i]) * u)
 
     def color(i):
-        return int(a[i], 16)
+        c = int(a[i], 16)
+        return c if tone is None else tone(c)
 
     if what == "tile":
-        fb.gradient(0, 0, fb.width, fb.height, color(0), color(-1))
+        c = int(a[0], 16), int(a[-1], 16)
+        fb.gradient(0, 0, fb.width, fb.height, *(c if tone is None else tone.tile(*c)))
     elif what == "disc":
         fb.disc(n(0), n(1), n(2), color(3))
     elif what == "ring":
@@ -145,16 +178,21 @@ def _shape(fb, u, what, a):
         raise ValueError(what)
 
 
-def _render(icon, color, size, dim):
+def _render(icon, color, size, dim, tint=None):
     """The tile as an FB, black outside its round corners."""
     k = 4 if size < 100 else 3
     big = size * k
     fb = fbdev.FB(None, big, big)
-    fb.gradient(0, 0, big, big, _mix(color, 0xFFFFFF, 0.08), _mix(color, 0, 0.45))
+    tone = None
+    if tint is None:
+        fb.gradient(0, 0, big, big, _mix(color, 0xFFFFFF, 0.08), _mix(color, 0, 0.45))
+    else:
+        tone = _Tone(icon or "", tint)
+        fb.gradient(0, 0, big, big, *tone.tile(0, 0))
     for line in (icon or "").split("\n"):
         a = line.split("#")[0].split()
         if a:
-            _shape(fb, big / 100, a[0], a[1:])
+            _shape(fb, big / 100, a[0], a[1:], tone)
     if dim:
         fb.blend(0, 0, big, big, DIMMED, 190)
     r = radius(size) * k
@@ -173,27 +211,28 @@ def radius(size):
     return size * 9 // 40
 
 
-def tile(info, size, dim=False):
-    """The icon of an app (its manifest: title, color, icon), made once."""
+def tile(info, size, dim=False, tint=None):
+    """The icon of an app (its manifest: title, color, icon), made once. tint:
+    in this one colour and white."""
     icon = info.get("icon")
     if icon in _bad:
         icon = None
-    key = (icon, info["color"], size, dim, time.localtime()[:3] if icon and changes(info) else None)
+    key = (icon, info["color"], size, dim, time.localtime()[:3] if icon and changes(info) else None, tint)
     if key not in _done:
         try:
-            made = _render(icon, info["color"], size, dim)
+            made = _render(icon, info["color"], size, dim, tint)
         except (ValueError, IndexError, TypeError) as e:
             print("the icon of", info["title"], "cannot be read:", repr(e))
             _bad.add(icon)
-            return tile(info, size, dim)
+            return tile(info, size, dim, tint)
         if len(_done) >= 100:
             _done.clear()
         _done[key] = made
     return _done[key]
 
 
-def draw(fb, x, y, size, info, dim=False):
-    made = tile(info, size, dim)
+def draw(fb, x, y, size, info, dim=False, tint=None):
+    made = tile(info, size, dim, tint)
     # What is behind shows through the corners' soft edge: a hole, and the
     # tile's light added to it.
     fb.rrect(x, y, size, size, radius(size), 0)

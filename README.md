@@ -301,28 +301,51 @@ A shell and its apps. `main.py` only starts the shell.
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
 | `posture.py` | How the phone is held, for every app at once: the topics `side` and `motion` |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
-| `ui.py` | The system panes' palette and widgets |
+| `look.py` | The home screen's picture and what goes with it: colours, the light of the hour, glass, small pictures |
+| `letters.py` | Lettering in several faces and sizes, umlauts included (`fonts/`, made by `tools/letters/make.py`) |
+| `sheets.py` | What comes up on the home screen: an open app's menu, how the home screen looks |
+| `icons.py` | App icons, drawn from a few lines of text |
+| `pictures/` | The painted backgrounds, made by `tools/backgrounds/paint.py` |
+| `ui.py` | Palette and widgets of the older panes (Settings, Details) |
 | `sim.py` | Scripted fingers and buttons for `tools/sim.sh` |
 
 ### On the screen
 
-- Swipe sideways through the **strip** of panes; down for the status shade,
-  up for the launcher.
-- **Launcher**: tap an app to open it. Hold an app and drag it onto the
-  strip to make it a pane there, along the strip to move it, off the strip
-  to take it away. The change applies at once and is saved.
-- The four slots at the bottom of **Home** are filled there too: drag an app
-  onto the same four at the bottom of the launcher. It takes the place of the
-  one that was there; two that are in the slots change places; dragged out, one
-  leaves its slot empty. A tap on an empty slot opens the launcher.
-- An app that is not on the strip opens in front of it and is gone again
-  after a sideways swipe or Home.
+There is one place, the **home screen**, and the Home button always leads there.
+From top to bottom: the clock, the open apps as small pictures, and four apps
+to have at hand.
+
+| On the home screen | |
+|---|---|
+| Tap an open app, or one of the four | it opens |
+| Open app: throw it upwards | it is closed |
+| Open app: hold it | what happens when it is left (below), close it, keep it open |
+| One of the four: hold it | pick it up: put it on another place, or let go above to take it away |
+| The clock or the picture: hold it | clock, place, picture, light, icons |
+| Swipe up from the bottom | **all apps** from A to Z, games among them. Hold one there to put it on one of the four |
+| Swipe down | the **status shade** |
+
+In an app every touch belongs to the app; nothing is swiped away by accident.
+Home leads out of it, and pressed twice, to the app that was used before.
+
+An app that is left **pauses** and stays open. One that can do its work out of
+sight (Light, Sound while it records, Webcam) **keeps working**, and its small
+picture says so. Each can be set to keep working, to pause or to be **closed**
+when it is left. Of the paused ones the oldest is closed when there are more
+than eight, except those set to stay open.
+
+The clock has six styles (digits, thin, serif, tall, hands, words) and three
+places. The picture is one of five painted places (lake, mountain, coast,
+meadow, forest) in the light of the hour, dawn, day, dusk or night, or a photo
+of one's own. Icons are colourful, or calm: in the colour of the picture. The
+line under the date is there only when there is something to say: the next
+event of the calendar, or a battery that is nearly empty. All of it is in
+Settings, Home Screen, too.
 
 The apps:
 
-- **Rear LED** (`light`): dual/cool/warm/SOS light, haptic click and buzz.
+- **Light** (`light`): dual/cool/warm/SOS light, haptic click and buzz.
   Volume sets the brightness. The LED stays on with the display off.
-- **Home** (`home`): clock, battery, Wi-Fi, GPS, a dock of four apps of your choice.
 - **Graphics** (`graphics`): cube, plasma, sparks at 30 fps. Volume changes
   the mode.
 - **Sound** (`sound`): synth pads, chord, melody, waveform scope;
@@ -336,7 +359,7 @@ The apps:
   (the earth's: 25 to 65 uT), or that a magnet is near.
 - **Arcade** (`arcade`): the installed games, with live previews and best
   scores (kept on `/data`). A running game takes the whole screen; Home
-  pauses it. Music and effects play at the system volume: ten steps of 3 dB,
+  pauses it and leads out. A game can be opened from the list of all apps too. Music and effects play at the system volume: ten steps of 3 dB,
   down to off. The games are packages, see below.
 - **Calendar** (`calendar`, a package): today's date and weekday, large, a
   month to swipe, a year, and events of its own; `apps/calendar/README.md`
@@ -373,7 +396,7 @@ The apps:
     hand. A tap on a name makes it automatic again.
   - The picture at the bottom left opens Photos at the last one.
   - The camera runs only while the pane is in front.
-- **Photos** (`photos`, from the launcher or Camera): the saved photos by day.
+- **Photos** (`photos`): the saved photos by day.
   - A tap opens one. Swipe for the next, pinch or tap twice to zoom, pull it
     down to go back, tap to hide the bars.
   - Below a photo: a heart, what is known about it (time, size, exposure,
@@ -382,16 +405,17 @@ The apps:
     the top shows only those with one.
   - Previews are kept in `/data/var/thumbs` (490 kB a photo, made when they
     are missing), hearts in `/data/var/photos.json`.
-- **Status** (`shade`, top edge): battery, Wi-Fi, cellular, GPS, memory, storage,
-  ambient light. Wi-Fi, the cellular radio and GPS have a switch each
-  (`switches.py`): Wi-Fi and GPS stay off over a restart, the radio is off
-  after every start.
-- **Settings** (`settings`; from the launcher or the button in the status
-  shade): power and battery, display and sound, connections, about the phone.
+- **Status** (`shade`, pulled down on the home screen): switches for Wi-Fi, the
+  cellular radio, location and the light, sliders for brightness and volume.
+  Wi-Fi and GPS stay off over a restart, the radio is off after every start
+  (`switches.py`).
+- **Details** (`details`): battery, Wi-Fi, cellular, GPS, memory, storage and
+  ambient light in figures.
+- **Settings** (`settings`): power and battery, display and sound, the home
+  screen, connections, about the phone.
   The search field finds a setting by its name, by words that mean the same
   (`standby`, `wlan`) and with a typing mistake in it, and the setting can be
   changed right there in the list.
-- **Apps** (`launcher`, bottom edge).
 
 ### Buttons
 
@@ -401,7 +425,7 @@ default:
 | Button | System | The app may take it | Default |
 |---|---|---|---|
 | Power | a press: sleep and wake; held 2 s: clean power-off | never | |
-| Home | held 0.7 s: the home pane, from anywhere | a press | closes an edge pane; else the home pane; from there the launcher |
+| Home | held 0.7 s: the home screen, from anywhere | a press | the home screen; twice: the app used before |
 | Volume | | yes (LED brightness, shutter, ...) | the system volume, 0 to 100 % |
 | Mute switch | | yes | none; its position is the `mute` topic |
 
@@ -443,30 +467,29 @@ tools/app.sh install pyramid@1.0.0   # a release: nothing to build
 
 ### Layout
 
-Which app is where. Built in (`DEFAULT_LAYOUT` in `shell.py`):
+What the home screen keeps about the apps. Built in (`DEFAULT_LAYOUT` in `shell.py`):
 
 ```json
-{"strip": ["light", "home", "compass", "graphics", "sound", "arcade", "fractals", "camera"],
- "start": "home", "top": "shade", "bottom": "launcher",
- "dock": ["light", "shade", "graphics", "arcade"], "loaded": 4}
+{"dock": ["camera", "photos", "calendar", "arcade"],
+ "leave": {}, "locked": [], "loaded": 8, "seen": false}
 ```
 
-- `/data/var/layout.json` replaces any of these keys, e.g.
-  `{"strip": ["home", "camera", "arcade"]}`. The launcher writes it. After
-  editing it by hand, tell the shell; no restart is needed:
+- `/data/var/layout.json` replaces any of these keys. The home screen writes
+  it. After editing it by hand, tell the shell; no restart is needed:
 
 ```sh
 tools/shell.sh 'echo "shell reload" > /run/bus'
 ```
 
-- `start`: the pane shown first, and where Home leads.
-- `top`, `bottom`: the apps of the two edges; `null` for none. The launcher
-  stays in reach without an edge: Home on the home pane opens it.
-- `dock`: the four at the bottom of the home pane; `null` for an empty slot.
-- `loaded`: how many apps stay loaded besides the one in front. The ones
-  longest out of sight are unloaded; one with a game in progress or the LED
-  lit is not.
-- Unknown apps are left out; an empty strip falls back to the built-in one.
+- `dock`: the four at the bottom; `null` for an empty place.
+- `leave`: `{"light": "pause"}`: what happens to an app when it is left, where it
+  is not as usual: `work`, `pause` or `close`.
+- `locked`: apps that are never closed to make room.
+- `loaded`: how many paused apps stay open besides the one in front. One with a
+  game in progress or at work out of sight does not count.
+- `seen`: whether all apps have been found once; until then home says how.
+- Unknown apps are left out. How the home screen looks is in the settings
+  (`home.*`).
 
 ### Messages
 
@@ -488,11 +511,11 @@ value, so an app loaded late knows at once where things stand.
 | `layout` | the layout in use | shell |
 | `setting/KEY` | a setting's value, e.g. `setting/power.dim` | `settings.py` |
 | `photo` | path of a photo just taken (an event, not kept) | camera |
-| `shell` | `reload`, `home`, `back`, `open NAME` | you |
+| `shell` | `reload`, `home`, `back`, `open NAME`, `close NAME` | you |
 
 - A service reads only while somebody subscribes, and an app's
   subscriptions are on only while its pane is on the screen. So GPS tracks
-  while the home pane or the shade is up, and for two minutes after. An app
+  while Details is up, and for two minutes after. An app
   that keeps the phone awake (`ctx.stay_awake`) hears its background
   subscriptions with the display dark too.
 - The motion sensors are shared: any number of apps hear `side` and `motion`.
@@ -509,7 +532,8 @@ tools/shell.sh 'echo "shell open camera" > /run/bus'
 
 For an app that installs by itself see `docs/games.md`. One that belongs to
 the system is a module in `system/apps/` with a manifest line and a class
-`Main`, and its icon as a small drawing (`system/icons.py`); it shows up in the launcher after `shell reload` (or a deploy).
+`Main`, and its icon as a small drawing (`system/icons.py`); it shows up among all apps
+after `shell reload` (or a deploy).
 
 ```python
 # system/apps/hello.py
@@ -532,7 +556,7 @@ class Main(appkit.App):
         self.dirty = True                # show it
 
     def on_tap(self, x, y):
-        self.ctx.open("camera")          # another app, on the strip or not
+        self.ctx.open("camera")          # another app; ctx.back() returns
 
     def on_button(self, name, kind):     # home, vol_up, vol_down, mute
         if name == "vol_up" and kind == "press":
@@ -540,14 +564,17 @@ class Main(appkit.App):
             return True                  # taken: the volume stays as it is
 ```
 
-- `enter()` and `leave()`: the pane came to the front, or left it (swiped
-  away, covered by an edge pane, display off). Hardware belongs between the
+- `enter()` and `leave()`: the pane came to the front, or left it (Home,
+  another app, display off). Hardware belongs between the
   two.
 - `tick()` draws and returns True if the pane changed; `wait_ms()` says
   when the next one is due (None: when something happens). A pane that
   stands still costs nothing.
-- `fullscreen`: every touch is the app's, no swipes. `on_touch(touch)`
-  returning True keeps one touch. `ctx.stay_awake()` forbids the suspend.
+- Every touch is the app's: `on_touch(touch)` hears all fingers, `on_tap(x, y)`
+  a tap. `ctx.stay_awake()` forbids the suspend.
+- `works = True`: the app can go on working out of sight. `doing` says what it does
+  at the moment (`"Recording"`), and `rest()` stops it when its user has set
+  it to pause.
 - `busy`: True while something goes on that needs no finger (a game); the
   display then stays on longer. `import settings` and
   `settings.get("power.dim")` read a setting; a new one is an entry in

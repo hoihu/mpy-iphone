@@ -125,8 +125,8 @@ if os.path.exists(d + "/icon.txt"):
                         "N" if re.fullmatch(r"-?\d+(\.\d+)?", v) else "-" for k, v in enumerate(a[1:]))
         if not re.fullmatch(form.replace("+", "(NN)*"), kinds):
             bad.append("icon.txt: line %d: %s" % (i, line.strip()))
-elif info.get("kind") == "app":
-    bad.append("no icon.txt, its icon in the launcher (system/icons.py)")
+else:
+    bad.append("no icon.txt, its icon (system/icons.py)")
 
 for b in bad:
     print("apps/%s: %s" % (name, b), file=sys.stderr)

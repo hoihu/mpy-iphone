@@ -35,7 +35,7 @@ tools/app.sh install comet@0.1.0       # from there, nothing to build
 |---|---|
 | `name` | the directory's name: small letters, not a module of the system |
 | `title`, `tag`, `color` | for its card, and for the icon of an app that brings none; scores are kept by `title` |
-| `kind` | `game`: in the Arcade. `app`: in the launcher |
+| `kind` | `game`: in the Arcade, and among all apps. `app`: among all apps |
 | `version` | three numbers; raise it before a release |
 | `api` | what it was written for: `API` in `system/packages.py` |
 | `cpu` | how fast the CPUs may have to run while it is played: `low` (600 MHz), `medium` (840), `high` (1128), `full` (1392, the default). `medium` can go on for ever; `full` with both CPUs busy gets too hot within a minute and is then slowed down (`system/heat.py`). Try the lowest that stays smooth. Needs `api` 2 |
@@ -102,8 +102,8 @@ arithmetic (`src/`, `build.sh`, and `package.sh` that puts it into the package).
 
 ### An icon
 
-Every app brings one: `icon.txt`, a drawing in a few lines on a square of
-100 x 100. It is sharp at every size, and the launcher shows it without loading
+Every app and game brings one: `icon.txt`, a drawing in a few lines on a square of
+100 x 100. It is sharp at every size, and it is shown without loading
 the app.
 
 ```
@@ -116,8 +116,9 @@ disc 50 43 18 1B2338
 There are also `ring`, `arc`, `box`, `poly` and `glow`, and `day` and `weekday`,
 which write today's date (`apps/calendar`), see `system/icons.py`.
 One white shape on a bright gradient, between 20 and 80, goes with the others.
+With calm icons (a setting) all of it is drawn in one colour and white.
 The system rounds the corners. `tools/app.sh build` checks the file; without one
-the launcher shows a tile in the app's `color` with its initial.
+it is a tile in the app's `color` with its initial.
 
 ### What the phone tells
 

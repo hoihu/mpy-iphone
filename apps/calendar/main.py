@@ -206,10 +206,6 @@ class Main(appkit.App):
     def keep(self):
         return isinstance(self.page, Editor)
 
-    @property
-    def dots(self):
-        return self.page is None
-
     def preview(self):
         self.arrive()
         self.tick()
@@ -303,7 +299,7 @@ class Main(appkit.App):
         for h, kind, what, e in items:
             self.items.append((y, h, kind, what, e))
             y += h
-        self.length = y + 40        # (the page dots are down there)
+        self.length = y + 40        # (not into the corner)
         if top:
             self.scroll = self.speed = 0.0
         self.scroll = min(self.scroll, float(self.depth))

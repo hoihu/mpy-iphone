@@ -1,11 +1,11 @@
-# The Rear LED & Haptics app. Controls the real rear True Tone dual-LED
-# flashlight (TI LM3564 @ 0x63) with Dual White, Cool, Warm, and SOS
+# The Light app: the lamp at the back, a True Tone dual LED
+# (TI LM3564 @ 0x63) with Dual White, Cool, Warm, and SOS
 # Morse-code strobe modes, plus the TI DRV2604 LRA haptic vibrator.
 #
-# The LED stays on when the pane is left and when the display goes off; lit,
-# it keeps the phone from suspending and the app from being unloaded. The
-# volume buttons set its brightness.
-APP = {"title": "Rear LED", "color": 0xFFB020, "cpu": "low"}
+# The LED stays on when the app is left and when the display goes off, unless
+# its user has said otherwise on the home screen; lit, it keeps the phone from
+# suspending and the app from being closed. The volume buttons set its brightness.
+APP = {"title": "Light", "color": 0xFFB020, "cpu": "low"}
 ICON = """
 tile FFCB3D F07A00
 line 5 FFF3C4 50 30 50 17
@@ -62,16 +62,26 @@ class Main(appkit.App):
         self._haptic_rects = []
         self._toggle_rect = (MARGIN + 80, 180, W - 2 * (MARGIN + 80), 380)
 
+    works = True
+
     @property
-    def dots(self):
-        return not self.on      # lit: nothing but the light's own controls
+    def doing(self):
+        return "Light on" if self.on else None
 
     @property
     def keep(self):
         return self.on
 
+    def rest(self):
+        self.shutdown()
+
     def open(self):
         self.draw_chrome()
+
+    def enter(self):
+        if self.args.get("on"):     # from the status shade
+            self.set_on(True)
+        self.dirty = True
 
     def close(self):
         self.shutdown()
@@ -85,8 +95,7 @@ class Main(appkit.App):
     def draw_chrome(self):
         fb = self.fb
         fb.gradient(0, 0, W, H, BG_TOP, BG_BOT)
-        fb.rect(0, 0, W, 3, WARN)
-        fb.text("Rear LED & Haptics", MARGIN, 28, FG, 1, None, "sans_lg")
+        fb.text("Light", MARGIN, 28, FG, 1, None, "sans_lg")
         self._draw_level_badge()
         self._draw_toggle()
 
@@ -109,7 +118,7 @@ class Main(appkit.App):
 
         # Haptic motor controls (DRV2604 @ i2c-1 0x5a)
         hy = 870
-        fb.text("HAPTIC (DRV2604)", MARGIN + 6, hy, DIM, 1, None, "sans")
+        fb.text("VIBRATION", MARGIN + 6, hy, DIM, 1, None, "sans")
         hy += 44
         self._haptic_rects = [
             ("CLICK", MARGIN, hy, pw, 92, ACCENT),
@@ -121,7 +130,7 @@ class Main(appkit.App):
             tw2, th2 = fb.measure(name, "sans")
             fb.text(name, x + (w - tw2) // 2, y + (h - th2) // 2, FG, 1, None, "sans")
 
-        hint = "Vol +/-: LED brightness   Swipe -> status"
+        hint = "The volume buttons set the brightness"
         hw, _ = fb.measure(hint, "sans")
         fb.text(hint, (W - hw) // 2, H - 104, DIM, 1, None, "sans")
 
@@ -137,7 +146,7 @@ class Main(appkit.App):
         # Glowing indicator circle
         fb.rrect(tx + tw // 2 - 44, ty + 76, 88, 88, 44, BG_TOP if lit else accent)
         fb.rrect(tx + tw // 2 - 26, ty + 94, 52, 52, 26, accent if lit else BG_TOP)
-        lbl = "LED ON" if self.on else "LED OFF"
+        lbl = "ON" if self.on else "OFF"
         lw, _ = fb.measure(lbl, "sans_lg")
         fb.text(lbl, tx + (tw - lw) // 2, ty + 208, fg, 1, None, "sans_lg")
         sub = "Mode: %s  (%d%%)" % (name, int(round(self.level * 100)))

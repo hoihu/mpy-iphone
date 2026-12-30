@@ -21,6 +21,7 @@ import json
 import os
 
 import bus
+import look
 import sysinfo
 
 FILES = ("/data/var/settings.json", "/run/settings.json")
@@ -71,6 +72,16 @@ class Choice(Setting):
         return str(v)
 
 
+class Picture(Choice):
+    """A choice, or the name of a photo of the album."""
+
+    def ok(self, v):
+        return super().ok(v) or isinstance(v, str) and v.endswith(".jpg") and "/" not in v
+
+    def show(self, v):
+        return "a photo" if v.endswith(".jpg") else super().show(v)
+
+
 class Slider(Setting):
     kind = "slider"
 
@@ -90,11 +101,43 @@ class Info(Setting):
         super().__init__(key, title, get=read, **more)
 
 
+ICONS = {       # as in icons.py
+    "power": """tile 5FE39B 158A4B
+box 20 34 54 34 9 FFFFFF
+box 77 44 6 14 3 FFFFFF
+box 26 40 30 22 4 2FB56C""",
+    "display": """tile FFCB4A F08A00
+disc 50 50 15 FFFFFF
+line 6 FFFFFF 50 20 50 27
+line 6 FFFFFF 50 73 50 80
+line 6 FFFFFF 20 50 27 50
+line 6 FFFFFF 73 50 80 50
+line 6 FFFFFF 29 29 34 34
+line 6 FFFFFF 66 66 71 71
+line 6 FFFFFF 29 71 34 66
+line 6 FFFFFF 66 34 71 29""",
+    "home": """tile FFB08A D9573A
+line 8 FFFFFF 22 49 50 24 78 49
+poly FFFFFF 50 24 78 49 22 49
+box 28 44 44 34 5 FFFFFF
+box 43 57 14 21 3 E2694A""",
+    "net": """tile 7CC8FF 1F6FD6
+disc 50 72 6 FFFFFF
+arc 50 72 24 7 225 315 FFFFFF
+arc 50 72 42 7 225 315 FFFFFF
+arc 50 72 60 7 225 315 FFFFFF""",
+    "about": """tile C4AEFF 6A45D8
+disc 50 29 7 FFFFFF
+box 44 42 12 36 6 FFFFFF""",
+}
+
+
 class Section:
     """A page of its own: what it is about, and its groups of settings."""
 
     def __init__(self, key, title, color, about, *groups):
         self.key, self.title, self.color, self.about = key, title, color, about
+        self.icon = ICONS.get(key)
         self.groups = groups            # (heading, setting, setting, ...)
         for g in groups:
             for s in g[1:]:
@@ -210,6 +253,23 @@ SECTIONS = (
              Slider("sound.volume", "Volume", 50, 0, 100, 10,
                     help="the buttons at the side set it too",
                     words="loud quiet speaker music mute silent audio"))),
+    Section("home", "Home Screen", 0xF08A5D, "Clock, picture, light, icons",
+            ("CLOCK",
+             Choice("home.clock", "Style", "digits", look.CLOCKS,
+                    words="time clock face font watch analog digital style"),
+             Choice("home.clock_at", "Place", "left", look.SPOTS,
+                    words="position clock top bottom left center")),
+            ("PICTURE",
+             Picture("home.picture", "Picture", "lake", look.PLACES,
+                    help="or a photo: hold the home screen, tap Photo",
+                    words="background wallpaper photo image nature painting"),
+             Choice("home.light", "Light", "auto", (("auto", "as outside"),) + tuple([(v, v[0].upper() + v[1:]) for v in look.LIGHTS]),
+                    help="the painted pictures follow the hour of the day",
+                    words="background wallpaper day night dusk dawn dark bright")),
+            ("ICONS",
+             Choice("home.icons", "Colours", "colour", (("colour", "Colourful"), ("calm", "Calm")),
+                    help="calm: in the colours of the picture",
+                    words="icons apps theme color monochrome tint"))),
     Section("net", "Connections", 0x4FB3FF, "Wi-Fi, cellular, GPS",
             ("RADIOS",
              Switch("net.wifi", "Wi-Fi", True, words="wlan wireless internet network radio", **_switch("wifi")),

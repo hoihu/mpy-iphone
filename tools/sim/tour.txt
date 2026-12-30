@@ -1,41 +1,81 @@
-# A walk through every pane: tools/sim.sh tools/sim/tour.txt
-wait 300
-shot 01-home
-swipe right          # to the pane on the left
-wait 300
-shot 02-light
-swipe left
-swipe left
-wait 400
-shot 03-compass      # (no sensors here)
-swipe left
-wait 400
-shot 04-graphics
-swipe left
-wait 300
-shot 05-sound
-swipe left
+# A walk through all there is to see: tools/sim.sh tools/sim/tour.txt
 wait 500
-shot 06-arcade
-swipe left
-wait 800
-shot 07-fractals
-drag 600 50 150 50   # above the picture: a touch on it is the fractal's
-wait 1500
-shot 08-camera
-key home             # back to the home pane
-wait 400
+shot 01-home
 swipe down
+wait 500
+shot 02-status
+tap 550 1000         # Details
+wait 500
+shot 03-details
+key home
+wait 500
+drag 375 1000 375 300
+wait 500
+shot 04-all-apps
+drag 375 1000 375 300
+wait 1000
+shot 05-all-apps-end
+key home
 wait 400
-shot 09-shade
-swipe up
+pub shell "open light"
+wait 500
+shot 06-light
+tap 375 370          # on: it goes on when it is left
+key home
+wait 500
+pub shell "open compass"
+wait 500
+shot 07-compass      # (no sensors here)
+key home
+wait 500
+pub shell "open graphics"
+wait 700
+shot 08-graphics
+pub shell "open sound"
+wait 700
+shot 09-sound
+key home
+wait 700
+shot 10-open-apps
+drag 200 700 600 700 100
+wait 700
+down 200 700         # hold an open app
+wait 800
+shot 11-menu
+up
+tap 375 100
 wait 300
-swipe up
-wait 400
-shot 10-launcher
+drag 200 700 200 250 120     # thrown away
+wait 800
+shot 12-one-less
+pub shell "open settings"
+wait 500
+shot 13-settings
 pub shell "open photos"
 wait 500
-shot 11-photos
+shot 14-photos
+pub shell "open camera"
+wait 700
+shot 15-camera
+pub shell "open calendar"
+wait 500
+shot 16-calendar
+pub shell "open arcade"
+wait 1200
+shot 17-arcade
 key home
-wait 300
-shot 12-home-again
+wait 700
+down 375 420         # hold the picture
+wait 1500
+shot 18-editor
+up
+tap 200 1040         # the mountain
+wait 400
+tap 380 1120         # by day
+wait 400
+tap 530 1250         # calm icons
+wait 400
+shot 19-changed
+key home
+wait 400
+shot 20-home-again

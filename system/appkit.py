@@ -29,18 +29,24 @@
 # The manifest is one line, a literal the shell can read without importing
 # the module: title, color (the app's own, and of its icon if it brings none), cpu (how fast the CPUs may
 # have to run: "low", "medium", "high" or "full", see heat.py), system=True
-# for the panes of the screen's edges, which the launcher does not list, and
-# quick=True for an app that opens so fast that it is loaded before it slides
-# in: self.args are there for preview() already. ICON, on the very next line,
-# is what the launcher shows: a drawing in a few lines, see icons.py.
+# for the panes at the home screen's edges, which are not listed among all apps, and
+# quick=True for an app that opens so fast that it is loaded before it grows
+# into view: self.args are there for preview() already. ICON, on the very next line,
+# is what the home screen shows: a drawing in a few lines, see icons.py.
 #
 # The life of an app:
 #   open()    once, after loading: draw what never changes, subscribe
 #   enter()   its pane is in front and lit
 #   tick()    draw; True if the pane changed. wait_ms() says when to tick again
-#   leave()   swiped away, covered by an edge pane, display off: stop hardware
-#   close()   unloaded (removed from the strip, or to make room): let go of
-#             everything
+#   leave()   left by the Home button, covered by an edge pane, display off:
+#             stop hardware
+#   rest()    left for good, and its user wants it to pause then: stop what it
+#             does out of sight too (App.doing)
+#   close()   closed (thrown away on the home screen, or to make room): let go
+#             of everything
+#
+# In front, every touch is the app's: there are no swipes that lead elsewhere.
+# The Home button does, and ctx.back().
 #
 # An exception in any of them puts an error pane in the app's place; the
 # other apps and the shell go on.
@@ -56,8 +62,11 @@ W, H = 750, 1334
 class App:
     # What the shell asks before it decides for itself. Each may be a plain
     # attribute or a property.
-    fullscreen = False   # every touch is the app's: no swipes, no edge panes, no page dots
-    dots = True          # the page dots are drawn over the pane
+    fullscreen = False   # (home and the panes of its edges:) no edge pane is to be pulled in now
+    works = False        # it can go on working out of sight. What happens when it is left is its
+                         # user's to say, on its picture on the home screen: work on, pause, close
+    doing = None         # what it does out of sight at the moment, in a word or two ("Recording")
+    card = None          # what its picture on the home screen is called, if not by its title
     steady = False       # frames come on the app's own clock (a running game):
                          # input alone asks for no frame
     keep = False         # holds something worth keeping: not unloaded to make room
@@ -84,6 +93,9 @@ class App:
 
     def close(self):
         pass
+
+    def rest(self):
+        """Left, and to pause: stop what goes on out of sight (doing)."""
 
     def spare(self):
         """Memory is short: let go of what can be made again."""
@@ -119,14 +131,14 @@ class App:
     def on_touch(self, touch):
         """Every change of the fingers on the glass: touch.points is
         {slot: [x, y]}, touch.down, touch.x and touch.y are the first finger.
-        Return True to keep the touch: the shell then reads no swipe from it
-        (taps still arrive)."""
+        Return True to keep the touch (taps still arrive). It matters only on
+        the home screen, where the shell pulls panes in from the edges."""
         return False
 
     def on_button(self, name, kind):
         """A button: name is home, vol_up, vol_down or mute, kind is press,
         release or long. Return True if the app took it; otherwise the
-        default runs (Home: the home pane, Volume: the system volume).
+        default runs (Home: the home screen, Volume: the system volume).
         Power, and Home held long, never get here."""
         return False
 
@@ -195,7 +207,8 @@ class Context:
         self.shell.later(self.shell.open, name, args)
 
     def back(self):
-        """Leave: an edge pane closes, an app opened from elsewhere goes back."""
+        """Leave: an edge pane closes; an app goes back to the one that opened
+        it, or home."""
         self.shell.later(self.shell.back)
 
     def cpu(self, level=None):
@@ -216,8 +229,8 @@ class Context:
         return self.shell.layout
 
     def set_layout(self, **changes):
-        """Change the layout (strip=[...], dock=[...], start=..., top=..., bottom=...),
-        apply it and save it."""
+        """Change the layout (dock=[...], leave={...}, see shell.py), apply it
+        and save it."""
         self.shell.later(self.shell.set_layout, changes)
 
 
@@ -258,11 +271,20 @@ def _until_quotes(f):
     return "".join(out)
 
 
+def spoken(title):
+    """A game's title as it is written elsewhere: LOST PYRAMID, Lost Pyramid."""
+    if title != title.upper():
+        return title
+    return " ".join([w[:1] + w[1:].lower() for w in title.split(" ")])
+
+
 def installed():
     """{name: manifest} of the modules in apps/ that have a manifest, and of
-    the packages that are apps. The system's own come first."""
+    the packages. A game's says "via": the app that runs it."""
     out = {}
     packages.scan()
+    for p in packages.installed("game"):
+        out[p.name] = {"title": spoken(p.title), "color": p.color, "icon": p.info.get("icon"), "via": "arcade"}
     for p in packages.installed("app"):
         out[p.name] = {"title": p.title, "color": p.color, "icon": p.info.get("icon"), "package": p,
                        "cpu": p.info.get("cpu", heat.DEFAULT)}

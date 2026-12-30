@@ -9,11 +9,11 @@
 # A game may be a program of its own that draws on the screen by itself
 # (`external`): while it plays, this app draws nothing and only talks to it.
 #
-# While a game runs, the app is fullscreen: every touch is the game's (no
-# swipes to other panes), and frames reach the screen through present(),
-# which applies the screen shake. The pause button (top right) or Home
-# pauses; from there QUIT leads back to the menu and Home out of the app.
-# The music plays at the system volume.
+# While a game runs, every touch is the game's, and frames reach the screen
+# through present(), which applies the screen shake. The pause button (top
+# right) pauses, and so does Home, which leads out of the app; QUIT leads back
+# to the menu. ctx.open("arcade", game=NAME) starts a game at once, or goes on
+# with it if it is the one that is paused. The music plays at the system volume.
 APP = {"title": "Arcade", "color": 0xFF2B8A}
 ICON = """
 tile FF5CA4 A0126E
@@ -44,7 +44,7 @@ DIM = 0x8A84A8
 CARD_X, CARD_W = 32, W - 64
 CARD_Y0, CARD_H, CARD_GAP = 206, 296, 18
 PREV_W, PREV_H = CARD_W - 28, 174
-FOOT = 60                   # below the last card: the page dots
+FOOT = 40                   # below the last card
 PAUSE = (W - 62, 62, 40)    # pause button: centre and radius
 
 # Frames cost power: a core that is busy two thirds of the time runs at its
@@ -102,9 +102,9 @@ class Main(appkit.App):
 
     # ------------------------------------------------------------ the shell
     @property
-    def fullscreen(self):
-        """True while touches belong to the game, not to swipes between panes."""
-        return self.mode != "menu"
+    def card(self):
+        """The game, as the home screen calls its small picture."""
+        return appkit.spoken(self.current.title) if self.game is not None else None
 
     @property
     def steady(self):
@@ -183,6 +183,11 @@ class Main(appkit.App):
 
     def enter(self):
         self.poke()
+        want, self.args = self.args.get("game"), {}
+        if want and not (self.game is not None and self.current.name == want):
+            for p in self.games:
+                if p.name == want and not p.error:
+                    self.start(p)
 
     def close(self):
         self.leave()
@@ -224,13 +229,8 @@ class Main(appkit.App):
             return False
         dy = y - g[0]
         if not g[2]:
-            # the edges' panes keep their swipes: from the very top and
-            # bottom, and where the menu has no way to go
-            if abs(dy) < 12 or abs(dy) <= abs(touch.x - g[5]) or not CARD_Y0 - 60 < g[0] < H - 70:
+            if abs(dy) < 12 or abs(dy) <= abs(touch.x - g[5]):
                 return False
-            end = (dy > 0 and g[1] <= 0) or (dy < 0 and g[1] >= self.depth)
-            if end and time.ticks_diff(now, self.scrolled) > 700:
-                return False                # (but a hurried scroll that is at its end opens nothing)
             g[2] = True
         dt = time.ticks_diff(now, g[4])
         if dt > 0 and y != g[3]:
@@ -239,14 +239,6 @@ class Main(appkit.App):
         self.scroll = clamp(g[1] - dy, 0, self.depth)
         self.scrolled = now
         return True
-
-    def on_button(self, name, kind):
-        if name == "home" and self.mode == "play":
-            if kind == "press":
-                self.pause()            # the first Home pauses, the next leaves
-                self.kit.buzz.stop()
-            return True
-        return False
 
     def on_volume(self, v):
         """The system volume is that of music and effects: ten steps of
@@ -339,9 +331,10 @@ class Main(appkit.App):
             self.game.pause()
 
     def leave(self):
-        """The pane is left or the display goes off: pause a running game."""
+        """The app is left or the display goes off: pause a running game."""
         if self.mode == "play":
             self.pause()
+            self.tick()                 # so its picture on the home screen says that
         self.kit.buzz.stop()
         self.music()
         self.spare()

@@ -49,7 +49,6 @@ TOP = 116                   # the grid's bar
 HEAD = 76                   # a day's line
 FOOT = 70                   # room below the last row
 BAR_T, BAR_B = 112, 136     # the bars over a photo
-EDGE = 44                   # a touch from the screen's edge is the shell's (status, launcher)
 SLOP = 14
 HOLD_MS = 420
 UNDO_MS = 6000
@@ -157,10 +156,6 @@ class Main(appkit.App):
         self.album.scan()
         self.fill()
         self.subscribe("photo", self.on_photo)
-
-    @property
-    def dots(self):
-        return self.view is None and self.picked is None
 
     def preview(self):
         self.arrive()
@@ -475,12 +470,12 @@ class Main(appkit.App):
         if g is None:
             self.taken = abs(self.speed) > 80       # a finger that stops the grid opens nothing
             self.speed = 0.0
-            self.grab = [x, y, self.scroll, "shell" if y < EDGE or y > H - EDGE else None, y, now, now]
+            self.grab = [x, y, self.scroll, None, y, now, now]
             return self.taken
         dx, dy = x - g[0], y - g[1]
         if g[3] is None and max(abs(dx), abs(dy)) > SLOP:
             if abs(dx) > abs(dy) or not self.depth or (dy > 0 and self.scroll <= 0):
-                g[3] = "shell"
+                g[3] = "nothing"
             else:
                 g[3], g[1], g[2] = "scroll", y, self.scroll
                 self.taken = True

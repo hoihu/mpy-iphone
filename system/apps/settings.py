@@ -109,6 +109,8 @@ class Main(appkit.App):
                     rows.append(Row("heading", 62, g[0]))
                     for i, s in enumerate(items):
                         rows.append(self.row(s, False, i == len(items) - 1))
+            if self.page.key == "about":
+                rows.append(Row("emblem", 330))
         y = 0
         for r in rows:
             r.y = y
@@ -243,9 +245,19 @@ class Main(appkit.App):
         ui.text_center(self.fb, "Nothing found", y + 60, FG, "sans_lg")
         ui.text_center(self.fb, "Try another word", y + 122, DIM, "sans")
 
+    def draw_emblem(self, r, y):
+        """What all of it is made of: MicroPython's sign."""
+        fb, s, x = self.fb, 132, (W - 132) // 2
+        y += 70
+        fb.rrect(x, y, s, s, 16, FG)
+        for i, down in ((1, True), (2, False), (3, True)):      # three slits, from below or from above
+            fb.rrect(x + s * i // 4 - 5, y + 30 if down else y - 4, 10, s - 26, 4, BG)
+        fb.rrect(x + s * 7 // 8 - 5, y + s - 26, 14, 14, 3, ACCENT)
+        ui.text_center(fb, "Made with MicroPython, on Linux", y + s + 34, DIM, "sans")
+
     def draw_section(self, r, y):
         s, fb = r.item, self.fb
-        icons.draw(fb, CX - 2, y + 24, 76, {"title": s.title, "color": s.color})
+        icons.draw(fb, CX - 2, y + 24, 76, {"title": s.title, "color": s.color, "icon": s.icon})
         fb.text(s.title, CX + 98, y + 24, FG, 1, None, "sans")
         fb.text(s.about, CX + 98, y + 62, DIM, 1, None, "sans")
         self.chevron(CX + CW - 16, y + r.h // 2, 1, MUTED)

@@ -15,7 +15,7 @@
 #    "kind": "game", "version": "1.1.0", "api": 1, "color": "FFB43C",
 #    "cpu": "full", "sounds": ["tick", "paper"]}
 #
-# kind: "game" is started from the Arcade, "app" from the launcher.
+# kind: "game" is started from the Arcade or the list of all apps, an "app" from there.
 # api: the version of what the system offers that the package was written for.
 #   2: "cpu" and ctx.cpu()
 #   3: the topics "side" and "motion"; background subscriptions in the dark
