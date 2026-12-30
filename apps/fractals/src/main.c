@@ -21,6 +21,9 @@
 //   iteration limit is raised where that brings out more, then the edges are
 //   smoothed with three more points per pixel.
 //
+// - A flight keeps a picture of every doubling on its way in (the film). The way
+//   back out is made of these, at any speed, with nothing worked out (film_play).
+//
 // The threads do all that between the questions, too.
 #include <errno.h>
 #include <fcntl.h>
@@ -48,7 +51,8 @@ enum { FRAME, LABEL, PALETTE, PAUSE, END };
 
 typedef struct {            // main.py: ASK
     uint32_t magic, cmd;
-    uint32_t formula, julia, moving, shift, dissolve, size;
+    uint32_t formula, julia, moving, shift, dissolve;
+    uint32_t size;          // PALETTE: how many; FRAME: 1 keep a film, 2 play it, 0 neither
     double ar, ai, sig, cx, cy, zoom, budget;
     int32_t reneg, imneg;
     uint64_t re[LIMBS], im[LIMBS];
@@ -1103,6 +1107,167 @@ static void fade_start(void)
     fade_t0 = now();
 }
 
+// The film: what a flight showed on its way in, each picture half as wide as
+// the one before. All but the first and the last are kept at half the size: on the
+// way back they fly past.
+#define FILMED 128
+#define FILM_FULL 5
+typedef struct { uint32_t *p; plane_t v; double k; int half; } shot_t;
+static shot_t film[FILMED];
+static int film_n, film_played;
+static uint32_t *film_from, *film_to;
+
+static void film_drop(void)
+{
+    while (film_n)
+        free(film[--film_n].p);
+    film_played = 0;
+}
+
+static void do_halve(void *arg, int who)
+{
+    (void)arg; (void)who;
+    int w = W / 2;
+    for (int y; (y = atomic_fetch_add(&row, 16)) < H / 2;)
+        for (int k = y; k < y + 16 && k < H / 2; k++) {
+            const uint32_t *a = film_from + 2 * k * W, *b = a + W;
+            uint32_t *to = film_to + k * w;
+            for (int x = 0; x < w; x++)
+                to[x] = mean4(a[2 * x], a[2 * x + 1], b[2 * x], b[2 * x + 1]);
+        }
+}
+
+// The picture as it is now is the next one.
+static void film_add(int full)
+{
+    if (film_n == FILMED)
+        return;
+    shot_t *f = &film[film_n];
+    f->half = !full;
+    f->p = malloc((size_t)W * H * (full ? 4 : 1));
+    if (!f->p)
+        return;
+    if (full) {
+        show_to(f->p);
+    } else {
+        show_to(faded);         // (a fade in progress ends here: nobody sees that)
+        fade_t0 = -10;
+        film_from = faded;
+        film_to = f->p;
+        rows(do_halve);
+    }
+    f->v = view;
+    f->k = hypot(view.ar, view.ai);
+    film_n++;
+}
+
+static void film_keep(void)
+{
+    double k = hypot(view.ar, view.ai);
+    if (film_played || (film_n && k > film[film_n - 1].k * 1.001))
+        film_drop();            // not the same way in
+    if (!film_n || k <= film[film_n - 1].k * 0.5)
+        film_add(film_n < FILM_FULL);
+}
+
+static void film_view(view_t *q, const shot_t *f, const plane_t *v)
+{
+    view_of(q, f->p, v, &f->v);
+    if (!q->from || !f->half)
+        return;
+    q->w = q->stride = W / 2;
+    q->h = H / 2;
+    q->x = (q->x - 0.5) / 2; q->y = (q->y - 0.5) / 2;
+    q->xx /= 2; q->xy /= 2; q->yx /= 2; q->yy /= 2;
+    view_ready(q);
+}
+
+// two.b over two.a, its rim soft: a frame around it would be seen shrinking.
+static uint8_t film_part[4 * MAX_W];    // of 128, by column
+static double film_rim;                 // pixels until it is all there
+
+static double film_soft(double from_rim)
+{
+    double u = within(from_rim / film_rim, 1);
+    return u * u * (3 - 2 * u);
+}
+
+static void do_film(void *arg, int who)
+{
+    (void)arg; (void)who;
+    sampler_t s, t;
+    uint32_t a[MAX_W];
+    double m = two.b.yy / two.b.h, y0 = two.b.y / two.b.h;
+    for (int y; (y = atomic_fetch_add(&row, 24)) < H;) {
+        sampler_ready(&s);
+        sampler_ready(&t);
+        for (int k = y; k < y + 24 && k < H; k++) {
+            uint32_t *to = two.to + k * W;
+            double v = y0 + k * m;
+            int f = 2 * two.part * film_soft((v < 0.5 ? v : 1 - v) / m);        // of 256
+            if (f <= 0) {
+                sample(to, &two.a, &s, k);
+                continue;
+            }
+            sample(a, &two.a, &s, k);
+            sample(to, &two.b, &t, k);
+            uint8x16_t all = vdupq_n_u8(128), g = vdupq_n_u8(f > 255 ? 255 : f);
+            int x = 0;
+            for (; x + 3 < W; x += 4) {
+                uint8x16_t p = vld1q_u8((const uint8_t *)(a + x)), q = vld1q_u8((const uint8_t *)(to + x)), c = vld1q_u8(film_part + 4 * x);
+                uint8x8_t kl = vrshrn_n_u16(vmull_u8(vget_low_u8(c), vget_low_u8(g)), 8), kh = vrshrn_n_u16(vmull_u8(vget_high_u8(c), vget_high_u8(g)), 8);
+                uint16x8_t l = vmlal_u8(vmull_u8(vget_low_u8(p), vsub_u8(vget_low_u8(all), kl)), vget_low_u8(q), kl);
+                uint16x8_t h = vmlal_u8(vmull_u8(vget_high_u8(p), vsub_u8(vget_high_u8(all), kh)), vget_high_u8(q), kh);
+                vst1q_u8((uint8_t *)(to + x), vcombine_u8(vrshrn_n_u16(l, 7), vrshrn_n_u16(h, 7)));
+            }
+            for (; x < W; x++)
+                mix(to + x, a + x, to + x, 1, film_part[4 * x] * f >> 8);
+        }
+    }
+}
+
+// v, from the picture around it and, in the middle, the next one, which is finer
+// and goes as it shrinks.
+static void film_play(const plane_t *v)
+{
+    if (!film_played) {
+        film_add(1);
+        film_played = 1;
+    }
+    double k = hypot(v->ar, v->ai);
+    int i = film_n - 1;
+    while (i && film[i].k < k)
+        i--;
+    two.a.from = NULL;
+    two.part = 128;
+    two.to = picture;
+    film_view(&two.b, &film[i], v);
+    if (i + 1 < film_n && two.b.from) {
+        two.a = two.b;
+        film_view(&two.b, &film[i + 1], v);
+        double t = log(k / film[i + 1].k) / log(film[i].k / film[i + 1].k);
+        two.part = t >= 1 ? 0 : (int)(128 * (1 - t * t));
+        if (two.b.from && two.a.plain && two.b.plain) {
+            // (as it comes to fill the display, its rim gets thin)
+            film_rim = 1 + 0.3 * W * (k / film[i + 1].k - 1);
+            double m = two.b.xx / two.b.w;
+            for (int x = 0; x < W; x++) {
+                double u = two.b.x / two.b.w + x * m;
+                memset(film_part + 4 * x, (int)(128 * film_soft((u < 0.5 ? u : 1 - u) / m)), 4);
+            }
+            rows(do_film);
+            return;
+        }
+        if (!two.b.from) {
+            two.b = two.a;
+            two.a.from = NULL;
+            two.part = 128;
+        }
+    }
+    if (two.b.from)
+        rows(do_two);
+}
+
 // `got` phases of raw are the next key.
 static void key_add(int got)
 {
@@ -1342,6 +1507,16 @@ static void frame(const ask_t *a, say_t *s)
     plane_t v;
     plane_from(&v, a, W, H);
     zoom = a->zoom;
+    if (a->size == 2 && film_n) {
+        back_stop();
+        film_play(&v);
+        valid = 0;              // idx is of somewhere else
+        label_draw(a->label_y, a->label);
+        s->changed = 1;
+        s->ms = (now() - t0) * 1000;
+        s->fresh = cost * 1e9;
+        return;
+    }
     if (a->dissolve) {
         memcpy(gone, picture, (size_t)W * H * 4);
         gone_t0 = t0;
@@ -1462,6 +1637,10 @@ static void frame(const ask_t *a, say_t *s)
         label_fresh = 0;
         label_draw(a->label_y, a->label);
     }
+    if (a->size == 1)
+        film_keep();
+    else
+        film_drop();
     s->changed |= (busy || palette_moving() || fading()) << 1;     // 2: there is more to come
     s->ms = (now() - t0) * 1000;
     s->mits = all_busy > 0 ? all_its / all_busy / 1e6 * WORKERS : 0;

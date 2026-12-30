@@ -2,8 +2,9 @@
 #
 # It flies by itself: from the whole set down to one of its places, slower where
 # there is something to see, whose name then appears, and on to where the
-# whole set is there again, tiny and complete. Then the next flight, in other
-# colours, which drift slowly all the time.
+# whole set is there again, tiny and complete. Then all the way back out in some
+# seconds, and the next flight, in other colours, which drift slowly all
+# the time.
 #
 #   A tap            the next flight; the volume buttons: next and previous
 #   One finger       takes over: it moves the picture; held still, it dives in
@@ -67,6 +68,7 @@ LONG = math.log(1e-15)                  # below this it does not get as slow as 
 TO_MIDDLE = 4.0                         # and has its goal in the middle after this many
 WHOLE_S = 5.0                           # the whole set stays this long before a flight
 STAY_S = 7.0                            # and what is at its end
+BACK_S, BACK = 3.0, 8                   # the way back out takes so long, and a second more for so many powers of e
 ALONE_S = 25                            # the flights go on this long after the last touch
 DOTS_MS = 4000                          # the shell's page dots go after this
 
@@ -350,6 +352,7 @@ class Main(appkit.App):
         self._t = time.ticks_ms()
         self.fly_to(0)
         self.cut = False        # (nothing to dissolve yet)
+        self.soft = False       # the next frame dissolves, in the same colours
 
     # --- the flights ------------------------------------------------------------------
 
@@ -362,9 +365,10 @@ class Main(appkit.App):
         self.goal_w = self.view.where(*self.goal)       # where on the display it is at first
         self.lz0 = self.lz = math.log(HOME_H)           # the display's height in the plane, its logarithm
         self.lz1 = math.log(end)
-        self.stage = 0          # 0 the whole set, 1 on the way, 2 there, 3 about to go on
+        self.stage = 0          # 0 the whole set, 1 on the way, 2 there, 3 about to go on, 4 on the way back
         self.stage_s = 0.0
         self.own = False        # the user flies
+        self.filmed = False     # the engine has the way in
         self.diving = 0
         self.pace = 0.0
         self.cut = True         # the next frame dissolves into it
@@ -386,12 +390,25 @@ class Main(appkit.App):
         """And the CPUs run faster there: 840 MHz is right for all else, and
         as much as this phone can take for ever (system/heat.py)."""
         t = self._cost()
-        if self.level != "high" and t > 1.5 and self._moving():
+        busy = self._moving() and self._film() != 2     # (the way back is no work)
+        if self.level != "high" and t > 1.5 and busy:
             self.level = "high"
             self.ctx.cpu("high")
-        elif self.level == "high" and (t < 1.0 or not self._moving() and not self.more):
+        elif self.level == "high" and (t < 1.0 or not busy and not self.more):
             self.level = None
             self.ctx.cpu()
+
+    def _at(self, lz):
+        """The flight's picture where the display is so high."""
+        self.lz = lz
+        self.view.k = math.exp(lz) / H
+        u = min(1.0, (self.lz0 - lz) / TO_MIDDLE)
+        self.view.hold(self.goal, self.goal_w * (1 - ease(u)))
+
+    def _film(self):
+        """The engine keeps what it shows on the way in (1), and plays that
+        backwards on the way out (2)."""
+        return 0 if self.own or not self.filmed else (0, 1, 1, 1, 2)[self.stage]
 
     def _fly(self, dt):
         self.stage_s += dt
@@ -402,6 +419,7 @@ class Main(appkit.App):
             if self.stage_s > WHOLE_S:
                 self.stage = 1
                 self.hint = False
+                self.filmed = True
         elif self.stage == 1:
             left = self.lz - self.lz1
             rate = FLY
@@ -417,21 +435,31 @@ class Main(appkit.App):
                 want = "And the Whole Set Again", "zoomed in " + times(HOME_H / math.exp(self.lz1))
             self.want = want
             self.pace = min(1.0, self.pace + dt / FLY_EASE)
-            self.lz -= min(rate * self._slow() * ease(self.pace), 0.35 * left + 0.02) * dt
-            if self.lz <= self.lz1:
-                self.lz = self.lz1
+            lz = self.lz - min(rate * self._slow() * ease(self.pace), 0.35 * left + 0.02) * dt
+            if lz <= self.lz1:
+                lz = self.lz1
                 self.stage = 2
                 self.stage_s = 0.0
-            self.view.k = math.exp(self.lz) / H
-            u = min(1.0, (self.lz0 - self.lz) / TO_MIDDLE)
-            self.view.hold(self.goal, self.goal_w * (1 - ease(u)))
+            self._at(lz)
         elif self.stage == 2:
             # (not before the picture is finished)
             if self.stage_s > STAY_S and (not self.more or self.stage_s > 4 * STAY_S):
                 self.stage = 3
                 self.want = None
-        elif self.lab <= 0:
-            self.fly_to(self.n + 1)
+        elif self.stage == 3:
+            if self.lab <= 0:
+                if self.filmed:
+                    self.stage = 4
+                    self.stage_s = 0.0
+                else:
+                    self.fly_to(self.n + 1)
+        else:
+            far = self.lz0 - self.lz1
+            u = self.stage_s / (BACK_S + far / BACK)
+            if u >= 1:
+                self.fly_to(self.n + 1)
+            else:
+                self._at(self.lz1 + far * ease(u))
 
     # --- the shell --------------------------------------------------------------------
 
@@ -441,6 +469,7 @@ class Main(appkit.App):
 
     def _start(self):
         self.engine = Engine()
+        self.filmed = False     # it has no film of this flight
         self.words = None
         self.lab = 0.0
         if self.engine.ok:
@@ -592,6 +621,8 @@ class Main(appkit.App):
             self.moved = self.multi = False
             self.diving = 0
         if n and self.grab:
+            if self._film() == 2:
+                self.soft = True        # from the film to a picture of its own
             self.own = True
             if n != self.nf:
                 self.t_land = now
@@ -619,13 +650,13 @@ class Main(appkit.App):
     # --- frames ---------------------------------------------------------------------------------
 
     def _moving(self):
-        return self.stage == 1 if not self.own else bool(self.diving or self.grab)
+        return self.stage in (1, 4) if not self.own else bool(self.diving or self.grab)
 
     def wait_ms(self):
         """How long the shell may sleep, counted from this frame's start."""
         if not self.engine or not self.engine.ok:
             return 1000
-        return 16 if self.diving or 0 < self.lab < 1 or self.stage == 1 and not self.own else 33
+        return 16 if self.diving or 0 < self.lab < 1 or self.stage in (1, 4) and not self.own else 33
 
     def preview(self):
         if not self.said:
@@ -667,8 +698,9 @@ class Main(appkit.App):
         if cut:
             self.shift = 0.0
             self.engine.palette(PALETTES[self.pi][1])
+        soft, self.soft = cut or self.soft, False
         label = self._caption(dt)
-        s = self.engine.ask(FRAME, self._moving(), int(self.shift), cut, view=self.view, zoom=HOME_H / H / self.view.k, label=label)
+        s = self.engine.ask(FRAME, self._moving(), int(self.shift), soft, self._film(), view=self.view, zoom=HOME_H / H / self.view.k, label=label)
         if s is None:
             self.redraw = True
             return self._broken()
