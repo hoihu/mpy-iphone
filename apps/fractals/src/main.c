@@ -21,8 +21,10 @@
 //   iteration limit is raised where that brings out more, then the edges are
 //   smoothed with three more points per pixel.
 //
-// - A flight keeps a picture of every doubling on its way in (the film). The way
-//   back out is made of these, at any speed, with nothing worked out (film_play).
+// - On the way in, a flight's or a finger's, main.py has a picture of every
+//   doubling kept (the film). The way back out is made of these, at any speed,
+//   with nothing worked out (film_play). Meanwhile, or while a picture of the film
+//   stands still, better ones of what comes next can be made unseen (NEXT).
 //
 // The threads do all that between the questions, too.
 #include <errno.h>
@@ -41,7 +43,7 @@
 #include "fractal.h"
 
 #define MAGIC 0x54435246u
-enum { FRAME, LABEL, PALETTE, PAUSE, END };
+enum { FRAME, LABEL, PALETTE, PAUSE, END, FILM, NEXT };
 #define LABEL_H 160
 #define MAX_W 2048
 #define PAL 4096
@@ -52,7 +54,9 @@ enum { FRAME, LABEL, PALETTE, PAUSE, END };
 typedef struct {            // main.py: ASK
     uint32_t magic, cmd;
     uint32_t formula, julia, moving, shift, dissolve;
-    uint32_t size;          // PALETTE: how many; FRAME: 1 keep a film, 2 play it, 0 neither
+    uint32_t size;          // PALETTE: how many; FRAME: 2 play the film; FILM: how many of its pictures stay;
+                            //   then `shift` - 1 is one to take out, and `dissolve` 1 or 2 puts what is shown now,
+                            //   or has been made as NEXT, in at `label` (2: at full size)
     double ar, ai, sig, cx, cy, zoom, budget;
     int32_t reneg, imneg;
     uint64_t re[LIMBS], im[LIMBS];
@@ -1107,21 +1111,37 @@ static void fade_start(void)
     fade_t0 = now();
 }
 
-// The film: what a flight showed on its way in, each picture half as wide as
-// the one before. All but the first and the last are kept at half the size: on the
-// way back they fly past.
-#define FILMED 128
-#define FILM_FULL 5
+// The film: what was shown on the way in, each picture a part of the one
+// before, half as wide or less. Most are kept at half the size: on the way back
+// they fly past. Which ones there are is main.py's business.
+#define FILMED 192
 typedef struct { uint32_t *p; plane_t v; double k; int half; } shot_t;
 static shot_t film[FILMED];
-static int film_n, film_played;
+static int film_n;
 static uint32_t *film_from, *film_to;
 
-static void film_drop(void)
+static plane_t next;             // what is being made unseen
+static double next_zoom;
+static int next_on;
+
+static int covers(double x, double y, double xx, double xy, double yx, double yy, int w, int h)
 {
-    while (film_n)
+    for (int i = 0; i < 4; i++) {
+        double a = i & 1 ? W - 1 : 0, b = i & 2 ? H - 1 : 0, u = x + a * xx + b * yx, v = y + a * xy + b * yy;
+        if (u < -3 || u > w + 2 || v < -3 || v > h + 2)
+            return 0;
+    }
+    return 1;
+}
+
+static void film_cut(int stay, int out)
+{
+    while (film_n > stay)
         free(film[--film_n].p);
-    film_played = 0;
+    if (out >= 0 && out < film_n) {
+        free(film[out].p);
+        memmove(film + out, film + out + 1, (--film_n - out) * sizeof *film);
+    }
 }
 
 static void do_halve(void *arg, int who)
@@ -1137,16 +1157,22 @@ static void do_halve(void *arg, int who)
         }
 }
 
-// The picture as it is now is the next one.
-static void film_add(int full)
+// The picture as it is now goes in at `at`; not if some of it is not there yet.
+static void film_add(int full, int at)
 {
-    if (film_n == FILMED)
+    if (film_n == FILMED || at > film_n)
         return;
-    shot_t *f = &film[film_n];
+    if (from_keys && (!move_set(&view, &key_view[key_new]) || !covers(move.x, move.y, move.xx, move.xy, move.yx, move.yy, W, H)))
+        return;
+    uint32_t *room = malloc((size_t)W * H * (full ? 4 : 1));
+    if (!room)
+        return;
+    memmove(film + at + 1, film + at, (film_n - at) * sizeof *film);
+    shot_t *f = &film[at];
     f->half = !full;
-    f->p = malloc((size_t)W * H * (full ? 4 : 1));
-    if (!f->p)
-        return;
+    f->p = room;
+    if (next_on)
+        fade_t0 = -10;
     if (full) {
         show_to(f->p);
     } else {
@@ -1159,15 +1185,6 @@ static void film_add(int full)
     f->v = view;
     f->k = hypot(view.ar, view.ai);
     film_n++;
-}
-
-static void film_keep(void)
-{
-    double k = hypot(view.ar, view.ai);
-    if (film_played || (film_n && k > film[film_n - 1].k * 1.001))
-        film_drop();            // not the same way in
-    if (!film_n || k <= film[film_n - 1].k * 0.5)
-        film_add(film_n < FILM_FULL);
 }
 
 static void film_view(view_t *q, const shot_t *f, const plane_t *v)
@@ -1226,14 +1243,67 @@ static void do_film(void *arg, int who)
     }
 }
 
+// The same where one of them is turned, or does not reach into the corners: then
+// what is around it, two.a, has a soft rim as well, over the next picture out.
+static view_t film_out;
+
+// How much of row y of q there is in each pixel, of 128: none outside, and all
+// `rim` pixels from its edges.
+static void film_rims(uint8_t *to, const view_t *q, int y, double rim, int part)
+{
+    float s = 1 / (hypot(q->xx, q->xy) * rim), u = (q->x + y * q->yx + 0.5) * s, v = (q->y + y * q->yy + 0.5) * s;
+    float du = q->xx * s, dv = q->xy * s, w = q->w * s, h = q->h * s;
+    for (int x = 0; x < W; x++, u += du, v += dv) {
+        float a = u < w - u ? u : w - u, b = v < h - v ? v : h - v;
+        a = a < b ? a : b;
+        a = a < 0 ? 0 : a > 1 ? 1 : a;
+        to[x] = (uint8_t)(part * a * a * (3 - 2 * a));
+    }
+}
+
+static void film_over(uint32_t *to, const uint32_t *from, const uint8_t *part)
+{
+    for (int x = 0; x < W; x++) {
+        uint32_t p = to[x], q = from[x], f = part[x], g = 128 - f;
+        to[x] = ((((p & 0xFF00FF) * g + (q & 0xFF00FF) * f) >> 7) & 0xFF00FF) | ((((p & 0xFF00) * g + (q & 0xFF00) * f) >> 7) & 0xFF00);
+    }
+}
+
+static void do_film_turned(void *arg, int who)
+{
+    (void)arg; (void)who;
+    sampler_t s, t, o;
+    uint32_t r[MAX_W];
+    uint8_t part[MAX_W];
+    for (int y; (y = atomic_fetch_add(&row, 24)) < H;) {
+        sampler_ready(&s);
+        sampler_ready(&t);
+        sampler_ready(&o);
+        for (int k = y; k < y + 24 && k < H; k++) {
+            uint32_t *to = two.to + k * W;
+            if (film_out.from) {
+                sample(to, &film_out, &o, k);
+                sample(r, &two.a, &s, k);
+                film_rims(part, &two.a, k, 0.12 * W, 128);
+                film_over(to, r, part);
+            } else {
+                sample(to, &two.a, &s, k);
+            }
+            if (two.part > 0 && two.b.from) {
+                sample(r, &two.b, &t, k);
+                film_rims(part, &two.b, k, film_rim, two.part);
+                film_over(to, r, part);
+            }
+        }
+    }
+}
+
+static int film_covers(const view_t *q) { return covers(q->x, q->y, q->xx, q->xy, q->yx, q->yy, q->w, q->h); }
+
 // v, from the picture around it and, in the middle, the next one, which is finer
 // and goes as it shrinks.
 static void film_play(const plane_t *v)
 {
-    if (!film_played) {
-        film_add(1);
-        film_played = 1;
-    }
     double k = hypot(v->ar, v->ai);
     int i = film_n - 1;
     while (i && film[i].k < k)
@@ -1256,6 +1326,17 @@ static void film_play(const plane_t *v)
                 memset(film_part + 4 * x, (int)(128 * film_soft((u < 0.5 ? u : 1 - u) / m)), 4);
             }
             rows(do_film);
+            return;
+        }
+        film_out.from = NULL;
+        for (int j = i - 1; j >= 0 && !film_covers(two.a.from ? &two.a : &two.b); j--) {
+            film_view(&film_out, &film[j], v);
+            if (!film_out.from || film_covers(&film_out))
+                break;
+        }
+        if (two.a.from && two.b.from) {
+            film_rim = 1 + 0.3 * W * within(k / film[i + 1].k - 1, 1);
+            rows(do_film_turned);
             return;
         }
         if (!two.b.from) {
@@ -1376,12 +1457,13 @@ static int key_step(const plane_t *to)
         d = d < 0.08 ? 0.08 : d > 1.5 ? 1.5 : d;
         plane_t n = v;
         // where it will be by then: the middle slows down as the picture grows
-        double f = rate < -0.02 ? 1.25 : exp(-r * d), way = r > 0.02 ? (1 - f) / r : d;
+        // (backing out: enough of what is around it until the one after that is there)
+        double f = rate < -0.02 ? within(exp(-rate * (2.2 * d + 0.3)) - 1.3, 1) + 1.3 : exp(-r * d), way = r > 0.02 ? (1 - f) / r : d;
         double dx = rate_x * way, dy = rate_y * way, far = 0.4 * W, q = hypot(dx, dy) > far ? far / hypot(dx, dy) : 1;
         big_from_double(&t, dx * q * size); big_add(&n.re, &n.re, &t);
         big_from_double(&t, dy * q * size); big_add(&n.im, &n.im, &t);
         if (rate_r > 0.05 && f > 0.8)       // turning: with some of what is around it
-            f = f > 1 ? 1.5 : 1.3;
+            f = f > 1.5 ? f : f > 1 ? 1.5 : 1.3;
         n.ar *= f;
         n.ai *= f;
         n.quick = 1;
@@ -1497,31 +1579,11 @@ static void go(const plane_t *to, double budget, int moving)
     turn = 0;
 }
 
-static int label_fresh;
+static int label_fresh, film_fresh;
 
-static void frame(const ask_t *a, say_t *s)
+// On with the picture of v, for some milliseconds, and by the threads until the next time.
+static void advance(plane_t v, const ask_t *a, say_t *s, double t0)
 {
-    static uint32_t last_shift;
-    static int last_label;
-    double t0 = now();
-    plane_t v;
-    plane_from(&v, a, W, H);
-    zoom = a->zoom;
-    if (a->size == 2 && film_n) {
-        back_stop();
-        film_play(&v);
-        valid = 0;              // idx is of somewhere else
-        label_draw(a->label_y, a->label);
-        s->changed = 1;
-        s->ms = (now() - t0) * 1000;
-        s->fresh = cost * 1e9;
-        return;
-    }
-    if (a->dissolve) {
-        memcpy(gone, picture, (size_t)W * H * 4);
-        gone_t0 = t0;
-        version++;
-    }
     int same = valid && is_same(&v, &view), grows = !same && valid && (v.ar != view.ar || v.ai != view.ai);
     double budget = a->budget / 1000;
     if (a->moving && valid && is_kin(&v, &view) && (keyed || grows || (from_keys && !same)) && key_step(&v)) {
@@ -1615,8 +1677,53 @@ static void frame(const ask_t *a, say_t *s)
     s->done = whole ? 1 : back_on ? (part > 1 ? 1 : part) : 0;
     s->how = kernel_fits(&view);
     s->maxit = view.maxit;
-    int busy = back_on;
+    s->changed = back_on;
     pthread_mutex_unlock(&lock);
+}
+
+static void frame(const ask_t *a, say_t *s)
+{
+    static uint32_t last_shift;
+    static int last_label;
+    static plane_t last_film;
+    double t0 = now();
+    plane_t v;
+    plane_from(&v, a, W, H);
+    if (a->size == 2 && film_n) {
+        if (film_fresh || label_fresh || a->label != last_label || !is_same(&v, &last_film)) {
+            film_play(&v);
+            last_film = v;
+            last_label = a->label;
+            film_fresh = label_fresh = 0;
+            label_draw(a->label_y, a->label);
+            s->changed = 1;
+        }
+        int drawn = s->changed;
+        shift = a->shift;
+        if (next_on) {
+            zoom = next_zoom;
+            ask_t still = *a;
+            still.moving = 0;
+            advance(next, &still, s, now());
+            s->changed = drawn | (s->changed || fading()) << 1;
+        } else {
+            back_stop();
+            valid = 0;          // idx is of somewhere else
+        }
+        s->ms = (now() - t0) * 1000;
+        s->fresh = cost * 1e9;
+        return;
+    }
+    next_on = 0;
+    film_fresh = 1;
+    zoom = a->zoom;
+    if (a->dissolve) {
+        memcpy(gone, picture, (size_t)W * H * 4);
+        gone_t0 = t0;
+        version++;
+    }
+    advance(v, a, s, t0);
+    int busy = s->changed;
     shift = a->shift;
     s->changed = version != shown || shift != last_shift || a->label != last_label || label_fresh;
     if (s->changed) {
@@ -1637,10 +1744,6 @@ static void frame(const ask_t *a, say_t *s)
         label_fresh = 0;
         label_draw(a->label_y, a->label);
     }
-    if (a->size == 1)
-        film_keep();
-    else
-        film_drop();
     s->changed |= (busy || palette_moving() || fading()) << 1;     // 2: there is more to come
     s->ms = (now() - t0) * 1000;
     s->mits = all_busy > 0 ? all_its / all_busy / 1e6 * WORKERS : 0;
@@ -1724,6 +1827,16 @@ int main(int argc, char **argv)
             for (int i = 0; i < c; i++)
                 stops[i] = (uint32_t)a.re[i];
             palette_set(stops, c, a.moving == 0);
+        } else if (a.cmd == FILM) {
+            film_cut(a.size, (int)a.shift - 1);
+            if (a.dissolve && valid)
+                film_add(a.dissolve == 2, a.label);
+            film_fresh = 1;
+            s.maxit = film_n;
+        } else if (a.cmd == NEXT) {
+            plane_from(&next, &a, W, H);
+            next_zoom = a.zoom;
+            next_on = 1;
         } else if (a.cmd == PAUSE)
             back_stop();
         if (write(out, &s, sizeof s) != sizeof s)

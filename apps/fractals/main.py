@@ -10,7 +10,9 @@
 #   One finger       takes over: it moves the picture; held still, it dives in
 #                    there, and follows the finger to wherever it goes next
 #   Two fingers      zoom and turn it; held still, they back out
-#   Nothing          for a while, and the flights go on
+#   Nothing          for a while, and it begins to back out by itself, hardly to be
+#                    noticed at first, then faster and faster; at the whole set
+#                    the flights go on. A touch on the way stops it there
 #
 # A touch that begins on the picture is the picture's. Swipes to other panes
 # start at a side of the glass, or at its top or bottom.
@@ -45,7 +47,7 @@ RUN = "/run/fractals"
 ASK = "<8I7d2i144s144s2i"
 SAY = "<4I4f"
 MAGIC = 0x54435246
-FRAME, LABEL, PALETTE, PAUSE, END = 0, 1, 2, 3, 4
+FRAME, LABEL, PALETTE, PAUSE, END, FILM, NEXT = 0, 1, 2, 3, 4, 5, 6
 
 FRAC = 1088                             # bits after the point
 K_MIN = 1e-285                          # plane units per pixel: as deep as those bits go
@@ -74,7 +76,18 @@ TO_MIDDLE = 4.0                         # and has its goal in the middle after t
 WHOLE_S = 5.0                           # the whole set stays this long before a flight
 STAY_S = 7.0                            # and what is at its end
 BACK_S, BACK = 3.0, 8                   # the way back out takes so long, and a second more for so many powers of e
-ALONE_S = 25                            # the flights go on this long after the last touch
+ALONE_S = 25                            # it backs out by itself this long after the last touch;
+AHEAD_S = 10                            # so long before that it begins to make the pictures for it,
+AHEAD = 6                               # so many ahead,
+WAIT_S = 10                             # and waits for the first of them, but not longer than this.
+NUDGE, NUDGE_S = 0.1, 2.0               # Then at this rate, reached after so many seconds,
+FASTER_S = 4.0                          # and e times as fast after every so many more,
+FASTEST = 7.0                           # up to this
+COLOURS_S = 5                           # Before all that, the colours run back to where they were on the way in
+SHOTS = 192                             # so many pictures the engine keeps (FILMED there),
+SHOTS_FULL = 5                          # the first ones at full size
+SHOT_S = 0.6                            # not one after the other faster than this where a finger pans
+FAR = 40                                # pictures further apart than this are not enough to play
 DOTS_MS = 4000                          # the shell's page dots go after this
 
 LABEL_H = 160                           # the caption: its height and place
@@ -123,6 +136,9 @@ class View:
     def __init__(self, c, k, u):
         self.x, self.y, self.k, self.u = fix(c.real), fix(c.imag), k, u
 
+    shift = 0.0             # (one that is kept: where the colours were,
+    good = False            # and whether it was made at leisure)
+
     def copy(self):
         v = View(0j, self.k, self.u)
         v.x, v.y = self.x, self.y
@@ -148,6 +164,23 @@ class View:
 
     def centre(self):
         return complex(flt(self.x), flt(self.y))
+
+    def holds(self, v):
+        """Is all of the picture v in this one?"""
+        w, r = self.where(v.x, v.y), v.u / self.u * (v.k / self.k)
+        a, b = abs(r.real), abs(r.imag)
+        return (abs(w.real) + (a * W + b * H) / 2 < W / 2 + 6
+                and abs(w.imag) + (b * W + a * H) / 2 < H / 2 + 6)
+
+    def between(self, a, b, k):
+        """On the way from a out to b, which holds it, where the scale is k:
+        a picture that b holds as well."""
+        f = (k - a.k) / (b.k - a.k)
+        self.x = a.x + fix(flt(b.x - a.x) * f)
+        self.y = a.y + fix(flt(b.y - a.y) * f)
+        g = math.log(k / a.k) / math.log(b.k / a.k)
+        self.u = a.u * cmath.rect(1, cmath.phase(b.u / a.u) * g)
+        self.k = k
 
 
 # --- the places --------------------------------------------------------------------
@@ -227,6 +260,11 @@ def ease(u):
     return u * u * (3 - 2 * u)
 
 
+def _turn(a, b, u):
+    """u of the way from one place of the colours to another, the short way round."""
+    return (a + ((b - a + 32768) % 65536 - 32768) * u) % 65536
+
+
 # --- the engine --------------------------------------------------------------------
 
 class Engine:
@@ -297,6 +335,17 @@ class Engine:
             pass
         self.end()
 
+    def film(self, stay, out=None, add=0, at=0):
+        """The pictures kept on the way in: only the first `stay` stay, number
+        `out` goes, and what is shown now, or was made as `next`, goes in at
+        `at` (add: 1 at half the size, 2 whole). Returns how many there are."""
+        s = self.ask(FILM, size=stay, shift=0 if out is None else out + 1, dissolve=add, label=at)
+        return s[2] if s else 0
+
+    def next(self, view):
+        """While the film is shown: make this picture, unseen."""
+        self.ask(NEXT, view=view, zoom=HOME_H / H / view.k)
+
     def picture(self, fb):
         if self.pic is None:
             self.pic = open(RUN + "/picture", "rb")
@@ -355,6 +404,13 @@ class Main(appkit.App):
         self.pace = 0.0         # how far a dive or a flight has got to its full speed
         self.sound = Sound()
         self.level = None       # what was asked of the CPUs: None, or "high"
+        self.trail = []         # the pictures the engine keeps, as Views, each in the one before
+        self.t_trail = 0        # when one of them went, or came, last
+        self.playing = False    # the way back out is made of them
+        self.shift0 = None      # where the colours were when they began to run back
+        self.drift = None       # the user has let go of it: seconds since it backs out by itself
+        self.caught = False     # this touch stopped that
+        self.next = None        # the picture that is being made for it: (View, number, whether that one goes)
         self._t = time.ticks_ms()
         self.fly_to(0)
         self.cut = False        # (nothing to dissolve yet)
@@ -374,7 +430,8 @@ class Main(appkit.App):
         self.stage = 0          # 0 the whole set, 1 on the way, 2 there, 3 about to go on, 4 on the way back
         self.stage_s = 0.0
         self.own = False        # the user flies
-        self.filmed = False     # the engine has the way in
+        self.drift = self.shift0 = None
+        self._forget(0)
         self.diving = 0
         self.pace = 0.0
         self.cut = True         # the next frame dissolves into it
@@ -396,7 +453,7 @@ class Main(appkit.App):
         """And the CPUs run faster there: 840 MHz is right for all else, and
         as much as this phone can take for ever (system/heat.py)."""
         t = self._cost()
-        busy = self._moving() and self._film() != 2     # (the way back is no work)
+        busy = self._moving() and not self.playing or self.next is not None     # (the way back is no work)
         if self.level != "high" and t > 1.5 and busy:
             self.level = "high"
             self.ctx.cpu("high")
@@ -411,10 +468,237 @@ class Main(appkit.App):
         u = min(1.0, (self.lz0 - lz) / TO_MIDDLE)
         self.view.hold(self.goal, self.goal_w * (1 - ease(u)))
 
-    def _film(self):
-        """The engine keeps what it shows on the way in (1), and plays that
-        backwards on the way out (2)."""
-        return 0 if self.own or not self.filmed else (0, 1, 1, 1, 2)[self.stage]
+    # --- the way in, kept -------------------------------------------------------------
+
+    def _forget(self, n):
+        """Only the first n pictures of the way in stay."""
+        self.playing = False
+        self.next = None
+        if self.trail[n:]:
+            del self.trail[n:]
+            if self.engine:
+                self.engine.film(n)
+
+    def _keep(self):
+        """After a frame: what is shown becomes the next picture of the way in,
+        if it is half as wide as the last. Those that do not hold it have to go:
+        it was backed out of them, or moved."""
+        v, trail, now = self.view, self.trail, time.ticks_ms()
+        if self.own:
+            n = len(trail)
+            while n and (trail[n - 1].k < v.k * 0.999 or not trail[n - 1].holds(v)):
+                n -= 1
+            if n < len(trail):
+                self._forget(n)
+                self.t_trail = now
+            if time.ticks_diff(now, self.t_trail) < SHOT_S * 1000 or not (self.more or self._moving()):
+                return
+        elif not self.stage and self.more:
+            return
+        if not trail or v.k <= trail[-1].k * 0.5:
+            self._add(1 if len(trail) >= SHOTS_FULL else 2)
+            self.t_trail = now
+
+    def _add(self, size):
+        """What is shown, as the last of them. Returns whether it is there: not
+        if a part of it is still to come, or there is no room."""
+        trail = self.trail
+        out = None
+        if len(trail) >= SHOTS:         # the one goes that leaves the smallest gap
+            out = min(range(SHOTS_FULL, len(trail) - 1), key=lambda i: trail[i - 1].k / trail[i + 1].k)
+        n = len(trail)
+        there = self.engine.film(n, out, size, n - (out is not None))
+        if out is not None:
+            del trail[out]
+        if there <= len(trail):
+            return False
+        trail.append(self.view.copy())
+        trail[-1].shift = self.shift
+        return True
+
+    # --- back out by itself -------------------------------------------------------------
+
+    # All of it is made of pictures: those kept on the way in, and, for the slow
+    # beginning, new ones of the same places that were made at leisure.
+
+    def _holder(self):
+        """The number of the last of them that shows more than is shown now."""
+        n = len(self.trail)
+        while n and self.trail[n - 1].k <= self.view.k * 1.001:
+            n -= 1
+        return n - 1
+
+    def _run_back(self, s):
+        """The colours, s seconds after they began to run back."""
+        if self.shift0 is None:
+            self.shift0 = self.shift
+        i = self._holder()
+        if i >= 0:
+            self.shift = _turn(self.shift0, self.trail[i].shift, ease(min(1.0, s / COLOURS_S)))
+
+    def _ready(self):
+        """What is shown becomes the first picture of the way out."""
+        v, n = self.view, self._holder() + 1
+        self._forget(n)
+        self.out = n - 1                # the next one that holds it
+        home = View(complex(HOME, 0), HOME_H / H, 1j)
+        if n == 0 and (home.k < v.k * 1.3 or not home.holds(v)):
+            return                      # (nothing to play: _over)
+        if self._add(2):
+            self.here = self.trail[-1]
+            self.here.good = True
+            self.playing = True
+
+    def _let_go(self):
+        if not self.playing:
+            self._ready()
+        self.drift = 0.0
+        self.waited = 0.0
+        self.pace = 0.0
+        if not self.playing:
+            self.here = self.view.copy()
+        self.want = "Slowly Back Out", "touch it to stay here"
+
+    def _catch(self):
+        """A touch: from here on it is the user's."""
+        if self.playing:
+            self.soft = True            # from the film to a picture of its own
+        if self.playing or self.drift is not None:
+            self._forget(self._holder() + 1)
+        self.drift = None
+
+    def _aim(self):
+        """The next picture to make: the first on the way that was not made at
+        leisure yet, or one in between if that is too far. But a gap so wide
+        that the way would stop there comes first, once the next one is there."""
+        trail, v = self.trail, self.view
+        home = View(complex(HOME, 0), HOME_H / H, 1j)
+        far = self.pace * (1.5 * self._cost() + 0.3) if self.drift is not None else 0
+        k = v.k * math.exp(far)         # one before that would come too late
+        a, i, ahead = self.here, self.out, 0
+        while i >= 0 and trail[i].k <= a.k * FAR and (
+                trail[i].k < max(k, a.k * 1.3) or trail[i].good and trail[i].k <= max(k, a.k) * 2.7):
+            a = trail[i]
+            i -= 1
+            ahead += a.good
+        c, j = a, i
+        while j >= 0 and trail[j].k <= c.k * FAR:
+            c = trail[j]
+            j -= 1
+        d = trail[j] if j >= 0 else home
+        gap = d.k > c.k * FAR and (j >= 0 or home.holds(c))
+        out = False
+        if gap and (ahead or (self.drift or 0) > 5):
+            a, b, i = c, d, j
+            k = min(math.sqrt(a.k * b.k), a.k * 0.9 * FAR)
+        else:
+            b = trail[i] if i >= 0 else home
+            if ahead >= AHEAD or far > 1.2 or a.k > home.k * 0.8 or i < 0 and not home.holds(a):
+                return                  # (when it is fast, what was kept will do)
+            k = max(k, a.k * 1.3)
+            if b.k <= k * 2.7:
+                out = i >= 0
+                k = b.k
+            else:
+                k = max(k, a.k * 2)
+        if k == b.k:
+            p = b.copy()
+        else:
+            p = View(0j, 1.0, 1j)
+            p.between(a, b, k)
+        p.shift = a.shift if i < 0 else b.shift if out else \
+            _turn(a.shift, b.shift, math.log(p.k / a.k) / math.log(b.k / a.k))
+        p.good = True
+        self.next = p, i if out else i + 1, out
+        self.engine.next(p)
+
+    def _make(self, said):
+        """After a frame of the film: is the picture that is being made there?"""
+        trail, v = self.trail, self.view
+        if self.next:
+            p, i, out = self.next
+            late = self.drift is not None and math.log(p.k / v.k) < 0.8 * self.pace + 0.02
+            if said[4] >= 1 and (late or not said[1] & 2):
+                n = self.engine.film(len(trail), i if out else None, 2, i)
+                if n == len(trail) + (not out):
+                    if out:
+                        trail[i] = p
+                    else:
+                        trail.insert(i, p)
+                        self.out += 1
+                elif out and n == len(trail) - 1:
+                    del trail[i]        # (no room for the new one)
+                    self.out -= 1
+                self.next = None
+            elif p.k <= v.k * 1.05:
+                self.next = None        # too late
+        if not self.next:
+            self._aim()
+
+    def _reach(self, far):
+        """How far out there are pictures, none more than `far` times the one
+        before (0: only those made at leisure), as a power of e from here."""
+        a, i = self.here, self.out
+        while i >= 0 and self.trail[i].k <= a.k * (far or 2.7) and (far or self.trail[i].good):
+            a = self.trail[i]
+            i -= 1
+        return math.log(a.k / self.view.k)
+
+    def _back_out(self, dt):
+        if not self.playing:
+            return self._over(dt)
+        v, trail = self.view, self.trail
+        good = self._reach(0)
+        wait = self.next is not None and self.waited <= WAIT_S      # (if there is one to wait for)
+        if self.drift or good > 0.3 or not wait:
+            self.drift += dt
+        self.waited += dt
+        t = self.drift - NUDGE_S
+        want = min(FASTEST, NUDGE * math.exp(t / FASTER_S)) if t > 0 else NUDGE * ease(self.drift / NUDGE_S)
+        if t > 5:
+            self.want = None
+        else:
+            want = min(want, max(good, 0 if wait else 0.3))
+        reach, top = self._reach(FAR), trail[0]
+        end = reach >= math.log(top.k / v.k) - 1e-9 and (top.k > 0.8 * HOME_H / H or not View(complex(HOME, 0), HOME_H / H, 1j).holds(top))
+        want = min(want, 1.2 * reach + 0.05 * end)
+        left = math.log(HOME_H / H / v.k)
+        self.pace += (want - self.pace) * min(1.0, dt / 0.4)
+        go = min(self.pace, left + 0.12) * dt
+        k = v.k * math.exp(go if end else min(go, 0.999 * reach))
+        n = self.out
+        while self.out >= 0 and k >= trail[self.out].k:
+            self.here = trail[self.out]
+            self.out -= 1
+        if n != self.out:               # what lies behind it is done with
+            del trail[self.out + 2:]
+            self.engine.film(len(trail))
+        if k >= HOME_H / H * 0.999:
+            self.fly_to(self.n + 1)
+        elif self.out >= 0:
+            a, b = self.here, trail[self.out]
+            v.between(a, b, k)
+            self.shift = _turn(a.shift, b.shift, math.log(k / a.k) / math.log(b.k / a.k))
+        else:                           # the last bit, or it is beside the whole set
+            self._forget(0)
+            self.soft = True
+            self.here = v.copy()
+            self.pace = 0.0
+
+    def _over(self, dt):
+        """From near the whole set, or beside it, over to it."""
+        v, a = self.view, self.here
+        home = View(complex(HOME, 0), HOME_H / H, 1j)
+        far = math.log(home.k / a.k)
+        self.drift += dt
+        self.pace = min(1.0, self.pace + dt / (5 + abs(far) / 2))
+        g = ease(self.pace)
+        v.k = a.k * math.exp(far * g)
+        w = g if abs(far) < 0.1 else (v.k - a.k) / (home.k - a.k)
+        v.x, v.y = a.x + fix(flt(home.x - a.x) * w), a.y + fix(flt(home.y - a.y) * w)
+        v.u = a.u * cmath.rect(1, cmath.phase(home.u / a.u) * g)
+        if self.pace >= 1:
+            self.fly_to(self.n + 1)
 
     def _fly(self, dt):
         self.stage_s += dt
@@ -425,7 +709,6 @@ class Main(appkit.App):
             if self.stage_s > WHOLE_S:
                 self.stage = 1
                 self.hint = False
-                self.filmed = True
         elif self.stage == 1:
             left = self.lz - self.lz1
             rate = FLY
@@ -454,7 +737,8 @@ class Main(appkit.App):
                 self.want = None
         elif self.stage == 3:
             if self.lab <= 0:
-                if self.filmed:
+                if self.trail and self.trail[0].k > 0.99 * HOME_H / H and self._add(2):
+                    self.playing = True
                     self.stage = 4
                     self.stage_s = 0.0
                 else:
@@ -475,7 +759,8 @@ class Main(appkit.App):
 
     def _start(self):
         self.engine = Engine()
-        self.filmed = False     # it has no film of this flight
+        self.trail.clear()      # it has none of them
+        self.playing = False
         self.words = None
         self.lab = 0.0
         if self.engine.ok:
@@ -498,6 +783,8 @@ class Main(appkit.App):
         self.nf = 0
         self.grab = False
         self.diving = 0
+        if self.own:
+            self._catch()
         if self.engine:
             self.engine.ask(PAUSE)
 
@@ -633,9 +920,10 @@ class Main(appkit.App):
             self.down_xy = (x, y)
             self.moved = self.multi = False
             self.diving = 0
+            self.caught = self.drift is not None
         if n and self.grab:
-            if self._film() == 2:
-                self.soft = True        # from the film to a picture of its own
+            if self.playing or self.drift is not None:
+                self._catch()
             self.own = True
             if n != self.nf:
                 self.t_land = now
@@ -651,25 +939,26 @@ class Main(appkit.App):
             if self.moved:
                 self.want = None
         elif not n:
-            self.quick = was and not self.moved and not self.multi and time.ticks_diff(now, self.t_down) < TAP_MS
+            self.quick = was and not self.moved and not self.multi and not self.caught and time.ticks_diff(now, self.t_down) < TAP_MS
             if was and not self.quick:
                 self.t_up = now
                 self.want = "Zoomed in " + times(HOME_H / H / self.view.k), ""
             self.grab = False
             self.diving = 0
         self.nf = n
+        self.shift0 = None
         return was or self.grab
 
     # --- frames ---------------------------------------------------------------------------------
 
     def _moving(self):
-        return self.stage in (1, 4) if not self.own else bool(self.diving or self.grab)
+        return self.stage in (1, 4) if not self.own else bool(self.diving or self.grab or self.drift is not None)
 
     def wait_ms(self):
         """How long the shell may sleep, counted from this frame's start."""
         if not self.engine or not self.engine.ok:
             return 1000
-        return 16 if self.diving or 0 < self.lab < 1 or self.stage in (1, 4) and not self.own else 33
+        return 16 if self.diving or self.drift is not None or 0 < self.lab < 1 or self.stage in (1, 4) and not self.own else 33
 
     def preview(self):
         if not self.said:
@@ -691,8 +980,15 @@ class Main(appkit.App):
             self._fly(dt)
         elif not self.nf:
             alone = time.ticks_diff(now, self.t_up)
-            if alone > ALONE_S * 1000:
-                self.fly_to(self.n + 1)
+            back = alone / 1000 - (ALONE_S - AHEAD_S - COLOURS_S)
+            if back > 0 and not self.playing and self.drift is None:
+                self._run_back(back)
+            if self.drift is not None:
+                self._back_out(dt)
+            elif alone > ALONE_S * 1000:
+                self._let_go()
+            elif alone > (ALONE_S - AHEAD_S) * 1000 and not self.more and not self.playing:
+                self._ready()
             elif alone > 5000:
                 self.want = None
         if self.grab and self.nf and not self.moved and not self.diving \
@@ -706,18 +1002,23 @@ class Main(appkit.App):
             v.k = self._limit(v.k * math.exp(-DIVE * self._slow() * ease(self.pace) * dt * self.diving * (1 if self.diving > 0 else 1.5)))
             v.hold(self.mid_p, self.cur_w)
             self._keep_near()
-        self.shift = (self.shift + 65536 / CYCLE_S * dt) % 65536
+        if self.shift0 is None and not (self.playing and self.own):
+            self.shift = (self.shift + 65536 / CYCLE_S * dt) % 65536
         cut, self.cut = self.cut, False
         if cut:
             self.shift = 0.0
             self.engine.palette(PALETTES[self.pi][1])
         soft, self.soft = cut or self.soft, False
         label = self._caption(dt)
-        s = self.engine.ask(FRAME, self._moving(), int(self.shift), soft, self._film(), view=self.view, zoom=HOME_H / H / self.view.k, label=label)
+        s = self.engine.ask(FRAME, self._moving(), int(self.next[0].shift if self.next else self.shift), soft, 2 if self.playing else 0, view=self.view, zoom=HOME_H / H / self.view.k, label=label)
         if s is None:
             self.redraw = True
             return self._broken()
         self.said = s
+        if not self.playing and self.drift is None:
+            self._keep()
+        elif self.playing and self.own:
+            self._make(s)
         self._hear()
         self._pace()
         self.more = bool(s[1] & 2)
