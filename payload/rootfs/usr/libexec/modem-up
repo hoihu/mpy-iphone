@@ -70,11 +70,25 @@ rebind_ehci() {
     sleep 0.3
 }
 
+# The modem's serial port, by the USB host it hangs on: a serial adapter in the
+# Lightning port may have taken ttyUSB0.
+modem_tty() {
+    for d in /sys/bus/usb-serial/devices/ttyUSB*; do
+        case "$(readlink -f "$d")" in */"$EHCI_DEV"/*) echo "/dev/${d##*/}"; return ;; esac
+    done
+}
+
 power_sahara() {
     echo off > "$BB/control"; sleep 0.5
     rebind_ehci
     echo on > "$BB/control"
-    wait_path /dev/ttyUSB0 50
+    i=0
+    while [ "$i" -lt 50 ]; do
+        tty=$(modem_tty)
+        [ -z "$tty" ] || [ ! -e "$tty" ] || return 0
+        sleep 0.2; i=$((i + 1))
+    done
+    return 1
 }
 
 for mod in apple-baseband qcserial qmi_wwan; do modprobe "$mod" 2>/dev/null || true; done
@@ -109,7 +123,7 @@ for b in /run/restoresbl1.blob /data/secrets/restoresbl1.blob "$image/restoresbl
 # fine, so try again before believing that the SFP needs an update.
 normal_sbl1() {
     n=1
-    until power_sahara && SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit"; do
+    until power_sahara && SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" "$tty" --unit="$unit"; do
         echo "modem-up: modem start failed ($n)"
         [ "$n" -lt 4 ] || return 1
         n=$((n + 1))
@@ -124,17 +138,17 @@ boot_modem() {
     if [ ! -f "$fw/bbticket.der" ] && [ -n "$tss" ] && [ -f "$fw/restoresbl1.mbn" ]; then
         echo "modem-up: programming baseband SFP via restoresbl1 + TSS"
         power_sahara || return 1
-        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
+        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" "$tty" --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
     fi
     if ! normal_sbl1; then
         [ -n "$tss" ] && [ -f "$fw/restoresbl1.mbn" ] || return 1
         echo "modem-up: normal sbl1 failed; updating SFP via restoresbl1 + TSS and retrying"
         power_sahara || return 1
-        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
+        SAHARA_TIMEOUT=8000 micropython "$share/sahara.py" "$fw" "$tty" --unit="$unit" --map=21=restoresbl1.mbn --tss="$tss" || true
         [ -f "$fw/bbticket.der" ] && cp "$fw/bbticket.der" /run/bbticket.der
         power_sahara || return 1
-        SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" /dev/ttyUSB0 --unit="$unit" || return 1
+        SAHARA_TIMEOUT=30000 micropython "$share/sahara.py" "$fw" "$tty" --unit="$unit" || return 1
         # The modem takes only this ticket from now on. Keep it where the next
         # start looks first, or that one would bring the old ticket back.
         if [ -d /data/secrets ] && ! cmp -s "$fw/bbticket.der" /data/secrets/bbticket.der; then
