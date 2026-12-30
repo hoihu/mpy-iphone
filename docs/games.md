@@ -99,6 +99,46 @@ A package finds its own files by `__file__.rsplit("/", 1)[0]`.
 is in `app.json`. `apps/fractals` is one, with a program in C that does its
 arithmetic (`src/`, `build.sh`, and `package.sh` that puts it into the package).
 
+### What the phone tells
+
+An app subscribes to what it wants to know. Its callback gets the last value at
+once and then every change:
+
+```python
+def open(self):
+    self.subscribe("battery", self.on_battery)
+    self.subscribe("side", self.on_side)
+
+def on_battery(self, b):
+    self.level = b["capacity"]
+    self.dirty = True
+```
+
+| Topic | Value |
+|---|---|
+| `time` | `time.localtime()`, every second |
+| `battery` | dict: `capacity` in percent, `charger`, ... (`sysinfo.battery()`) |
+| `gps` | dict: the GPS receiver's state and position; None without it |
+| `wifi` | dict: `state`, `ip`, ... (`sysinfo.wifi()`) |
+| `cell` | dict: SIM, operator, signal |
+| `light` | the light around the phone, in lux |
+| `side` | the side that points up: `"top"`, `"right"`, `"bottom"`, `"left"`. Lying flat it stays what it was |
+| `motion` | dict, 30 times a second: `up`, `rate`, `heading`, `state`, `q`, `samples`, ... (`system/posture.py`) |
+| `heat`, `system`, `storage` | the chip's temperature; load and memory; space on `/data` |
+| `volume`, `mute` | the volume, 0.0 to 1.0; the switch at the side |
+
+- Any of them can be None: no sensor, no signal, or the simulator.
+- The hardware runs only while somebody subscribes, and an app's subscriptions
+  rest while it is not in front. `self.subscribe(topic, fn, background=True)`
+  goes on, also with the display dark if the app called
+  `self.ctx.stay_awake(True)`. That costs battery: do it only while needed.
+- `side` turns a picture or a layout. `motion` steers: `up` for tilting, `rate`
+  for quick turns, `heading` for a compass. It carries every reading of the
+  gyroscope since the last message in `samples`. A game that has to react
+  within less than 33 ms opens `motion.Stream` instead (`system/motion.py`).
+- `side`, `motion` and messages in the dark need `"api": 3`.
+- In the simulator, `pub side "left"` in the script plays the sensor.
+
 ## When the system changes
 
 A change to what packages use (`appkit`, `gamekit`, `music`, the arcade's

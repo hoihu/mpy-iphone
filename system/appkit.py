@@ -147,7 +147,8 @@ class Context:
     # --- messages -----------------------------------------------------------
     def subscribe(self, topic, cb, background=False):
         """Hear a topic while the app is on the screen; with background=True
-        also while it is not (that keeps the topic's service running)."""
+        also while it is not (that keeps the topic's service running), and with
+        the display dark if the app keeps the phone awake (stay_awake)."""
         entry = [topic, cb, background, None]
         self.subs.append(entry)
         if background or self.live:

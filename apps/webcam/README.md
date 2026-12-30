@@ -34,10 +34,8 @@ sends them to up to eight viewers; `src/pack.c` wraps them as fragmented MP4 or
 RTP. A viewer that cannot keep up goes on at the next key frame. `main.py` is
 the app: a switch, the address and its QR code (`qr.py`).
 
-`lean.py` says which side of the phone is up, from the gyroscope and the
-accelerometer (`motion.Fusion`). The server runs it while somebody watches, as
-the shell rests while the display is dark; it leaves the sensors free for
-others and takes 6 % of a core. `tests/lean.py` tests it with made-up movements.
+The app hears from the system which side of the phone is up (the topic `side`)
+and tells the server, which tells the pages.
 
 `build/webcam/webcam -c CODE -f FILE.h264` serves a recorded file instead of the
 camera, to try the page without a phone. `build/webcam/bench` measures the

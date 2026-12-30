@@ -1288,8 +1288,14 @@ class Shell:
             timeout = w if timeout < 0 else min(timeout, w)
             if self.touch is None and self.sim is None:
                 timeout = 500 if timeout < 0 else min(timeout, 500)   # look for it again soon
-        elif self.dark_since is not None:
-            timeout = SUSPEND_AFTER_MS
+        else:
+            if self.holds:
+                # dark, but an app is at work: its background subscriptions go on
+                w = services.run()
+                bus.pump()
+                timeout = 0 if bus.pending() else -1 if w is None else max(1, w)
+            if self.dark_since is not None:
+                timeout = SUSPEND_AFTER_MS if timeout < 0 else min(timeout, SUSPEND_AFTER_MS)
         if self.buttons:
             w = self.held(time.ticks_ms())
             if not self.alive:

@@ -1,7 +1,6 @@
 // The Webcam app's server: the camera as H.264 for whoever knows the code.
 //
 //   webcam -c CODE [-s STATE FILE] [-p HTTP PORT] [-r RTSP PORT] [-f FILE.h264]
-//          [-l PROGRAM]
 //
 //   http://PHONE/CODE/           a page that shows it, in any browser
 //   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4
@@ -16,10 +15,8 @@
 // The app (../main.py) starts it and talks to it over stdin, a word and a
 // value a line, and reads the state file, the same JSON, once a second:
 //   camera rear|front    quality low|medium|high
+//   side top|left|bottom|right     (of the phone, that points up)
 //   code NEW             quit (as does the end of stdin)
-//
-// PROGRAM (../lean.py) says which side of the phone points up, a line
-// "side top|left|bottom|right" at every change. It runs while somebody watches.
 //
 // Every picture is kept once, in a ring. A viewer has a place in it, and is
 // sent the next one when the last has gone out; who falls behind goes on at
@@ -35,7 +32,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -99,13 +95,6 @@ static int64_t again_ms, idle_ms, key_ms, opened_ms;
 static unsigned count_frames, count_bytes;
 static double now_fps, now_kbit;
 static int changed;                         // something the pages want to know at once
-
-static const char *lean;                    // -l: says how the phone is held
-static int lean_fd = -1;
-static pid_t lean_pid;
-static int64_t lean_ms;
-static char lean_line[64];
-static int lean_len;
 
 static uint8_t *file;                       // -f: made-up camera
 static size_t file_len, file_at;
@@ -401,63 +390,6 @@ static void tell_pages(void) {              // who has not taken the last one ye
         }
     }
     changed = 0;
-}
-
-// The program that says how the phone is held: only while somebody watches.
-static void lean_run(int wanted) {
-    if (lean == NULL || (lean_fd >= 0) == !!wanted || (wanted && now_ms() - lean_ms < 5000)) {
-        return;
-    }
-    if (!wanted) {
-        kill(lean_pid, SIGTERM);
-        close(lean_fd);
-        lean_fd = -1;
-        lean_ms = 0;
-        return;
-    }
-    int p[2];
-    lean_ms = now_ms();                     // one that ends at once is not started all the time
-    if (pipe2(p, O_CLOEXEC) < 0) {
-        return;
-    }
-    lean_pid = fork();
-    if (lean_pid == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        signal(SIGPIPE, SIG_DFL);
-        dup2(p[1], 1);
-        int null = open("/dev/null", O_RDONLY);
-        dup2(null, 0);
-        execlp("micropython", "micropython", lean, (char *)NULL);
-        _exit(127);
-    }
-    close(p[1]);
-    if (lean_pid < 0) {
-        close(p[0]);
-        return;
-    }
-    fcntl(p[0], F_SETFL, O_NONBLOCK);
-    lean_fd = p[0];
-    lean_len = 0;
-}
-
-static void lean_hear(void) {
-    ssize_t n = read(lean_fd, lean_line + lean_len, sizeof(lean_line) - 1 - (size_t)lean_len);
-    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
-        close(lean_fd);
-        lean_fd = -1;
-        return;
-    }
-    lean_len += n > 0 ? (int)n : 0;
-    lean_line[lean_len] = 0;
-    for (char *e; (e = strchr(lean_line, '\n')) != NULL;) {
-        *e = 0;
-        if (strncmp(lean_line, "side ", 5) == 0) {
-            set("side", lean_line + 5);
-        }
-        lean_len -= (int)(e + 1 - lean_line);
-        memmove(lean_line, e + 1, (size_t)lean_len + 1);
-    }
-    lean_len = lean_len >= (int)sizeof(lean_line) - 1 ? 0 : lean_len;
 }
 
 static void answer(peer_t *p, const char *status, const char *type, const char *body, size_t n) {
@@ -791,11 +723,9 @@ int main(int argc, char **argv) {
     char line[200], s[600], state_new[210];
     const char *state_file = NULL;
     int line_len = 0, bye = 0, o;
-    while ((o = getopt(argc, argv, "c:s:p:r:f:l:")) != -1) {
+    while ((o = getopt(argc, argv, "c:s:p:r:f:")) != -1) {
         if (o == 'c') {
             snprintf(code, sizeof(code), "%s", optarg);
-        } else if (o == 'l') {
-            lean = optarg;
         } else if (o == 's') {
             state_file = optarg;
             snprintf(state_new, sizeof(state_new), "%.200s.new", optarg);
@@ -826,7 +756,6 @@ int main(int argc, char **argv) {
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGCHLD, SIG_IGN);
     fcntl(0, F_SETFL, O_NONBLOCK);
     http_fd = door(SOCK_STREAM, &http_port, 8080);
     rtsp_fd = door(SOCK_STREAM, &rtsp_port, 8554);
@@ -849,13 +778,12 @@ int main(int argc, char **argv) {
     int64_t said_ms = 0;
     idle_ms = now_ms();
     while (!bye) {
-        struct pollfd f[9 + PEERS];
-        int who[9 + PEERS], n = 0, wait = 200, watching = watchers();
+        struct pollfd f[8 + PEERS];
+        int who[8 + PEERS], n = 0, wait = 200, watching = watchers();
         for (int i = 0; i < PEERS; i++) {
             watching += peers[i] != NULL && peers[i]->describe;
         }
         int64_t now = now_ms();
-        lean_run(watchers() > 0);
         if (watching) {
             idle_ms = now;
             if (!on && now >= again_ms) {
@@ -872,7 +800,6 @@ int main(int argc, char **argv) {
         LISTEN(rtsp_fd, POLLIN, -3);
         LISTEN(udp_rtp, POLLIN, -4);
         LISTEN(udp_rtcp, POLLIN, -4);
-        LISTEN(lean_fd, POLLIN, -6);        // (-1 is nothing to poll)
         if (on && file == NULL) {
             int v[2];
             video_fds(&video, v);
@@ -932,8 +859,6 @@ int main(int argc, char **argv) {
                 }
             } else if (who[i] == -5) {
                 pictures = 1;
-            } else if (who[i] == -6) {
-                lean_hear();
             }
         }
         if (changed || now_ms() - said_ms >= 1000) {
@@ -981,6 +906,5 @@ int main(int argc, char **argv) {
         }
     }
     camera_off();
-    lean_run(0);
     return 0;
 }

@@ -9,6 +9,8 @@
 #   system    sysinfo.system(): uptime, load, memory         3 s
 #   storage   sysinfo.storage(): /data mounted, size, free   5 s
 #   light     ambient light in lux, or None                  3 s
+#   side      which side of the phone points up              0.1 s
+#   motion    how it is held and turned (posture.py)         33 ms
 #
 # A service works only while its topic has a subscriber (bus.demand): nobody
 # looking at the battery level, nobody reading it. The same switches hardware:
@@ -20,7 +22,9 @@
 #   import services
 #   services.add("steps", 1000, read_steps, start=sensor_on, stop=sensor_off)
 #
-# The shell calls run() in its loop and flush() before the phone sleeps.
+# The shell calls run() in its loop and flush() before the phone sleeps. With the
+# display dark it goes on while an app keeps the phone awake (ctx.stay_awake),
+# for those who subscribed with background=True.
 import os
 import time
 
@@ -31,10 +35,11 @@ LINGER_GPS = 120
 
 _all = {}
 _NEVER = object()
+SAME = object()     # read() has nothing new to say
 
 
 class Service:
-    def __init__(self, topic, every, read, start, stop, linger, align):
+    def __init__(self, topic, every, read, start, stop, linger, align, keep):
         self.topic = topic
         self.every = every      # ms between two readings
         self.read = read
@@ -42,16 +47,19 @@ class Service:
         self.stop = stop
         self.linger = linger    # ms the hardware stays on after the last subscriber
         self.align = align      # read on the second, not every ms after the last
+        self.keep = keep        # its last value still holds after it stopped
         self.on = False
         self.due = 0
         self.stop_at = None     # ticks_ms when a lingering service stops
         self.value = _NEVER
 
 
-def add(topic, every, read, start=None, stop=None, linger=0, align=False):
+def add(topic, every, read, start=None, stop=None, linger=0, align=False, keep=True):
     """Publish read()'s value on the topic, every that many milliseconds while
-    somebody subscribes. start() and stop() switch what it reads from."""
-    s = _all[topic] = Service(topic, every, read, start, stop, linger, align)
+    somebody subscribes. start() and stop() switch what it reads from. With
+    keep=False the last value goes when the service stops: who subscribes later
+    is not told what is long past."""
+    s = _all[topic] = Service(topic, every, read, start, stop, linger, align, keep)
     if bus.wanted(topic):
         _demand(topic, True)
     return s
@@ -70,6 +78,9 @@ def _stop(s):
     s.on = False
     s.stop_at = None
     _call(s, s.stop)
+    if not s.keep:
+        s.value = _NEVER
+        bus.forget(s.topic)
 
 
 def _demand(topic, wanted):
@@ -119,7 +130,7 @@ def run():
                 except Exception as e:
                     print("service %s: %r" % (s.topic, e))
                     value = None
-                if s.value is _NEVER or value != s.value:
+                if value is not SAME and (s.value is _NEVER or value != s.value):
                     s.value = value
                     bus.publish(s.topic, value)
                 if s.align:
@@ -187,3 +198,5 @@ def setup():
     add("system", 3000, sysinfo.system)
     add("storage", 5000, sysinfo.storage)
     add("light", 3000, _lux)
+    import posture
+    posture.setup()

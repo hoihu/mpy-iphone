@@ -202,6 +202,7 @@ class Main(appkit.App):
         self._white = False  # the screen is the flash
         self._level = None   # the light before that
         self._up = None      # where up is, smoothed
+        self._side = None    # the side of the phone that is up
         self.turn = 0
         self._gps = None     # the subscription
         self._n = 0
@@ -260,6 +261,7 @@ class Main(appkit.App):
     def open(self):
         if self.conf["place"]:
             self._place(True)
+        self.subscribe("side", self.on_side)
         self.draw_chrome()
 
     def close(self):
@@ -867,7 +869,13 @@ class Main(appkit.App):
         except AttributeError:
             return None             # an older v4l2 module
 
+    def on_side(self, side):
+        self._side = side
+
     def _tilt(self):
+        turn = camera.turned(self.which, self._side)
+        if turn is not None:
+            self.turn = turn
         if not motion:
             return
         try:
@@ -877,9 +885,6 @@ class Main(appkit.App):
         if not a:
             self._up = None
             return
-        turn = camera.turned(self.which, motion.side_up(a))
-        if turn is not None:
-            self.turn = turn
         u = self._up
         self._up = a if u is None else tuple(p + (q - p) * 0.4 for p, q in zip(u, a))
 

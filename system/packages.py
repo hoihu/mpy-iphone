@@ -17,6 +17,7 @@
 # kind: "game" is started from the Arcade, "app" from the launcher.
 # api: the version of what the system offers that the package was written for.
 #   2: "cpu" and ctx.cpu()
+#   3: the topics "side" and "motion"; background subscriptions in the dark
 # cpu: how fast the CPUs may have to run, "low" to "full" (heat.py); without it
 #   "full".
 #
@@ -26,7 +27,7 @@ import json
 import os
 import sys
 
-API = 2                     # what this system offers (appkit, gamekit, soundtrack, music)
+API = 3                     # what this system offers (appkit, gamekit, soundtrack, music)
 OLDEST = 1                  # ... and the oldest it still serves
 DIR = os.getenv("MPY_APPS") or "/data/apps"      # the simulator has its own
 

@@ -26,6 +26,9 @@
 # A Stream keeps the sensor on until it is closed: close it when the app leaves
 # the screen. One Stream per sensor at a time, others get OSError EBUSY.
 #
+# An app that only wants to know how the phone is held subscribes to "side" or
+# "motion" instead (posture.py): any number of them can, at the same time.
+#
 # compass() is raw: the phone's own magnets are in it, ten times as strong as
 # the earth. Orientation knows better:
 #
@@ -61,6 +64,7 @@ DEV_DIR = "/dev"
 CAL_FILE = "/data/var/compass.json"
 
 ENODEV = 19
+EBUSY = 16
 
 # kind: IIO device name, channel prefix, factor from IIO's unit to ours
 _KINDS = {
@@ -70,6 +74,9 @@ _KINDS = {
 }
 _SAMPLE = "<iiiiq"      # x, y, z, padding, time in ns
 _SAMPLE_LEN = 24
+
+
+lend = None     # posture.py: asked for a sensor that is taken; True if it was given back
 
 
 def _read(path):
@@ -133,6 +140,17 @@ class Sensor:
                             int(_read(p + "_z_raw")))
 
 
+def free(*kinds):
+    """True if nobody streams from these sensors. Costs next to nothing, where
+    a Stream takes the sensor 60 ms to start."""
+    try:
+        for kind in kinds:
+            open(DEV_DIR + "/" + Sensor(kind).dev, "rb").close()
+    except OSError:
+        return False
+    return True
+
+
 class Stream:
     """Every sample of a sensor, hz (1 to 100) of them a second. depth is how
     many the kernel keeps between two reads, a second's worth by default; the
@@ -147,8 +165,13 @@ class Stream:
         self.last = None
         self.sensor = s = Sensor(kind)
         self.buf = buf = s.dir + "/buffer0"
+        try:
+            self.f = open(DEV_DIR + "/" + s.dev, "rb")
+        except OSError as e:            # EBUSY: somebody else streams
+            if e.errno != EBUSY or not lend or not lend():
+                raise
+            self.f = open(DEV_DIR + "/" + s.dev, "rb")
         self.old_hz = _read(s.dir + "/sampling_frequency")
-        self.f = open(DEV_DIR + "/" + s.dev, "rb")     # EBUSY: somebody else streams
         try:
             _write(buf + "/enable", 0)      # left on by a program that crashed
             _write(s.dir + "/current_timestamp_clock", "monotonic")
@@ -392,6 +415,17 @@ def _rotate(q, v):
     return (a + w * tx + y * tz - z * ty, b + w * ty + z * tx - x * tz, c + w * tz + x * ty - y * tx)
 
 
+def to_world(q, v):
+    """A direction on the phone's axes as (east, north, up), by an attitude q."""
+    return _rotate(q, v)
+
+
+def to_phone(q, v):
+    """A direction (east, north, up) on the phone's axes."""
+    w, x, y, z = q
+    return _rotate((w, -x, -y, -z), v)
+
+
 class Fusion:
     """The arithmetic of Orientation, fed with rows of (t_us, x, y, z)."""
     WRONG = 0.25    # a field this much off the earth's is not the earth's
@@ -436,14 +470,11 @@ class Fusion:
 
     def to_world(self, v):
         """A direction on the phone's axes, as (east, north, up)."""
-        return _rotate(self.q, v) if self.q else None
+        return to_world(self.q, v) if self.q else None
 
     def to_phone(self, v):
         """A direction (east, north, up), on the phone's axes."""
-        if self.q is None:
-            return None
-        w, x, y, z = self.q
-        return _rotate((w, -x, -y, -z), v)
+        return to_phone(self.q, v) if self.q else None
 
     def feed(self, accel=(), gyro=(), compass=()):
         rows = [(r[0], 0, r) for r in gyro] + [(r[0], 1, r) for r in accel] + [(r[0], 2, r) for r in compass]
@@ -599,11 +630,13 @@ def _dip(m, up, n):
 
 class Orientation(Fusion):
     """Which way the phone points and how it is held, from all three sensors.
-    They stay on until close(). OSError without them, or if one is streaming."""
+    They stay on until close(). OSError without them, or if one is streaming.
+    Without the compass there is no heading, and less to do."""
 
-    def __init__(self, hz=50, file=CAL_FILE):
+    def __init__(self, hz=50, file=CAL_FILE, compass=True):
         super().__init__()
         self.file = file
+        self.hz = hz
         self.streams = []
         try:
             with open(file) as f:
@@ -614,18 +647,29 @@ class Orientation(Fusion):
             pass
         self._saved = self.offset
         try:
-            for kind in ("gyro", "accel", "compass"):
+            for kind in ("gyro", "accel", "compass")[:3 if compass else 2]:
                 self.streams.append(Stream(kind, hz))
         except OSError:
             self.close()
             raise
 
+    def use_compass(self, on):
+        """Switch the compass on or off."""
+        if on and len(self.streams) == 2:
+            self._jump = True           # the heading of before is an old one
+            self.streams.append(Stream("compass", self.hz))
+        elif not on and len(self.streams) == 3:
+            self.streams.pop().close()
+            self.heading = None
+            self._jump = True
+
     def update(self, wait=0):
         """Take in the new samples; waits up to that many ms for the first.
         Returns the gyroscope's, rest taken off: [(t_us, x, y, z), ...]."""
-        g, a, c = self.streams
-        rows = g.read(wait)
-        self.feed(a.read(), rows, c.read())
+        if not self.streams:
+            return []
+        rows = self.streams[0].read(wait)
+        self.feed(self.streams[1].read(), rows, self.streams[2].read() if len(self.streams) > 2 else ())
         b = self.bias or (0, 0, 0)
         return [(t, x - b[0], y - b[1], z - b[2]) for t, x, y, z in rows]
 

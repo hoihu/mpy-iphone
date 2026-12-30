@@ -80,6 +80,11 @@ def publish(topic, value=None, retain=True):
         _queue.append((sub, value))
 
 
+def forget(topic):
+    """Drop the topic's last value: it would mislead who subscribes later."""
+    _last.pop(topic, None)
+
+
 def last(topic, default=None):
     return _last.get(topic, default)
 

@@ -61,7 +61,7 @@ class Server:
         os.system("killall webcam 2>/dev/null; mkdir -p -m 700 %s; cd %s && rm -f ask state state.new log; mkfifo -m 600 ask" % (RUN, RUN))
         # It ends when nobody has `ask` open for writing any more. So it starts
         # before that is open here: it would inherit it.
-        os.system("%s/bin/webcam -c %s -s %s/state -l %s/lean.py <%s/ask >%s/log 2>&1 &" % (HERE, conf["code"], RUN, HERE, RUN, RUN))
+        os.system("%s/bin/webcam -c %s -s %s/state <%s/ask >%s/log 2>&1 &" % (HERE, conf["code"], RUN, RUN, RUN))
         self.ask = open(RUN + "/ask", "r+b")
         self.since = time.ticks_ms()
         self.say("camera", conf["camera"])
@@ -104,7 +104,7 @@ class Main(appkit.App):
         self.server = None
         self.state = {}
         self.trouble = ""
-        self.clock = None           # the subscription while it is on
+        self.subs = ()              # while it is on
         self.ip = None
         self.told = 0               # ticks of the last word to it: its state may be older
         self.drawn = {}
@@ -139,14 +139,17 @@ class Main(appkit.App):
         self.state = {}
         self.server = Server(self.conf)
         self.told = time.ticks_ms()
-        self.clock = bus.subscribe("time", self.on_time, "webcam")     # wherever the user is
+        # wherever the user is, and with the display dark
+        self.subs = [bus.subscribe("time", self.on_time, "webcam"), bus.subscribe("side", self.on_side, "webcam")]
         self.ctx.stay_awake(True)
 
     def stop(self):
         if self.server:
             self.server.end()
             self.server = None
-            bus.unsubscribe(self.clock)
+            for s in self.subs:
+                bus.unsubscribe(s)
+            self.subs = ()
             self.ctx.stay_awake(False)
         self.state = {}
 
@@ -154,6 +157,10 @@ class Main(appkit.App):
     def on_wifi(self, w):
         self.ip = w.get("ip") if w and w.get("state") == "connected" else None
         self.dirty = self.draw() or self.dirty
+
+    def on_side(self, side):
+        if self.server and side:
+            self.server.say("side", side)       # for a picture that stands upright
 
     def on_time(self, _):
         if not self.server:

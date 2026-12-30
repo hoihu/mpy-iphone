@@ -1,4 +1,4 @@
-# Checks system/motion.py and pmu.adc() against a made-up /sys and /dev
+# Checks system/motion.py, system/posture.py and pmu.adc() against a made-up /sys and /dev
 # (tools/test-motion.sh). The numbers are the apple-oscar driver's: 1/65536 g,
 # degree/s and microtesla per count, and the iPhone 6's mounting matrices.
 import math
@@ -256,6 +256,184 @@ hand = Hand(f, 0, 0, 0)
 hand.along(wave, 1500)
 check("fusion: the gyroscope's error, learned in motion",
       max(abs(a - b) for a, b in zip(f.bias or f._guess, REST)) < 0.5, True)
+
+# --- posture.py: the topics "side" and "motion" -------------------------------
+import random
+import select
+import time
+
+import bus
+import posture
+import services
+
+
+def lean(roll, back):
+    """Up on the phone's axes: turned by roll (90: the right side up), then its
+    top leaning back (90: flat on its back)."""
+    r, b = math.radians(roll), math.radians(back)
+    return math.sin(r) * math.cos(b), math.cos(r) * math.cos(b), math.sin(b)
+
+
+def sides(what, path, want, shake=0.0):
+    """path: [(seconds, roll, back)], a straight way from one to the next. The
+    sensors have their noise, and the gyroscope its error."""
+    f, last, said, t = motion.Fusion(), None, [], 0.0
+    prev = lean(*path[0][1:])
+    for secs, a, b in [(path[0][0], path[0], path[0])] + [(b[0], a, b) for a, b in zip(path, path[1:])]:
+        n = max(1, int(secs / 0.04))
+        for i in range(1, n + 1):
+            u = lean(a[1] + (b[1] - a[1]) * i / n, a[2] + (b[2] - a[2]) * i / n)
+            w = [u[k - 2] * prev[k - 1] - u[k - 1] * prev[k - 2] for k in range(3)]     # the turn from prev to u
+            prev, t = u, t + 0.04
+            us = int(t * 1e6)
+            f.feed([(us,) + tuple([v + random.uniform(-shake - .01, shake + .01) for v in u])],
+                   [(us,) + tuple([v / 0.04 * 180 / math.pi + e + random.uniform(-.3, .3) for v, e in zip(w, (-2.2, .3, 0))])])
+            s = posture.side(f.up, last)
+            if s != last:
+                last = s
+                said.append(s)
+    check("side: " + what, said, want)
+
+
+random.seed(1)
+sides("upright", [(3, 0, 0)], ["top"])
+sides("upright, leaning back 60 degrees", [(3, 0, 60)], ["top"])
+sides("upright, leaning forward 60 degrees", [(3, 0, -60)], ["top"])
+sides("each of them", [(1, 0, 10), (.5, 90, 10), (1, 90, 10), (.5, 180, 10), (1, 180, 10), (.5, 270, 10), (1, 270, 10),
+                       (.5, 360, 10), (1, 360, 10)], ["top", "right", "bottom", "left", "top"])
+sides("landscape to portrait, quickly", [(1, 90, 0), (.2, 0, 0), (1, 0, 0)], ["right", "top"])
+sides("laid flat keeps its side", [(1, 90, 0), (1, 90, 88), (3, 90, 88)], ["right"])
+sides("flat from the start says nothing", [(3, 0, 89)], [])
+sides("a hand that wavers about 45 degrees", [(1, 0, 0)] + [(.4, 45 + 8 * (-1) ** i, 5) for i in range(12)], ["top"])
+sides("walking", [(6, 0, 20)], ["top"], shake=0.5)
+
+# the services, with devices that let only one in, as the kernel's
+taken = set()
+w.close()
+
+
+class Device:
+    def __init__(self, path):
+        if path in taken:
+            raise OSError(motion.EBUSY)
+        self.f, self.path = io_open(path, "r+b"), path
+        taken.add(path)
+
+    def read(self, n):
+        put(T + "/sys/" + self.path.split("/")[-1] + "/buffer0/data_available", 0)
+        return self.f.read(n)
+
+    def close(self):
+        taken.discard(self.path)
+        self.f.close()
+
+
+class Poll:             # (select wants the file itself)
+    def register(self, dev, what):
+        self.p = select.poll()
+        self.p.register(dev.f, what)
+
+    def poll(self, wait):
+        return self.p.poll(wait)
+
+
+class Select:
+    POLLIN = select.POLLIN
+    poll = Poll
+
+
+motion.select = Select
+io_open = open
+motion.open = lambda path, mode="r": Device(path) if mode == "rb" else io_open(path, mode)
+motion.CAL_FILE = T + "/none.json"
+ACCEL, GYRO, COMPASS = [T + "/dev/iio:device%d" % i for i in (1, 2, 3)]
+clock = 1000
+
+
+def sample(up, turn=(0, 0, 0), n=1):
+    """n readings of each sensor that runs."""
+    global clock
+    for _ in range(n):
+        clock += 20
+        for i, v in ((1, up), (2, turn), (3, (20, 0, 30))):
+            d = "%s/sys/iio:device%d/buffer0/" % (T, i)
+            path = "%s/dev/iio:device%d" % (T, i)
+            if path in taken:
+                put(d + "data_available", int(get(d + "data_available")) + 1)
+                devices[i].write(struct.pack("<iiiiq", *([int(x * 65536) for x in v] + [0, clock * 1000000])))
+
+
+def settle(ms=0):
+    """Let the services read what is due within ms, and deliver it."""
+    end = time.ticks_add(time.ticks_ms(), ms)
+    while True:
+        services.run()
+        bus.pump()
+        if time.ticks_diff(end, time.ticks_ms()) <= 0:
+            return
+        time.sleep_ms(5)
+
+
+devices = {i: io_open("%s/dev/iio:device%d" % (T, i), "r+b") for i in (1, 2, 3)}
+for i in (1, 2, 3):
+    put("%s/sys/iio:device%d/buffer0/data_available" % (T, i), 0)
+raw("iio:device1", "in_accel", (0, 1, 0))
+raw("iio:device2", "in_anglvel", (0, 0, 0))
+posture.setup()
+bus.demand = services._demand
+heard, told = [], []
+check("posture: the sensors are off", taken, set())
+a = bus.subscribe("side", heard.append)
+check("posture: side runs without the compass", taken, {ACCEL, GYRO})
+settle()
+check("posture: says nothing before it knows", heard, [])
+sample((0, 1, 0), n=5)
+settle(110)
+check("posture: side", heard, ["top"])
+sample((0, 1, 0), n=5)
+settle(110)
+check("posture: once", heard, ["top"])
+b = bus.subscribe("motion", told.append)
+check("posture: motion adds the compass", taken, {ACCEL, GYRO, COMPASS})
+settle()
+told.clear()
+sample((0, 1, 0), (0, 0, 10), n=4)
+settle(40)
+check("posture: motion", [len(told) > 0, tuple(round(v, 1) for v in told[0]["up"]), told[0]["state"]], [True, (0, 1, 0), "learning"])
+check("posture: with each reading of the gyroscope", sum([len(m["samples"]) for m in told]), 4)
+check("posture: and an attitude", motion.to_phone(told[-1]["q"], (0, 0, 1)), tuple(told[-1]["up"]))
+
+s = motion.Stream("accel")      # a game wants a sensor for itself
+check("posture: steps aside", taken, {ACCEL})
+told.clear()
+raw("iio:device1", "in_accel", (-1, 0, 0))
+for _ in range(40):
+    settle(40)
+check("posture: goes on with single readings", [heard[-1], len(told) > 20, told[-1]["heading"]], ["left", True, None])
+check("posture: with samples too", len(told[-1]["samples"]), 1)
+posture.posture.again = time.ticks_ms()
+settle(110)
+check("posture: does not take it away", taken, {ACCEL})
+check("free", [motion.free("gyro"), motion.free("gyro", "accel")], [True, False])
+s.close()
+posture.posture.again = time.ticks_ms()
+settle(110)
+check("posture: takes them back", taken, {ACCEL, GYRO, COMPASS})
+bus.unsubscribe(b)
+check("posture: the compass goes with motion", taken, {ACCEL, GYRO})
+check("posture: no old motion for who comes later", bus.last("motion"), None)
+bus.unsubscribe(a)
+check("posture: all off", [taken, get(d1 + "/buffer0/enable")], [set(), "0"])
+check("posture: the last side stays", bus.last("side"), "left")
+
+for i in (1, 2, 3):
+    put("%s/sys/iio:device%d/name" % (T, i), "gone")
+motion._sensors.clear()
+told.clear()
+b = bus.subscribe("motion", told.append)
+a = bus.subscribe("side", heard.append)
+settle(110)
+check("posture: None without sensors", [told, heard[-1]], [[None], None])
 
 print("%d failed" % bad if bad else "all good")
 sys.exit(1 if bad else 0)

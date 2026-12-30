@@ -1,9 +1,9 @@
 # The Compass pane: a compass rose, the phone's own attitude as a small 3D
 # model, and the gyroscope as bars and as a running graph.
 #
-# All of it comes from motion.Orientation, which finds the phone's own magnets
-# while it is turned; until it has, the rose shows how to turn it. A tap on the
-# rose forgets them and starts again. The sensors run only while the pane is up.
+# All of it comes from the topic "motion" (posture.py), which finds the phone's
+# own magnets while it is turned; until it has, the rose shows how to turn it. A
+# tap on the rose forgets them and starts again.
 APP = {"title": "Compass", "color": 0xFF5A5F}
 
 import math
@@ -13,9 +13,9 @@ from array import array
 import appkit
 import fbdev
 import motion
+import posture
 from ui import W, H, MARGIN, BG_TOP, BG_BOT, CARD, CARD_HI, LINE, FG, DIM, MUTED, ACCENT, GOOD, WARN, BAD, mix
 
-FRAME_MS = 33
 RED = 0xFF4B55          # north, and the x axis
 AXES = (("Tilt", RED), ("Roll", GOOD), ("Turn", ACCENT))
 
@@ -152,71 +152,48 @@ class _Phone:
 
 class Main(appkit.App):
     def open(self):
-        self.o = None           # motion.Orientation while the pane is up
+        self.m = None           # what the topic "motion" said last, while the pane is up
         self.error = None
+        self.fresh = False
         self.phone = _Phone()
         self.trace = [(0.0, 0.0, 0.0)] * SAMPLES
         self.rates = [0.0, 0.0, 0.0]
         self.scale = SCALES[0]
-        self.due = time.ticks_ms()
         self.pill = None
         self.static = fbdev.FB(None, W, H)
         self._draw_static(self.static)
         self.fb.blit(self.static, 0, 0)
         self._draw()
+        self.subscribe("motion", self.on_motion)
 
     def close(self):
-        self.leave()
         self.static = None
 
-    def enter(self):
-        try:
-            self.o = motion.Orientation()
-            self.error = None
-        except OSError as e:
-            self.error = "In use" if e.errno == 16 else "No sensors"
-        self.due = time.ticks_ms()
-        self.dirty = True
-
     def leave(self):
-        if self.o:
-            self.o.close()
-            self.o = None
+        self.m = None
 
     def preview(self):
         pass                    # the picture of last time: no sensors for a peek
 
     def on_tap(self, x, y):
-        if self.o and x is not None and (x - CX) ** 2 + (y - CY) ** 2 < R * R:
-            self.o.relearn()
+        if self.m and x is not None and (x - CX) ** 2 + (y - CY) ** 2 < R * R:
+            posture.relearn()
 
-    def wait_ms(self):
-        return max(0, time.ticks_diff(self.due, time.ticks_ms())) if self.o else None
+    def on_motion(self, m):
+        self.m = m
+        self.error = None if m else "No sensors"
+        if m:
+            self.trace += [r[1:] for r in m["samples"]]
+            if len(self.trace) > SAMPLES:
+                self.trace = self.trace[-SAMPLES:]
+            for i in range(3):
+                self.rates[i] += 0.4 * (m["rate"][i] - self.rates[i])
+        self.fresh = True
 
     def tick(self):
-        now = time.ticks_ms()
-        if not self.o:
-            dirty, self.dirty = self.dirty, False
-            if dirty:
-                self._draw()
-            return dirty
-        if time.ticks_diff(self.due, now) > 0:
+        if not self.fresh:
             return False
-        self.due = time.ticks_add(now, FRAME_MS)
-        o = self.o
-        try:
-            rows = o.update()
-        except OSError as e:
-            print("compass:", e)
-            self.leave()
-            self.error = "No answer"
-            rows = ()
-        for _, x, y, z in rows:
-            self.trace.append((x, y, z))
-        if len(self.trace) > SAMPLES:
-            self.trace = self.trace[-SAMPLES:]
-        for i in range(3):
-            self.rates[i] += 0.4 * (o.rate[i] - self.rates[i])
+        self.fresh = False      # (several messages, one picture)
         self._draw()
         return True
 
@@ -256,12 +233,12 @@ class Main(appkit.App):
         self._draw_graph()
 
     def _draw_pill(self):
-        o = self.o
-        if o is None:
+        m = self.m
+        if m is None:
             text, color = self.error or "", MUTED
-        elif o.state == "ok":
-            text, color = "%d uT" % round(o.strength or o.field), GOOD
-        elif o.state == "disturbed":
+        elif m["state"] == "ok":
+            text, color = "%d uT" % round(m["strength"] or m["field"]), GOOD
+        elif m["state"] == "disturbed":
             text, color = "Magnet nearby", WARN
         else:
             text, color = "Calibrating", WARN
@@ -283,20 +260,20 @@ class Main(appkit.App):
     def _draw_dial(self):
         fb = self.fb
         self._back(*DIAL)
-        o = self.o
-        heading = o.heading if o else None
-        known = heading is not None and o.state == "ok"
+        m = self.m
+        heading = m["heading"] if m else None
+        known = heading is not None and m["state"] == "ok"
         self._draw_rose(heading or 0.0, 255 if known else 70)
         # the mark at the top: where the phone points
         color = FG if known else MUTED
         fb.tri(CX - 15, CY - R - 20, CX + 15, CY - R - 20, CX, CY - R + 8, BG_TOP)
         fb.tri(CX - 11, CY - R - 18, CX + 11, CY - R - 18, CX, CY - R + 3, color)
-        if o is None:
+        if m is None:
             self._center(self.error or "", CY - 26, DIM, "sans_lg")
         elif heading is None:
-            if o.offset is None:
-                self._draw_lesson(o.progress)
-            elif o.state == "disturbed":        # and has been from the start
+            if m["state"] == "learning":
+                self._draw_lesson(m["progress"])
+            elif m["state"] == "disturbed":     # and has been from the start
                 self._center("Lift me up", CY - 30, FG, "sans")
                 self._center("too magnetic here", CY + 4, DIM, "sans")
         else:
@@ -372,12 +349,13 @@ class Main(appkit.App):
         fb = self.fb
         x, y, w, h = MARGIN + 2, CARDS_Y + 48, HALF - 4, CARDS_H - 50
         self._back(x, y, w, h)
-        up = self.o.up if self.o else None
-        self._draw_floor(self.o is not None and self.o.heading is not None)
+        m = self.m
+        up = m["up"] if m else None
+        self._draw_floor(m is not None and m["heading"] is not None)
         if up is None:
             self.phone.draw(fb, MODEL[0], MODEL[1], SIZE, (1, 0, 0), (0, 0.954, -0.3), (0, 0.3, 0.954))
             return
-        self.phone.draw(fb, MODEL[0], MODEL[1], SIZE, *[self.o.to_phone(v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))])
+        self.phone.draw(fb, MODEL[0], MODEL[1], SIZE, *[motion.to_phone(m["q"], v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))])
         # both from the level: steady in every attitude, unlike motion.tilt()
         for i, (name, v) in enumerate((("pitch", up[1]), ("roll", up[0]))):
             ty = y + 26 + i * 82
@@ -425,7 +403,7 @@ class Main(appkit.App):
             unit, _ = fb.measure("/s", "mono")
             tw, _ = fb.measure(text, "sans_lg")
             tx = x + w - unit - 18
-            fb.text(text, tx - tw, y - 10, FG if self.o else MUTED, 1, None, "sans_lg")
+            fb.text(text, tx - tw, y - 10, FG if self.m else MUTED, 1, None, "sans_lg")
             _soft_ring(fb, tx + 8, y + 8, 4, 1.8, DIM)
             fb.text("/s", x + w - unit, y + 4, DIM, 1, None, "mono")
             # from the middle, growing fast at first: a gentle turn shows too

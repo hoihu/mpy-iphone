@@ -286,6 +286,7 @@ A shell and its apps. `main.py` only starts the shell.
 | `settings.py` | Every setting: its name, choices, default and search words; kept in `/data/var/settings.json` |
 | `keyboard.py` | The keyboard on the screen, for any app |
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
+| `posture.py` | How the phone is held, for every app at once: the topics `side` and `motion` |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
 | `ui.py` | The system panes' palette and widgets |
 | `sim.py` | Scripted fingers and buttons for `tools/sim.sh` |
@@ -446,6 +447,8 @@ value, so an app loaded late knows at once where things stand.
 | `gps` | the GPS daemon's state | service |
 | `cell` | SIM, operator, signal (`modem/cell.py`) | service |
 | `light` | lux | service |
+| `side` | the side of the phone that points up: `"top"`, `"right"`, `"bottom"`, `"left"` | service (`posture.py`) |
+| `motion` | where up is, heading, turn rate, attitude, 30 times a second | service (`posture.py`) |
 | `heat` | the chip's temperature, the clock's limit, whether it is throttled | service (`heat.py`) |
 | `volume` | 0.0 to 1.0 | shell (Volume buttons) |
 | `mute` | the switch's key state | shell |
@@ -456,7 +459,12 @@ value, so an app loaded late knows at once where things stand.
 
 - A service reads only while somebody subscribes, and an app's
   subscriptions are on only while its pane is on the screen. So GPS tracks
-  while the home pane or the shade is up, and for two minutes after.
+  while the home pane or the shade is up, and for two minutes after. An app
+  that keeps the phone awake (`ctx.stay_awake`) hears its background
+  subscriptions with the display dark too.
+- The motion sensors are shared: any number of apps hear `side` and `motion`.
+  One that opens a `motion.Stream` of its own gets the sensor, and the service
+  goes on with single readings.
 - `/run/bus` takes messages from outside, one a line, the topic and then
   JSON or plain text:
 
@@ -538,7 +546,7 @@ tools/encoder-fw.sh        # the same for the video encoder's
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
 tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)
-tools/test-motion.sh       # check the motion sensor library, on made-up sensors
+tools/test-motion.sh       # check the motion sensors' library and topics, on made-up sensors
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 tools/heat.sh [2h]         # the temperature log: how hot each app makes the chip
