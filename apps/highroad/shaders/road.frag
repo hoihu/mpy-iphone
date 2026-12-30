@@ -28,7 +28,7 @@ void main() {
 
     float x = abs(uv.x);
     float s2 = mix(0.5, a.r, 0.35 + 0.65 * near);
-    vec3 alb = vec3(0.084, 0.083, 0.081) * (s2 * s2 * 4.0) * (0.55 + big * big * 1.9);
+    vec3 alb = vec3(0.104, 0.103, 0.112) * (s2 * s2 * 4.0) * (0.55 + big * big * 1.9);
     // where the wheels run the tar is darker and polished
     float lane = abs(x - 3.0);
     float rut = exp(-(lane - 0.80) * (lane - 0.80) * 7.0);
@@ -36,14 +36,17 @@ void main() {
     float rough = clamp(a.a * 0.62 + 0.20 - 0.14 * rut, 0.12, 1.0);
     // paint: worn where the tar shows through
     float wear = smoothstep(0.20, 0.42, a.r + 0.25 * big + 0.10);
-    float edge = band(x, 5.62, 0.075, px);
     float solid = step(0.5, fract(uv.y * (1.0 / 512.0)));
     float dash = step(fract(uv.y * (1.0 / 9.0)), 0.36);
     float mid = band(uv.x, 0.0, 0.06, px) * dash;
-    float paint = max(edge, mid) * wear * (0.10 + 0.90 * min(1.0, 0.07 / px));
+    float paint = mid * wear * (0.10 + 0.90 * min(1.0, 0.07 / px));
     alb = mix(alb, vec3(0.52, 0.51, 0.47), paint);
+    // kerbs, red and white, as on a race track; far away their stripes run into one
+    float stripe = mix(0.5, step(0.5, fract(uv.y * 0.3125)), clamp(0.055 / px, 0.0, 1.0));
+    float kerb = band(x, 5.76, 0.27, px);
+    alb = mix(alb, mix(vec3(0.50, 0.016, 0.014), vec3(0.62, 0.61, 0.58), stripe) * (0.65 + 0.7 * s2), kerb);
     // the shoulder: gravel and dust creeping over the edge
-    float dust = smoothstep(5.85, 6.4, x + 0.5 * (big - 0.5) + 0.35 * (r.b - 0.5));
+    float dust = smoothstep(6.0, 6.4, x + 0.5 * (big - 0.5) + 0.35 * (r.b - 0.5));
     alb = mix(alb, vec3(0.230, 0.200, 0.158) * (0.25 + a.r * a.r * 3.4), dust);
     rough = mix(rough, 1.0, dust);
 

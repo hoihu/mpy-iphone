@@ -6,7 +6,8 @@
 #define G 9.81f
 #define STEP (1.0f / 600)
 
-// a mid-engined coupe
+// The car's body. How it drives is made up for fun (drive()); its weight on
+// the springs and what it does when it hits something are real.
 #define MASS 1420.0f
 #define YAW_I 2050.0f
 #define PITCH_I 1750.0f
@@ -16,21 +17,23 @@
 #define REAR 1.235f
 #define TRACK 0.98f
 #define RADIUS 0.383f
-#define WHEEL_I 1.5f
 #define SPRING_F 48000.0f
 #define SPRING_R 58000.0f
 #define DAMP 4600.0f
 #define BAR_F 26000.0f         // anti-roll bars
 #define BAR_R 15000.0f
-#define DRAG 0.44f
-#define DOWN 0.85f             // newton of downforce per (m/s)^2
-#define SLIP_X 0.095f          // where the tyres grip most: share of slip along,
-#define SLIP_F 0.118f          // tangent of the slip angle in front
-#define SLIP_R 0.112f          // and behind
-#define BRAKE 15500.0f         // newton, all four
+#define DOWN 0.10f             // newton of downforce per (m/s)^2: little, so that it flies over a crest
 
-static const float RATIO[7] = {-3.4f, 3.30f, 2.22f, 1.63f, 1.26f, 1.01f, 0.82f};
-#define FINAL 3.75f
+#define TOP 80.0f              // m/s, and with the turbo
+#define TOP_TURBO 98.0f
+#define PULL 16.5f             // m/s^2 at full throttle from rest
+#define STOP 25.0f             // and of braking
+#define BEND 30.0f             // m/s^2 to the side: how tight a bend it takes
+#define DRIFT 1.42f            // times that in a drift
+// He drives as he always has. She is faster, and it slides more.
+#define HER_TOP 1.06f
+#define HER_PULL 1.15f
+#define HER_BEND 0.93f
 #define IDLE 950.0f
 #define REDLINE 7900.0f
 
@@ -46,6 +49,7 @@ const Kind KIND[KINDS] = {
     [COACH] = {"coach", 5.80f, 1.27f, 3.50f, 14000, 22.5f, 0.500f, 3.10f, -2.90f, 1.05f, 0},
     [TRACTOR] = {"tractor", 2.95f, 1.25f, 3.60f, 8000, 21, 0.500f, 1.60f, -1.85f, 1.02f, -1.75f},
     [TRAILER] = {"trailer", 6.30f, 1.27f, 3.95f, 16000, 0, 0.500f, 0, -2.70f, 1.02f, 0},
+    [CABRIO] = {"cabrio", 2.12f, 1.03f, 1.05f, 1420, 31, 0.383f, 1.40f, -1.40f, 0.98f, 0},
 };
 
 static float rnd(Car *c) {
@@ -53,18 +57,10 @@ static float rnd(Car *c) {
     return (c->seed >> 8) * (1.0f / 16777216);
 }
 
-static float torque(float rpm) {           // newton metre, at full throttle
-    static const float t[] = {300, 390, 455, 510, 548, 560, 545, 500, 420, 250};      // every 1000/min
-    float f = clampf(rpm / 1000, 0, 8.99f);
-    int i = (int)f;
-    return mixf(t[i], t[i + 1], f - i);
-}
-
-// How well rubber holds on what it stands on.
-static float grip(const Car *c, int surface) {
-    if (surface == ASPHALT) return 1.34f * (1 - 0.30f * c->wet) * (1 - 0.53f * c->snow);
-    if (surface == SHOULDER) return 0.96f * (1 - 0.12f * c->wet) * (1 - 0.44f * c->snow);
-    return 0.76f * (1 - 0.25f * c->wet) * (1 - 0.48f * c->snow);
+// How tight it turns here and in this weather, m/s^2. Rain and snow are to be
+// seen and heard, more than to be afraid of.
+static float hold(const Car *c) {
+    return BEND * (c->she ? HER_BEND : 1) * (1 - 0.10f * c->wet) * (1 - 0.18f * c->snow);
 }
 
 // The ground is never flat: small waves in the tar, tussocks in the grass.
@@ -73,22 +69,23 @@ static float rough(float x, float y, int surface) {
     float b = sinf(x * 0.61f + y * 0.37f) + sinf(x * 0.23f - y * 0.71f);
     if (surface == ASPHALT) return 0.0022f * a + 0.0045f * b;
     if (surface == SHOULDER) return 0.010f * a + 0.008f * b;
-    return 0.022f * a + 0.026f * b;
+    return 0.016f * a + 0.018f * b;
 }
 
 static void clear_around(Car *c, const World *w);
 
 void car_place(Car *c, const World *w, int i) {
     const Track *t = &w->t[(i % w->n + w->n) % w->n];
-    float dmg = c->damage, wet = c->wet, snow = c->snow, aid = c->aid;
+    float wet = c->wet, snow = c->snow, aid = c->aid, heat = c->heat;
     unsigned seed = c->seed;
+    int she = c->she;
     double time = c->time;
     Other keep[N_TRAFFIC];
     memcpy(keep, c->other, sizeof keep);
     memset(c, 0, sizeof *c);
     memcpy(c->other, keep, sizeof keep);
     c->seed = seed ? seed : 12345;
-    c->damage = dmg; c->wet = wet; c->snow = snow; c->aid = aid; c->time = time;
+    c->wet = wet; c->snow = snow; c->aid = aid; c->heat = heat; c->time = time; c->she = she;
     float o = -w->half * 0.5f;
     c->x = t->x - sinf(t->head) * o;
     c->y = t->y + cosf(t->head) * o;
@@ -128,12 +125,27 @@ static float strike(Car *c, float px, float py, float nx, float ny, float bounce
     return -vn;
 }
 
-static void hurt(Car *c, float v, int what, float px, float py) {
+// A big crash: up it goes, over and over, and lands on its wheels on the road.
+static void tumble(Car *c, float v, float px, float py) {
+    float side = -(px - c->x) * sinf(c->head) + (py - c->y) * cosf(c->head);
+    c->vz = clampf(5.0f + v * 0.20f, 6.5f, 10.0f);
+    c->fly = c->fly_all = 2 * c->vz / G;
+    c->flips = (v > 20 ? 2 : 1) * (side > 0 ? 1 : -1);
+    c->nods = v > 14 ? 1 : 0;
+    c->keep = clampf(c->before * 0.32f, 9, 22);
+    c->crashed = 1;
+    c->drift = 0; c->charge = 0; c->turbo = 0;
+}
+
+static void hurt(Car *c, float v, int what, float px, float py, float most) {       // most: from here on it is a big crash
+    if (c->fly > 0) return;
     if (v > c->hit) {
         c->hit = v; c->hit_what = what;
         c->hit_x = px; c->hit_y = py; c->hit_z = c->z + 0.5f;
     }
-    if (v > 3) c->damage = fminf(1, c->damage + fminf(0.34f, (v - 3) * (v - 3) * 0.0008f + (v - 3) * 0.003f));    // no one blow is the end
+    if (v > 1.5f) c->daze = fmaxf(c->daze, clampf(v / 12, 0, 1)), c->drift = 0;
+    if (v > 3) c->damage = fminf(1, c->damage + v * 0.05f);
+    if (v > most) tumble(c, v, px, py);
 }
 
 static const float CORNER[4][2] = {{2.27f, 1.03f}, {2.27f, -1.03f}, {-1.98f, 1.03f}, {-1.98f, -1.03f}};
@@ -166,7 +178,7 @@ static void walls(Car *c, const World *w) {
         float v = strike(c, x, y, nx, ny, 0.12f, 0.22f, 0);
         if (v > 0) {
             float along = fabsf(c->vx);
-            hurt(c, v, gal ? HIT_WALL : HIT_RAIL, x, y);
+            hurt(c, v, gal ? HIT_WALL : HIT_RAIL, x, y, gal ? 1e9f : 17);
             if (along > 3) c->scrape = fmaxf(c->scrape, clampf(along / 30, 0, 1));
         }
     }
@@ -205,7 +217,7 @@ static void trees(Car *c, const World *w) {
                 c->x += nx * deep; c->y += ny * deep;
                 float px = c->x + qf * ch - ql * sh, py = c->y + qf * sh + ql * ch;
                 float v = strike(c, px, py, nx, ny, 0.18f, 0.35f, 0);
-                if (v > 0) hurt(c, v, HIT_TREE, px, py);
+                if (v > 0) hurt(c, v, HIT_TREE, px, py, 8);
             }
         }
 }
@@ -249,7 +261,7 @@ static void fresh(Car *c, Other *o, const World *w, float s) {
     int big = 0;
     for (int k = 0; k < N_TRAFFIC; k++) big += &c->other[k] != o && heavy(c->other[k].kind);
     memset(o, 0, sizeof *o);
-    int oncoming = rnd(c) < 0.5f;
+    int oncoming = rnd(c) < 0.25f + 0.25f * c->heat;                          // most go the same way: something to pass
     do o->kind = LOT[(int)(rnd(c) * sizeof LOT) % sizeof LOT]; while (big >= 4 && heavy(o->kind));
     o->s = s;
     o->aim = o->o = w->half * (oncoming ? 0.5f : -0.5f);
@@ -300,6 +312,7 @@ static void touch(Car *c, Other *o, float x, float y, float head, float hl, floa
         if (over < 0) return;
         if (over < best) best = over, bx = dist > 0 ? -ax : ax, by = dist > 0 ? -ay : ay;
     }
+    if (mass < 4000) mass *= 0.35f;                          // cars are skittles, lorries are not
     float give = mass / (mass + MASS);                       // the lighter one moves out of the way
     c->x += bx * best * give; c->y += by * best * give;
     if (o->loose == 0) o->vx = cosf(o->head) * fabsf(o->v), o->vy = sinf(o->head) * fabsf(o->v), o->r = 0;
@@ -330,7 +343,8 @@ static void touch(Car *c, Other *o, float x, float y, float head, float hl, floa
     o->vx -= ix * share; o->vy -= iy * share;
     o->r = clampf(o->r - ((px - o->x) * iy - (py - o->y) * ix) * MASS / (mass * (hl * hl + hw * hw) / 3), -4, 4);
     if (-vn > 2 || o->loose > 0) o->loose = 0.01f;                 // a brush past does not stop it
-    if (v > 0) hurt(c, -vn * (0.35f + 0.45f * give), HIT_CAR, px, py);
+    if (-vn > 9 && mass < 2000 && o->up <= 0) o->vz = clampf(-vn * 0.26f, 3.0f, 8.0f), o->hop = 2 * o->vz / G, o->flips = o->r > 0 ? 1 : -1;
+    if (v > 0) hurt(c, -vn, HIT_CAR, px, py, mass > 2000 ? 24 : o->v < 0 ? 32 : 44);
 }
 
 static void traffic(Car *c, const World *w, float dt) {
@@ -347,7 +361,9 @@ static void traffic(Car *c, const World *w, float dt) {
             o->head += o->r * dt;
             Ground g;
             ground_at(w, o->x, o->y, o->i, &g);
-            o->i = g.i; o->z = g.z; o->s = g.s; o->o = g.o;
+            o->up += o->vz * dt; o->vz -= G * dt;
+            if (o->up <= 0) o->up = o->vz = 0;
+            o->i = g.i; o->z = g.z + o->up; o->s = g.s; o->o = g.o;
             o->pitch = g.nx * cosf(o->head) + g.ny * sinf(o->head);
             o->roll = -g.nx * sinf(o->head) + g.ny * cosf(o->head);
             o->brake = 1;
@@ -407,10 +423,10 @@ static void traffic(Car *c, const World *w, float dt) {
         float d = ahead(w, c->g.s, o->s);
         // far behind, or far ahead and gone out of sight: it turns up again further on, as something else
         if (d < -170 || d > 1500 || (o->loose > 9 && fabsf(d) > 90)) {
-            float s = c->g.s + 540 + 620 * rnd(c);
+            float s = c->g.s + 540 + (620 - 300 * c->heat) * rnd(c);
             int ok = 1;
             for (int q = 0; q < N_TRAFFIC; q++)
-                if (q != k && fabsf(ahead(w, s, c->other[q].s)) < 60) ok = 0;
+                if (q != k && fabsf(ahead(w, s, c->other[q].s)) < 60 - 25 * c->heat) ok = 0;
             if (ok) fresh(c, o, w, s), kd = &KIND[o->kind];
         }
         // passing, and passing close
@@ -419,12 +435,12 @@ static void traffic(Car *c, const World *w, float dt) {
             o->passed = 1;
             if (o->loose == 0) {
                 float gap = fabsf(o->o - c->g.o) - 1.03f - kd->hw;
-                if (gap < 0.55f && c->vx - o->v > 9) c->near++;
+                if (gap < 0.75f && c->vx - o->v > 9) c->near++, c->turbo = fmaxf(c->turbo, 0.9f);
                 else if (o->v > 0) c->over++;
             }
         }
         if (d > 5) o->passed = 0;
-        if (fabsf(o->z - c->z) > 1.4f) continue;
+        if (c->fly > 0 || fabsf(o->z - c->z) > 1.4f) continue;
         touch(c, o, o->x, o->y, o->head, kd->hl, kd->hw, kd->mass);
         if (kd->tail < 0) {
             float tx, ty;
@@ -435,6 +451,176 @@ static void traffic(Car *c, const World *w, float dt) {
 }
 
 // ---------------------------------------------------------------- the car
+
+// In the air after a crash: along the road and to the right side of it,
+// turning over a whole number of times.
+static void flying(Car *c, const World *w, float dt, float *fx, float *fy) {
+    const Track *t = &w->t[c->g.i];
+    c->fly = fmaxf(0, c->fly - dt);
+    float f = 1 - c->fly / c->fly_all, left = fmaxf(c->fly, 0.25f);
+    f = f * f * (3 - 2 * f) * 0.5f + f * 0.5f;
+    c->flip = 6.2831853f * c->flips * f; c->flop = 6.2831853f * c->nods * f;
+    float side = clampf((-w->half * 0.5f - c->g.o) / left, -16, 16), wx = cosf(t->head) * c->keep - sinf(t->head) * side, wy = sinf(t->head) * c->keep + cosf(t->head) * side;
+    float ch = cosf(c->head), sh = sinf(c->head);
+    c->vx = wx * ch + wy * sh; c->vy = -wx * sh + wy * ch;
+    c->r = clampf(turned(t->head - c->head) / left, -9, 9);
+    c->steer *= 1 - 5 * dt; c->throttle = 0; c->brake = 0;
+    *fx = *fy = 0;
+    if (c->fly == 0) {
+        c->flip = c->flop = 0;
+        c->r = 0; c->daze = 0.25f; c->gear = 2;
+        c->vx = c->keep; c->vy = 0;
+        c->land = fmaxf(c->land, 4);
+    }
+}
+
+// How it drives: not the tyres of a real car but what a driver wants. The
+// velocity turns as the thumb says, the nose follows the velocity, or hangs
+// out by an angle of its own: a drift. Both pedals start one (so does the
+// brake alone in a bend); it goes on by itself while the thumb holds it, and
+// pays with a turbo when it ends.
+static void drive(Car *c, const World *w, const Input *in, float dt, int down, float *fx, float *fy) {
+    Wheel *W = c->w;
+    float v = hypotf(c->vx, c->vy), gas = in->gas, brake = in->brake, off_road = 0;
+    for (int k = 0; k < 4; k++) off_road += W[k].surface == GRASS ? 0.25f : 0;
+    int both = gas > 0.5f && brake > 0.5f, back = c->gear == 0;
+    c->daze = fmaxf(0, c->daze - dt * 1.5f);
+    c->damage = fmaxf(0, c->damage - dt * 0.30f);              // it smokes a little, that is all
+    c->turbo = fmaxf(0, c->turbo - dt);
+    float own = (1 - c->daze) * (down >= 2 ? 1 : 0.55f);
+    c->hand += (clampf(in->steer, -1, 1) - c->hand) * fminf(1, dt * 15);
+    float hand = c->hand, beta = v > 3 && !back ? atan2f(c->vy, c->vx) : 0;
+    float most = fminf(hold(c) / (v * v + 4), 0.17f), k = hand * most, angle = 0;
+
+    // --- drifts
+    if (!c->drift && v > 14 && own > 0.6f && fabsf(hand) > 0.22f && (both || brake > 0.5f)) c->drift = hand > 0 ? 1 : -1, c->charge = c->rest = 0;
+    float into = hand * c->drift;                              // the thumb with the bend, or against it
+    if (c->drift) {
+        c->rest = into < -0.6f ? c->rest + 3 * dt : into < 0.10f || (gas < 0.5f && !both) ? c->rest + dt : 0;
+        c->charge += dt * (0.7f + 0.5f * fmaxf(into, 0));
+        if (c->rest > 0.38f || v < 11 || own < 0.5f) {
+            if (c->charge > 0.75f && v > 11 && own >= 0.5f) c->turbo = clampf(0.5f + c->charge * 0.75f, 1, 2.6f), c->kick = 1;
+            c->drift = 0; c->charge = 0;
+        }
+    }
+
+    // --- the road helps: the car goes round a bend by itself, more or less,
+    // lines itself up when the thumb rests, and shies from the edge
+    float road = 0, on = 0;
+    if (v > 2 && !back) {
+        const Track *t = &w->t[c->g.i];
+        float off = turned(c->head + beta - t->head);
+        on = c->aid * smooth(3, 9, v) * smooth(1.1f, 0.6f, fabsf(off)) * smooth(w->half + 9, w->half + 3, fabsf(c->g.o));
+        for (int q = 0; q < 4; q++) road += 0.25f * w->t[(c->g.i + (int)(v * (0.04f + 0.07f * q) / w->ds)) % w->n].curv;
+        float o = c->g.o + sinf(off) * v * 0.40f, over = fabsf(o) - (w->half - 1.6f);
+        float edge = over > 0 ? fminf(over, 3.0f) * 2.2f / fmaxf(v * v * 0.40f, 30) * (o > 0 ? -1 : 1) : 0;
+        float line = -off / (fmaxf(v, 8) * 0.50f) * (1 - 0.6f * fabsf(hand));
+        k += on * (road * 0.95f + line + edge * (1 - 0.4f * fabsf(hand)));
+        if (c->drift) {
+            most *= DRIFT;
+            k = on * (road * 0.95f + edge) + (1 - on) * c->drift * most * 0.60f + c->drift * most * (into - 0.40f) * 0.42f;
+            angle = c->drift * (0.40f + 0.24f * into + 0.10f * smooth(0, 0.3f, c->charge));
+        }
+        // a car it would just clip: the wheel gives a little, away from it.
+        // What was to be a crash becomes a close call
+        for (int q = 0; q < N_TRAFFIC; q++) {
+            const Other *o = &c->other[q];
+            float d = ahead(w, c->g.s, o->s), vo = o->loose > 0 ? 0 : o->v, close = v - vo;
+            if (!o->mark || d < -behind(o) || d > 95 || close < 4) continue;
+            float t_ = clampf((d - 2.2f - KIND[o->kind].hl) / close, 0.18f, 1.1f);
+            if (t_ >= 1.1f) continue;
+            float side = c->g.o + sinf(off) * v * t_ + 0.5f * hand * most * v * v * t_ * t_ - o->o, room = 1.03f + KIND[o->kind].hw + 0.45f;
+            float way = fabsf(hand) > 0.25f ? (hand > 0 ? 1 : -1) : side > 0 ? 1 : -1;
+            if (way * (c->g.o - o->o) < -0.8f) way = -way;              // not across its bows
+            if (o->o + way * room > w->half + 0.8f || o->o + way * room < -w->half - 0.8f) way = -way;
+            float miss = room - way * side;
+            if (miss > 0 && miss < 2 * room) k += way * c->aid * 0.75f * fminf(2 * miss / (v * v * t_ * t_), 0.45f * most);
+        }
+        if (c->aid > 0.75f) {
+            // EASY: it lifts for the bend that comes, and brakes for what stands in the way
+            float limit = 1e9f, a = hold(c) * (c->drift ? DRIFT : 1);
+            for (int q = 0; q < 60; q += 2) limit = fminf(limit, a * 0.92f / (fabsf(w->t[(c->g.i + q) % w->n].curv) + 1e-4f) + 2 * STOP * 0.5f * q * w->ds);
+            float fast = v - sqrtf(limit);
+            if (fast > 0) gas *= 1 - smooth(0, 3, fast), brake = fmaxf(brake, clampf(fast * 0.15f, 0, 0.6f));
+            for (int q = 0; q < N_TRAFFIC; q++) {
+                const Other *o = &c->other[q];
+                float d = ahead(w, c->g.s, o->s), vo = o->loose > 0 ? 0 : o->v, gap = d - 2.2f - (vo < 0 ? KIND[o->kind].hl : behind(o)), close = v - vo;
+                if (!o->mark || gap > 130 || gap < -1 || close < 3) continue;
+                float in_t = fminf(gap / close, 1.0f), side = c->g.o + sinf(off) * v * in_t + 0.5f * hand * most * v * v * in_t * in_t;
+                if (fabsf(o->o - side) < 0.9f + KIND[o->kind].hw && fabsf(o->o - c->g.o) < 3.2f && close * close / (2 * fmaxf(gap - 2, 0.5f)) > 0.8f * STOP) gas = 0, brake = 1;
+            }
+        }
+    }
+    k = clampf(k, -most, most);
+
+    // --- faster and slower
+    float top = c->turbo > 0 ? TOP_TURBO : TOP, a, slope = c->g.nx * cosf(c->head) + c->g.ny * sinf(c->head);
+    for (int q = 0; q < N_TRAFFIC; q++) {                      // in the slipstream
+        const Other *o = &c->other[q];
+        float d = ahead(w, c->g.s, o->s);
+        if (o->mark && o->v > 0 && d > 4 && d < 34 && fabsf(o->o - c->g.o) < 1.5f) top += 6;
+    }
+    if (c->she) top *= HER_TOP;
+    top *= 1 - 0.06f * c->snow - 0.05f * (c->drift != 0);
+    if (off_road > 0) top = mixf(top, 40, off_road);
+    if (c->drift) brake = 0;                                   // the brake has done its work
+    if (c->gear > 0 && brake > 0.3f && gas < 0.1f && v < 0.8f) c->gear = 0, back = 1;
+    if (back && (gas > 0.1f || brake < 0.1f)) c->gear = 1, back = 0;
+    if (back) a = c->vx > -9 ? -8 : 0;
+    else {
+        a = gas * (PULL * (c->she ? HER_PULL : 1) * (1 - powf(fminf(v / top, 1), 1.7f)) + 0.4f) + (c->turbo > 0 ? 13 * (1 - smooth(top * 0.9f, top, v)) : 0);
+        a -= (1 - gas) * (1.5f + 0.055f * v) * (c->turbo <= 0) + brake * STOP * smooth(0, 1.5f, v);
+        if (v > top) a -= (v - top) * (off_road > 0 ? 1.1f : 0.7f);
+        a -= slope * 4.0f;
+        if (v < 1 && gas < 0.05f) a = 0;                       // it stands, on a hill too
+    }
+    if (down < 2) a *= 0.3f;
+    c->throttle += clampf((c->turbo > 0 ? 1 : gas) - c->throttle, -9 * dt, 6 * dt);
+    c->brake += clampf(brake - c->brake, -14 * dt, 9 * dt);
+
+    // --- it turns
+    float turn = 0;
+    if (back || v < 1.2f) {
+        c->vx += a * dt; c->vy *= 1 - fminf(1, 8 * dt);
+        if (!back && gas < 0.05f) c->vx *= 1 - 3 * dt;
+        c->r += (hand * 0.17f * c->vx - c->r) * fminf(1, dt * 10);
+    } else {
+        turn = k * v * own;
+        float r = turn + clampf(beta + angle, -1.6f, 1.6f) * (c->drift ? 5.5f : 6.5f);
+        c->r += (r - c->r) * fminf(1, dt * 16 * fmaxf(own, 0.12f));
+        float s = fmaxf(v + a * dt, 0);
+        beta += (turn - c->r) * dt;
+        c->vx = s * cosf(beta); c->vy = s * sinf(beta);
+    }
+    c->ax += (a - c->ax) * fminf(1, dt * 12);
+    c->ay += (turn * v - c->ay) * fminf(1, dt * 12);
+    *fx = MASS * clampf(a, -14, 9) * 0.8f;
+    *fy = MASS * turn * v * 0.42f;
+    float point = c->drift ? clampf(-beta * 0.9f, -0.55f, 0.55f) * -1 : clampf(k * (FRONT + REAR) * 1.7f + hand * 0.05f, -0.5f, 0.5f);
+    c->steer += clampf(point - c->steer, -5 * dt, 5 * dt);
+
+    // --- the engine, for the ear; the wheels, for the eye
+    static const float UP[7] = {0, 15, 28, 42, 56, 71, 200};
+    float f = fabsf(c->vx);
+    if (c->shift > 0) c->shift -= dt;
+    else if (c->gear > 0 && down > 1) {
+        if (c->gear < 6 && f > UP[c->gear]) c->gear++, c->shift = 0.14f, c->shifted = 1;
+        else if (c->gear > 1 && f < UP[c->gear - 1] * 0.84f) c->gear--, c->shift = 0.10f, c->shifted = -1;
+    }
+    float rev = back ? 1500 + f * 300 : 2300 + 5400 * f / (c->gear < 6 ? UP[c->gear] : 98) + (c->drift ? 900 : 0);
+    if (gas < 0.1f && f < 6) rev = IDLE + f * 220;
+    if (down == 0) rev += 1500 * gas;
+    c->rpm += (fminf(rev, REDLINE) - c->rpm) * fminf(1, dt * 14);
+    int spin = gas > 0.5f && f < 13 && !back;
+    for (int q = 0; q < 4; q++) {
+        int rear = q > 1;
+        W[q].w = (rear && spin ? fmaxf(f, 22) : c->vx) / RADIUS;
+        W[q].turn = fmodf(W[q].turn + W[q].w * dt, 6.2831853f);
+        W[q].slip = rear ? (c->drift ? 1.75f : spin ? 1.9f : 0) : 0;
+        W[q].slip = fmaxf(W[q].slip, fmaxf(brake > 0.8f ? 1.3f : 0, fmaxf(c->daze * 2.2f, 0.75f * fabsf(turn * v) / hold(c))));
+        W[q].sx = W[q].sy = W[q].slip * 0.7f;
+    }
+}
 
 static void substep(Car *c, const World *w, const Input *in, float dt) {
     float ch = cosf(c->head), sh = sinf(c->head);
@@ -475,176 +661,19 @@ static void substep(Car *c, const World *w, const Input *in, float dt) {
         load += W[k].load;
     }
 
-    // --- the driver's hands. Both pedals at speed are the handbrake: it locks
-    // the back wheels, and the helpers stand back until the slide is over.
-    float mu = grip(c, W[0].surface);
-    float gas_in = in->gas, brake_in = in->brake, both = fminf(gas_in, brake_in);
-    c->hand += clampf((both > 0.5f && speed > 5 ? 1 : 0) - c->hand, -8 * dt, 10 * dt);
-    if (both > 0.5f) brake_in = 0, gas_in = speed > 5 ? 0 : gas_in;
-    c->loose = c->hand > 0.5f ? 1 : fmaxf(0, c->loose - dt * 0.7f);
-    float beta = speed > 4 ? atan2f(c->vy, fmaxf(fabsf(c->vx), 2)) : 0, L = FRONT + REAR;
-    // The thumb does not turn the wheels, it asks for a bend: full to one side
-    // is the tightest one the tyres can hold at this speed.
-    float hand = clampf(in->steer, -1, 1), v = fmaxf(c->vx, 0);
-    float most = fminf(mu * G * 1.04f / (speed * speed + 4), 0.21f);
-    float k = hand * most;
-    // The help: on the road the car follows the road by itself, lines itself
-    // up with it when the thumb rests, and shies from the edge. So the thumb
-    // only says how far across the car goes, and how fast.
-    if (c->aid > 0 && v > 2) {
-        const Track *t = &w->t[c->g.i];
-        float off = turned(c->head + beta - t->head);
-        float on = c->aid * smooth(3, 9, v) * smooth(1.0f, 0.55f, fabsf(off)) * (1 - c->loose) * smooth(w->half + 7, w->half + 2, fabsf(c->g.o));
-        if (on > 0) {
-            float road = 0;
-            for (int q = 0; q < 4; q++) road += 0.25f * w->t[(c->g.i + (int)(v * (0.08f + 0.10f * q) / w->ds)) % w->n].curv;
-            float o = c->g.o + sinf(off) * v * 0.45f, over = fabsf(o) - (w->half - 1.75f);
-            float back = over > 0 ? fminf(over, 2.5f) * 1.5f / fmaxf(v * v * 0.40f, 30) * (o > 0 ? -1 : 1) : 0;
-            float line = -off / (fmaxf(v, 8) * 0.62f) * (1 - 0.55f * fabsf(hand));
-            k += on * (road * 0.92f + line + back * (1 - 0.5f * fabsf(hand)));
-        }
-        // too fast for the bend that comes: it lifts, and brakes a little, late.
-        // Who does not brake in time still goes wide.
-        float limit = 1e9f, g = mu * G;
-        for (int q = 0; q < 70; q += 2) {
-            const Track *u = &w->t[(c->g.i + q) % w->n];
-            float top2 = g * 0.90f / (fabsf(u->curv) + 1e-4f);
-            limit = fminf(limit, top2 + 2 * g * 0.70f * fmaxf(0, q * w->ds - v * 0.10f));
-        }
-        float fast = v - sqrtf(limit);
-        // something in the way that the car will not miss: it brakes, as new
-        // cars do, when there is hardly room left to do it
-        for (int q = 0; q < N_TRAFFIC; q++) {
-            const Other *o = &c->other[q];
-            if (!o->mark) continue;
-            float d = o->s - c->g.s, vo = o->loose > 0 ? 0 : o->v;
-            if (d < 0) d += w->n * w->ds;
-            float gap = d - 2.2f - (vo < 0 ? KIND[o->kind].hl : behind(o)), close = v - vo;
-            if (gap > 160 || gap < -2 || close < 2) continue;
-            float in_t = fminf(gap / close, 1.2f), side = c->g.o + sinf(off) * v * in_t + 0.5f * hand * most * v * v * in_t * in_t;
-            if (fabsf(o->o - side) > 1.0f + KIND[o->kind].hw || fabsf(o->o - c->g.o) > 3.4f) continue;
-            float need = close * close / (2 * fmaxf(gap - 1.5f, 0.5f));
-            if (need > (c->aid > 0.75f ? 0.55f : 0.85f) * g && c->aid > 0.25f) gas_in = 0, brake_in = fmaxf(brake_in, clampf(need / g, 0.5f, c->aid > 0.75f ? 1 : 0.75f));
-        }
-        if (fast > 0 && c->aid > 0.75f && c->loose < 0.3f && fabsf(c->g.o) < w->half + 3) {
-            gas_in *= 1 - smooth(0, 2.0f, fast);
-            brake_in = fmaxf(brake_in, clampf((fast - 0.5f) * 0.18f, 0, 0.62f));
-        }
-    }
-    k = clampf(k, -most, most);
-    // From the bend asked for to the angle of the wheels: geometry, the slip
-    // the tyres need for it, and a correction by how the car really turns.
-    float use = clampf(fabsf(k) * speed * speed / (mu * G + 0.1f), 0, 0.985f);
-    float slip = tanf(asinf(use) / 1.35f) / 2.32f * (SLIP_F - SLIP_R * 0.80f);
-    float want = atanf(k * L) + (k > 0 ? slip : -slip);
-    if (v > 4) want += clampf((k * v - c->r) * 0.115f, -0.12f, 0.12f) * (1 - 0.7f * c->loose);
-    // a slide is caught by turning the wheels to where the car is going
-    if (c->vx > 4) want += clampf(beta * 0.72f - c->r * 0.030f * smooth(0.10f, 0.35f, fabsf(beta)), -0.45f, 0.45f) * smooth(0.05f, 0.16f, fabsf(beta));
-    float lock = clampf(atanf(L * mu * G * 1.05f / (speed * speed + 9)) + SLIP_F * 1.0f, 0, 0.56f) + 0.5f * fabsf(beta);
-    want = clampf(want, -fminf(lock, 0.62f), fminf(lock, 0.62f));
-    c->steer += clampf(want - c->steer, -5.0f * dt, 5.0f * dt);
-    c->throttle += clampf(gas_in - c->throttle, -9 * dt, 5.5f * dt);
-    c->brake += clampf(brake_in - c->brake, -14 * dt, 7 * dt);
-
-    // --- engine and gears
-    float wr = (W[2].w + W[3].w) * 0.5f, gas = c->throttle, stop = c->brake;
-    if (c->gear > 0 && in->brake > 0.3f && in->gas < 0.1f && c->vx < 0.6f && speed < 1) c->gear = 0;
-    if (c->gear == 0 && (in->gas > 0.1f || in->brake < 0.1f)) c->gear = 1;
-    if (c->gear == 0) gas = in->brake * 0.6f, stop = in->gas;
-    float ratio = RATIO[c->gear] * FINAL;
-    float free = fabsf(wr * ratio) * 9.549f;
-    float target = fmaxf(free, IDLE + gas * 2600 * (1 - smooth(1500, 4500, free)));     // the clutch slips when it starts
-    c->rpm += (target - c->rpm) * fminf(1, dt * 26);
-    if (c->shift > 0) c->shift -= dt;
-    else if (c->gear > 0 && down > 2) {
-        float slip = fmaxf(W[2].sx, W[3].sx);
-        if (c->gear < 6 && free > 7550 && slip < 1.6f && gas > 0.05f) c->gear++, c->shift = 0.13f, c->shifted = 1;
-        else if (c->gear < 6 && gas < 0.3f && free > 5200 && stop < 0.1f) c->gear++, c->shift = 0.16f;
-        else if (c->gear > 1) {
-            float lower = free * RATIO[c->gear - 1] / RATIO[c->gear];
-            if (lower < (gas > 0.6f ? 6500 : stop > 0.1f ? 5600 : 3900)) c->gear--, c->shift = 0.10f, c->shifted = -1;
-        }
-    }
-    float power = 1 - 0.35f * c->damage;
-    float drive = 0;
-    if (c->shift <= 0) {
-        drive = gas * 0.90f * torque(c->rpm) * power * ratio * 0.90f;
-        if (free > REDLINE) drive = 0;
-        drive -= (1 - gas) * (free > 1100 ? 42 + free * 0.010f : 0) * ratio * (c->gear ? 1 : -1) * (c->vx > 0.5f);
-    }
-    // traction control lets the rear step out a little, not spin up
-    float over = fmaxf(fmaxf(W[2].sx, W[3].sx), 0.86f * fminf(W[2].slip, W[3].slip));
-    if (drive > 0 && c->gear > 0) drive *= clampf(1.95f + 1.1f * c->loose - over, 0.05f, 1) * (1 - 0.7f * (1 - c->loose) * smooth(0.18f, 0.55f, fabsf(beta)));
-
-    // --- the tyres
-    float fx = 0, fy = 0, mz = 0;
-    for (int k = 0; k < 4; k++) {
-        Wheel *q = &W[k];
-        float vx = c->vx - c->r * q->y, vy = c->vy + c->r * q->x;
-        float a = k < 2 ? c->steer : 0, ca = cosf(a), sa = sinf(a);
-        float lx = vx * ca + vy * sa, ly = -vx * sa + vy * ca;
-        float den = fmaxf(fabsf(lx), 2.2f);
-        float m = grip(c, q->surface) * (1.06f - 0.06f * q->load / 3500) * (1 - 0.08f * c->damage);
-        float soft = q->surface == ASPHALT ? 1 + 0.35f * c->snow : 1.7f;       // loose ground: later, and softer
-        float sx = (q->w * RADIUS - lx) / den / (SLIP_X * soft);
-        float sy = -ly / den / ((k < 2 ? SLIP_F : SLIP_R) * soft);
-        float s = sqrtf(sx * sx + sy * sy) + 1e-5f;
-        // most grip at s = 1, then it slides with 85 % of it (Pacejka's curve)
-        float f = m * q->load * sinf(1.35f * atanf(2.32f * s));
-        float tx = f * sx / s, ty = f * sy / s;
-        q->sx = fabsf(sx); q->sy = fabsf(sy); q->slip = s;
-        // brakes: more in front; they let go before a wheel locks for long
-        float bt = stop * BRAKE * (k < 2 ? 0.31f : 0.19f) * RADIUS * (sx < -1.25f && speed > 3 ? 0.25f : 1);
-        if (k >= 2) bt += c->hand * 9500 * RADIUS;
-        float dt_ = k >= 2 ? drive * 0.5f * (1 - c->hand) : 0;
-        if (k >= 2) dt_ -= (W[k].w - W[5 - k].w) * 95;                         // the differential holds them together
-        float roll = q->load * (q->surface == ASPHALT ? 0.012f : q->surface == SHOULDER ? 0.035f : 0.075f) * (1 + 1.2f * c->snow);
-        float stiff = m * q->load * 3.1f / (SLIP_X * soft * den) * RADIUS * RADIUS;
-        float inertia = WHEEL_I + (k >= 2 ? 0.11f * ratio * ratio * 0.5f * (c->shift <= 0) : 0);
-        float nw = q->w + dt * (dt_ - tx * RADIUS) / (inertia + dt * stiff);
-        float bw = dt * bt / (inertia + dt * stiff);
-        nw = nw > bw ? nw - bw : nw < -bw ? nw + bw : 0;
-        q->w = clampf(nw, -90, 330);
-        q->turn = fmodf(q->turn + q->w * dt, 6.2831853f);
-        tx -= roll * clampf(lx, -1, 1);
-        float wx = tx * ca - ty * sa, wy = tx * sa + ty * ca;
-        fx += wx; fy += wy;
-        mz += q->x * wy - q->y * wx;
-    }
-
-    // --- the air, the hill, and a hand on the car's shoulder: stability
-    // control brakes a turn that has got away from what the driver asks for
-    fx -= DRAG * c->vx * fabsf(c->vx) + (c->damage > 0.6f ? 60 * c->vx * 0.1f : 0);
-    fy -= DRAG * 2.0f * c->vy * fabsf(c->vy);
-    if (down >= 2 && speed > 6) {
-        float ref = clampf(c->vx * c->steer / (FRONT + REAR) / (1 + c->vx * c->vx * 0.0011f), -mu * G * 1.1f / speed, mu * G * 1.1f / speed);
-        float extra = c->r - ref;
-        if (fabsf(beta) > 0.10f && c->r * beta < 0)
-            mz -= extra * YAW_I * (0.8f + 8.0f * smooth(0.10f, 0.45f, fabsf(beta))) * (1 + 0.8f * c->wet) * (1 - 0.88f * c->loose);
-        mz -= c->r * YAW_I * 0.12f;
-    }
-    float gf = c->g.nx * ch + c->g.ny * sh, gl = -c->g.nx * sh + c->g.ny * ch;
-    float hold = down / 4.0f;
-    float ax = fx / MASS - G * gf * hold, ay = fy / MASS - G * gl * hold;
-    c->ax += (fx / MASS - c->ax) * fminf(1, dt * 12);
-    c->ay += (fy / MASS - c->ay) * fminf(1, dt * 12);
-
-    // --- it moves
-    float nvx = c->vx + dt * (ax + c->r * c->vy), nvy = c->vy + dt * (ay - c->r * c->vx);
-    c->vx = nvx; c->vy = nvy;
-    c->r += dt * mz / YAW_I;
-    if (speed < 0.6f && in->gas < 0.05f && c->gear > 0) c->vx *= 0.97f, c->vy *= 0.97f, c->r *= 0.95f;
+    float fx, fy;
+    if (c->fly > 0) flying(c, w, dt, &fx, &fy);
+    else drive(c, w, in, dt, down, &fx, &fy);
+    ch = cosf(c->head); sh = sinf(c->head);
     c->x += dt * (c->vx * ch - c->vy * sh);
     c->y += dt * (c->vx * sh + c->vy * ch);
-    c->head += dt * c->r;
-    if (c->head > 3.14159265f) c->head -= 6.2831853f;
-    if (c->head < -3.14159265f) c->head += 6.2831853f;
+    c->head = turned(c->head + dt * c->r);
 
     // --- and its body on the springs
     float mp = fx * CG_H * (down > 0), mr = fy * CG_H * (down > 0);
     for (int k = 0; k < 4; k++) mp += W[k].load * W[k].x, mr += W[k].load * W[k].y;
     float vz0 = c->vz;
-    c->vz += dt * ((load - DOWN * speed * speed) / MASS - G);
+    c->vz += dt * ((load - DOWN * speed * speed) / MASS - (down || c->fly > 0 ? G : 1.6f * G));     // jumps are short and sharp
     c->dpitch += dt * (mp / PITCH_I - c->dpitch * 0.8f);
     c->droll += dt * (mr / ROLL_I - c->droll * 0.8f);
     c->z += dt * c->vz;
@@ -657,7 +686,8 @@ static void substep(Car *c, const World *w, const Input *in, float dt) {
         c->z = low;
         c->vz = fmaxf(c->vz, 0);
     }
-    if (down == 0) c->air += dt;
+    if (c->fly > 0) c->air = 0;
+    else if (down == 0) c->air += dt;
     else {
         if (c->air > 0.12f) c->land = fmaxf(c->land, -vz0);
         if (c->air > 0 && down >= 2) c->air = 0;
@@ -666,6 +696,8 @@ static void substep(Car *c, const World *w, const Input *in, float dt) {
 
 void car_step(Car *c, const World *w, const Input *in, float dt) {
     c->hit = c->scrape = c->land = 0;
+    c->kick = c->crashed = 0;
+    c->before = hypotf(c->vx, c->vy);
     c->hit_what = HIT_NONE;
     c->gate = -1;
     c->near = c->over = c->shifted = 0;
@@ -680,7 +712,7 @@ void car_step(Car *c, const World *w, const Input *in, float dt) {
             if (a > 0 && a < 20 && b <= 0) c->gate = q;
         }
         substep(c, w, in, h);
-        if (k % 4 == 0) {
+        if (k % 4 == 0 && c->fly <= 0) {
             walls(c, w);
             trees(c, w);
         }
@@ -691,8 +723,8 @@ void car_step(Car *c, const World *w, const Input *in, float dt) {
 // A driver for tests, and for the picture behind the menu.
 void car_bot(const Car *c, const World *w, float skill, Input *in) {
     float v = fmaxf(c->vx, 0);
-    float mu = grip(c, ASPHALT) * 0.80f * skill;
-    float want = 82;
+    float mu = hold(c) / G * 0.80f * skill;
+    float want = TOP_TURBO;
     for (int q = 0; q < 130; q += 2) {
         const Track *t = &w->t[(c->g.i + q) % w->n];
         float top = sqrtf(mu * G / (fabsf(t->curv) + 1e-4f));
@@ -720,7 +752,7 @@ void car_bot(const Car *c, const World *w, float skill, Input *in) {
     float dx = tx - c->x, dy = ty - c->y, ch = cosf(c->head), sh = sinf(c->head);
     float f = dx * ch + dy * sh, l = -dx * sh + dy * ch;
     float k = 2 * l / (f * f + l * l);
-    in->steer = clampf(k / fminf(grip(c, ASPHALT) * G * 1.04f / (v * v + 4), 0.21f), -1, 1);
+    in->steer = clampf(k / fminf(hold(c) / (v * v + 4), 0.17f), -1, 1);
     in->gas = clampf((want - v) * 0.35f + 0.15f, 0, 1);
     in->brake = clampf((v - want) * 0.28f - 0.1f, 0, 1);
     if (in->brake > 0.05f) in->gas = 0;

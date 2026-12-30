@@ -34,6 +34,7 @@ void main() {
     vec3 alb = g.rgb * g.rgb * k;
     // hollows between the blades are greener and darker, the tips dry
     alb *= mix(vec3(1.0), mix(vec3(0.72, 0.98, 0.62), vec3(1.14, 1.0, 0.80), clamp(k * 0.75, 0.0, 1.0)), 1.0 - r);
+    alb *= mix(vec3(0.74, 1.36, 0.42), vec3(1.22, 1.06, 0.90), r);      // a summer's day as one remembers it
     vec2 e = mix(texture(relief, w.xy * 0.31).rg, texture(relief, rock).ba, r) * 2.0 - 1.0;
     float bump = clamp(1.0 + dot(e, F.sun.xy) * 2.4 * near, 0.0, 2.6);
     float snow = F.fogs.w * smoothstep(0.62, 0.86, n.z - 0.10 * s);

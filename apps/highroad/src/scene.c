@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "crew.h"
 #include "gpu.h"
 #include "shaders.h"
 
@@ -18,9 +19,9 @@
 #define PLANT_V 8
 #define PLANT_I 18
 #define DYN_SIZE (3 << 20)
+#define INTRO 3.4f                          // seconds the camera takes to come round at the start
 #define ROAD_CHUNK 32                       // samples of the track in one piece of road
 
-typedef struct { float x, y, z; } V3;
 typedef struct { float p[3]; int8_t n[4]; uint8_t c[4]; } VThing;
 typedef struct { float p[3], t[2]; } VRoad;
 typedef struct { uint16_t q[4]; int8_t n[4]; } VLand;
@@ -37,6 +38,7 @@ typedef struct { V3 p, v; float size, grow, life, age, rgb[3], a, spin; int kind
 typedef struct { V3 a, b; float k; int on; } Mark;
 
 typedef struct { Buf v, i; int32_t part[20][3]; int parts; } Mesh;
+typedef struct { V3 p, right, fwd, up; } Pose;
 
 struct Scene {
     Gpu g;
@@ -68,7 +70,7 @@ struct Scene {
     Piece wide[64];
     int n_road, n_side;
     int32_t *side_first;
-    Mesh body[KINDS][3], wheel_l, wheel_r, wheel_t;     // each vehicle near, in the middle distance, far away
+    Mesh body[KINDS][3], wheel_l, wheel_r, wheel_t, crewm[CREW_MESHES];     // each vehicle near, in the middle distance, far away
     float *span;                            // metres its shadow's picture shows
     float *species;
     float (*hull)[4][2];                    // per species: four heights and how wide it is there (shares of the picture)
@@ -77,6 +79,8 @@ struct Scene {
     V3 eye, at, f, r, u;
     float yaw, tan_x, tan_y, fov, shake, orbit, exposure, sx, sy, sunvis;
     float plane[4][3];
+    float zoom, intro, close, grade[8];           // seconds of the opening left; 1: the camera comes nearer; how the film is dyed
+    Crew crew;
     // what moves
     Soft soft[MAX_SOFT];
     int soft_n;
@@ -86,7 +90,7 @@ struct Scene {
     int last_on[4];
     unsigned seed;
     double t;
-    int tris, draws, plants;
+    int tris, draws, plants, rest;          // rest: triangles of the last frame that were not traffic
     double cpu_ms, wait_ms;
 };
 
@@ -95,13 +99,6 @@ static float rnd(Scene *s) {
     return (s->seed >> 8) * (1.0f / 16777216);
 }
 static float spread(Scene *s, float a) { return (rnd(s) * 2 - 1) * a; }
-static V3 v3(float x, float y, float z) { return (V3){x, y, z}; }
-static V3 add(V3 a, V3 b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
-static V3 sub(V3 a, V3 b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
-static V3 mul(V3 a, float k) { return v3(a.x * k, a.y * k, a.z * k); }
-static float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static V3 cross(V3 a, V3 b) { return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
-static V3 norm(V3 a) { return mul(a, 1 / sqrtf(dot(a, a) + 1e-20f)); }
 static uint8_t u8(float x) { return (uint8_t)(clampf(x, 0, 1) * 255 + 0.5f); }
 static uint16_t u16(float x) { return (uint16_t)(clampf(x, 0, 1) * 65535 + 0.5f); }
 static double now_ms(void) {
@@ -515,12 +512,13 @@ Scene *scene_open(World *w, float scale) {
     s->species = world_entry(w, "species", &e);
     s->hull = world_entry(w, "hulls", &e);
     for (int k = 0; k < KINDS; k++)
-        for (int f = 0; f < 3; f++) {
+        for (int f = 0; f < (k == CABRIO ? 1 : 3); f++) {
             char n[24];
             snprintf(n, sizeof n, "%s%s", k ? KIND[k].name : "car", f == 0 ? "" : f == 1 ? "_mid" : "_far");
             s->body[k][f] = load_mesh(s, n);
         }
     s->span = world_entry(w, "spans", &e);
+    for (int k = 0; k < CREW_MESHES; k++) s->crewm[k] = load_mesh(s, CREW_MESH[k]);
     s->wheel_t = load_mesh(s, "wheel_t"); s->wheel_l = load_mesh(s, "wheel_l"); s->wheel_r = load_mesh(s, "wheel_r");
     sun_of_plants(s);
     int quads = DYN_SIZE / 24 / 4;
@@ -556,6 +554,10 @@ void scene_reset(Scene *s, const Car *c) {
     s->eye = v3(c->x - cosf(c->head) * 5.6f, c->y - sinf(c->head) * 5.6f, c->z + 1.8f);
 }
 
+void scene_style(Scene *s, int n) { s->crew.crashes = n; s->crew.ready = 0; }
+void scene_zoom(Scene *s, float m) { s->zoom = m; }
+void scene_start(Scene *s) { s->intro = INTRO; s->crew.ready = 0; }
+
 static void puff(Scene *s, int kind, V3 p, V3 v, float size, float grow, float life, const float *rgb, float a) {
     if (s->soft_n >= MAX_SOFT) return;
     s->soft[s->soft_n++] = (Soft){p, v, size, grow, life, 0, {rgb[0], rgb[1], rgb[2]}, a, spread(s, PI), kind};
@@ -587,11 +589,16 @@ static void effects(Scene *s, const Car *c, const Look *k, float dt) {
             }
         } else s->last[q] = at;
         s->last_on[q] = on;
-        if (w->load < 300) continue;
+        if (w->load < 300 || c->fly > 0) continue;
+        if (c->drift && q > 1 && c->charge > 0.45f)                             // the turbo that waits: blue sparks, then orange, then pink
+            for (int i = 0; i < 2; i++) {
+                float rgb[3] = {1, c->charge > 2.2f ? 0.25f : c->charge > 1.3f ? 0.62f : 0.75f, c->charge > 2.2f ? 0.85f : c->charge > 1.3f ? 0.12f : 1};
+                if (rnd(s) < dt * 55) puff(s, 1, at, add(mul(go, 0.45f), v3(spread(s, 3.0f), spread(s, 3.0f), 1 + rnd(s) * 3.2f)), 0.022f, 0, 0.25f + rnd(s) * 0.4f, rgb, 1);
+            }
         if (on && w->slip > 1.5f && rnd(s) < dt * 50 * clampf(w->slip - 1.3f, 0, 1.5f)) {
             float g = 0.55f * lit, rgb[3] = {g, g, g * 1.04f};
             puff(s, 0, add(at, v3(spread(s, 0.1f), spread(s, 0.1f), 0.1f)), add(mul(go, 0.25f), v3(spread(s, 0.8f), spread(s, 0.8f), 0.5f + rnd(s) * 0.7f)),
-                0.35f, 1.9f, 0.9f + rnd(s) * 0.9f, rgb, 0.30f);
+                0.40f, 2.3f, 0.9f + rnd(s) * 0.9f, rgb, 0.36f);
         }
         if (w->surface != ASPHALT && v > 5 && k->snow < 0.4f && k->wet < 0.6f && rnd(s) < dt * (10 + v * 1.1f)) {
             float rgb[3] = {0.62f * lit, 0.52f * lit, 0.40f * lit};
@@ -622,6 +629,11 @@ static void effects(Scene *s, const Car *c, const Look *k, float dt) {
         for (int i = 0; i < 2; i++) {
             float rgb[3] = {0.30f * lit, 0.36f * lit, 0.12f * lit};
             puff(s, 2, hit, add(mul(go, 0.6f), v3(spread(s, 2.5f), spread(s, 2.5f), 1 + rnd(s) * 3)), 0.045f, 0, 0.9f, rgb, 1);
+        }
+    if (c->land > 3.5f)                        // down again: a ring of dust
+        for (int i = 0; i < 18; i++) {
+            float a = i * 0.35f, g = 0.62f * lit, rgb[3] = {g * 1.05f, g, g * 0.88f};
+            puff(s, 0, v3(c->x + cosf(a) * 1.6f, c->y + sinf(a) * 1.6f, c->z + 0.15f), add(mul(go, 0.5f), v3(cosf(a) * 4, sinf(a) * 4, 0.6f + rnd(s))), 0.5f, 2.4f, 0.8f + rnd(s) * 0.5f, rgb, 0.34f);
         }
     if (c->damage > 0.45f && rnd(s) < dt * 45 * c->damage) {
         float g = mixf(0.35f, 0.06f, c->damage) * lit, rgb[3] = {g, g, g};
@@ -658,8 +670,25 @@ static float sun_free(Scene *s) {
     return sum;
 }
 
+// The film's colours, by the hour the game has come to: bright day, gold,
+// a pink evening, blue night. What to multiply with, how colourful, and what
+// is added to the shadows.
+static void dye(Scene *s, const Look *k, float dt) {
+    static const float FILM[4][8] = {
+        {1.03f, 1.02f, 1.02f, 1.42f, 0.000f, 0.008f, 0.030f}, {1.16f, 0.99f, 0.74f, 1.40f, 0.040f, 0.008f, 0.035f},
+        {1.12f, 0.76f, 0.86f, 1.45f, 0.085f, 0.010f, 0.110f}, {0.50f, 0.62f, 1.02f, 1.25f, 0.020f, 0.012f, 0.090f}};
+    float g = clampf(k->grade, 0, 3);
+    int i = g > 2 ? 2 : (int)g;
+    for (int q = 0; q < 8; q++) {
+        float to = mixf(FILM[i][q], FILM[i + 1][q], g - i);
+        s->grade[q] += (to - s->grade[q]) * (s->grade[3] == 0 ? 1 : 1 - expf(-dt * 0.8f));
+    }
+}
+
 void scene_step(Scene *s, const Car *c, const Look *k, float dt) {
     s->t += dt;
+    crew_step(&s->crew, c, k->mood, k->talk, dt);
+    dye(s, k, dt);
     effects(s, c, k, dt);
     float v = hypotf(c->vx, c->vy), ch = cosf(c->head), sh = sinf(c->head);
     float slide = v > 5 ? clampf(atan2f(c->vy, fmaxf(c->vx, 1)), -0.9f, 0.9f) : 0;
@@ -671,7 +700,11 @@ void scene_step(Scene *s, const Car *c, const Look *k, float dt) {
     for (int q = 0; q < 4; q++) rough += c->w[q].surface == ASPHALT ? 0 : 0.25f;
     float amp = s->shake * 0.10f + rough * fminf(v, 30) * 0.0011f + v * v * 0.0000035f;
     float a = s->t * 43, jx = (sinf(a) + sinf(a * 1.7f + 1)) * amp, jz = (sinf(a * 1.3f + 2) + sinf(a * 2.1f)) * amp;
-    float dist = 6.1f + v * 0.012f - clampf(c->ax, -9, 6) * 0.030f, up = 1.95f, yaw = s->yaw;
+    // when she has something to say and the car stands or crawls, the camera listens
+    s->close += ((s->crew.yell > 0 && c->fly <= 0 ? smooth(34, 16, v) : 0) - s->close) * (1 - expf(-dt * 4));
+    s->intro = fmaxf(0, s->intro - dt);
+    float in = smooth(0, 1, s->intro / INTRO);
+    float dist = 5.2f + v * 0.010f - clampf(c->ax, -9, 6) * 0.030f + (c->turbo > 0) * 0.35f + (c->fly > 0) * 1.8f - 1.7f * s->close - 0.6f * in - s->zoom, up = 1.98f - 0.10f * s->close - 0.35f * in, yaw = s->yaw + 2.75f * in;
     V3 mid = v3(c->x + ch * 0.16f, c->y + sh * 0.16f, c->z);
     if (k->view == 1) {
         V3 f = v3(ch * cosf(c->pitch), sh * cosf(c->pitch), sinf(c->pitch));
@@ -683,23 +716,27 @@ void scene_step(Scene *s, const Car *c, const Look *k, float dt) {
             yaw = c->head + 2.6f + s->orbit; dist = 5.8f; up = 1.15f + 0.5f * sinf(s->orbit * 0.7f);
         }
         float cy = cosf(yaw), sy = sinf(yaw);
-        float z = c->z + up;
+        float base = c->fly > 0 ? c->g.z + (c->z - c->g.z) * 0.72f : c->z, z = base + up;
         V3 e = v3(mid.x - cy * dist, mid.y - sy * dist, 0);
         Ground g;
         ground_at(s->w, e.x, e.y, c->g.i, &g);
-        z = fmaxf(z - (c->z - g.z) * 0.45f, g.z + 0.75f);
+        z = fmaxf(z - (base - g.z) * 0.45f, g.z + 0.75f);
         float ez = s->eye.z + (z - s->eye.z) * (1 - expf(-dt * 11));
         s->eye = v3(e.x - sy * jx, e.y + cy * jx, fmaxf(ez, g.z + 0.6f) + jz);
-        s->at = k->view == 2 ? v3(mid.x, mid.y, c->z + 0.55f) : v3(mid.x + cy * 7, mid.y + sy * 7, c->z + 1.0f + c->pitch * 5.0f);
+        float far = mixf(7, 0.2f, fmaxf(in, s->close * 0.8f));
+        s->at = k->view == 2 ? v3(mid.x, mid.y, c->z + 0.55f) : v3(mid.x + cy * far, mid.y + sy * far, base + mixf(1.0f, 0.85f, in) + c->pitch * 5.0f * (1 - in));
     }
+#ifdef CARD
+    s->at.z += 0.28f;
+#endif
     s->f = norm(sub(s->at, s->eye));
     s->r = norm(cross(s->f, v3(0, 0, 1)));
     s->u = cross(s->r, s->f);
     float lean = k->view == 2 ? 0 : clampf(-c->ay * 0.0028f, -0.04f, 0.04f);
     V3 r = add(mul(s->r, cosf(lean)), mul(s->u, sinf(lean)));
     s->u = cross(r, s->f); s->r = r;
-    float fov = k->view == 2 ? 0.92f : mixf(1.10f, 1.36f, smooth(5, 75, v));
-    s->fov += (fov - s->fov) * (1 - expf(-dt * 3));
+    float fov = k->view == 2 ? 0.92f : mixf(1.10f, 1.40f, smooth(5, 75, v)) + (c->turbo > 0 ? 0.16f : 0) - 0.22f * s->close - 0.25f * in;
+    s->fov += (fov - s->fov) * (1 - expf(-dt * (c->turbo > 0 ? 7 : 3)));
 #ifdef CARD
     s->fov = 0.30f;
 #endif
@@ -777,7 +814,7 @@ static void draw_land(Scene *s, VkCommandBuffer c) {
             if (z1 < -4) continue;                                           // sea bed no one sees
             float dx = fmaxf(fabsf(x + 48 - s->eye.x) - 48, 0), dy = fmaxf(fabsf(y + 48 - s->eye.y) - 48, 0);
             float d = sqrtf(dx * dx + dy * dy);
-            int want = d < 24 ? 0 : d < 130 ? 1 : d < 380 ? 2 : d < 850 ? 3 : 4;
+            int want = d < 16 ? 0 : d < 90 ? 1 : d < 235 ? 2 : d < 560 ? 3 : 4;
             if (want != l || !sees(s, v3(x + 48, y + 48, (z0 + z1) / 2), 68 + (z1 - z0) / 2)) continue;
             if (last != l) {
                 vkCmdBindIndexBuffer(c, s->land_i[l].b, 0, VK_INDEX_TYPE_UINT16);
@@ -807,7 +844,7 @@ static void draw_road(Scene *s, VkCommandBuffer c, int here, int what) {
     vkCmdBindVertexBuffers(c, 0, 1, what == 0 ? &s->road_v.b : what == 1 ? &s->verge_v.b : &s->side_v.b, &Z);
     vkCmdBindIndexBuffer(c, what == 0 ? s->road_i.b : what == 1 ? s->verge_i.b : s->side_i.b, 0, VK_INDEX_TYPE_UINT32);
     int n = s->n_road, h = here / ROAD_CHUNK;
-    float far = what == 0 ? 2600 : what == 1 ? 190 : 600;
+    float far = what == 0 ? 2600 : what == 1 ? 150 : 520;
     int far_[256], n_far = 0;
     for (int k = 0; k < n; k++) {
         int q = (h + (k & 1 ? -(k + 1) / 2 : k / 2) + 2 * n) % n;
@@ -935,24 +972,22 @@ static void draw_plants(Scene *s, VkCommandBuffer c, int here) {
 
 typedef struct { float rgb[3], metal, rough, coat, flakes; } Paint;
 static const Paint PAINT[12] = {
-    {{0.330f, 0.012f, 0.010f}, 0.62f, 0.34f, 1.0f, 1.0f},        // the player's: candy red
-    {{0.420f, 0.425f, 0.430f}, 0.85f, 0.38f, 1.0f, 0.6f},        // silver
-    {{0.013f, 0.014f, 0.016f}, 0.35f, 0.32f, 1.0f, 0.5f},        // black
-    {{0.012f, 0.050f, 0.160f}, 0.60f, 0.34f, 1.0f, 0.9f},        // dark blue
-    {{0.620f, 0.610f, 0.580f}, 0.05f, 0.45f, 0.9f, 0.0f},        // white
-    {{0.480f, 0.200f, 0.015f}, 0.55f, 0.36f, 1.0f, 0.8f},        // copper
-    {{0.020f, 0.110f, 0.075f}, 0.60f, 0.34f, 1.0f, 0.8f},        // green
-    {{0.140f, 0.130f, 0.118f}, 0.85f, 0.36f, 1.0f, 0.7f},        // graphite
-    {{0.560f, 0.360f, 0.020f}, 0.05f, 0.42f, 0.9f, 0.0f},        // yellow
-    {{0.110f, 0.260f, 0.380f}, 0.30f, 0.38f, 1.0f, 0.4f},        // light blue
-    {{0.250f, 0.215f, 0.160f}, 0.70f, 0.38f, 1.0f, 0.6f},        // sand
-    {{0.300f, 0.030f, 0.020f}, 0.10f, 0.40f, 0.9f, 0.0f},        // brick red
+    {{0.480f, 0.008f, 0.008f}, 0.40f, 0.30f, 1.0f, 0.8f},        // the player's: red
+    {{0.560f, 0.565f, 0.570f}, 0.80f, 0.34f, 1.0f, 0.6f},        // silver
+    {{0.700f, 0.080f, 0.300f}, 0.20f, 0.34f, 1.0f, 0.5f},        // pink
+    {{0.010f, 0.110f, 0.480f}, 0.45f, 0.32f, 1.0f, 0.9f},        // blue
+    {{0.720f, 0.710f, 0.680f}, 0.05f, 0.42f, 0.9f, 0.0f},        // white
+    {{0.800f, 0.210f, 0.010f}, 0.30f, 0.34f, 1.0f, 0.8f},        // orange
+    {{0.030f, 0.360f, 0.130f}, 0.35f, 0.34f, 1.0f, 0.8f},        // green
+    {{0.230f, 0.050f, 0.420f}, 0.45f, 0.34f, 1.0f, 0.7f},        // violet
+    {{0.840f, 0.500f, 0.010f}, 0.05f, 0.40f, 1.0f, 0.0f},        // yellow
+    {{0.050f, 0.450f, 0.520f}, 0.20f, 0.36f, 1.0f, 0.4f},        // turquoise
+    {{0.300f, 0.560f, 0.360f}, 0.05f, 0.38f, 1.0f, 0.2f},        // mint
+    {{0.560f, 0.040f, 0.030f}, 0.10f, 0.38f, 1.0f, 0.0f},        // brick red
 };
 // what is written on it, and what is written on
-static const float SKIN[4][3] = {{0.62f, 0.61f, 0.58f}, {0.50f, 0.51f, 0.52f}, {0.030f, 0.090f, 0.200f}, {0.560f, 0.420f, 0.090f}};
+static const float SKIN[4][3] = {{0.70f, 0.69f, 0.66f}, {0.62f, 0.12f, 0.30f}, {0.020f, 0.160f, 0.420f}, {0.760f, 0.480f, 0.030f}};
 static const float INK[4][3] = {{0.42f, 0.030f, 0.020f}, {0.020f, 0.080f, 0.200f}, {0.66f, 0.65f, 0.62f}, {0.040f, 0.060f, 0.040f}};
-
-typedef struct { V3 p, right, fwd, up; } Pose;
 
 static Pose pose(float x, float y, float z, float head, float pitch, float roll) {
     Pose q;
@@ -965,18 +1000,30 @@ static Pose pose(float x, float y, float z, float head, float pitch, float roll)
     return q;
 }
 
+// Turned over: about its length by `flip`, about its width by `flop`, round a point `mid` above the ground.
+static void tilt(Pose *q, float flip, float flop, float mid) {
+    if (flip == 0 && flop == 0) return;
+    Turn a = {q->right, q->fwd, q->up}, f = about_y(flip), n = about_x(-flop), b = turns(&f, &n), m = turns(&a, &b);
+    V3 c = add(q->p, mul(q->up, mid));
+    q->right = m.x; q->fwd = m.y; q->up = m.z;
+    q->p = sub(c, mul(q->up, mid));
+}
+
 static void rows(CarPush *k, V3 x, V3 y, V3 z, V3 t) {
     float m[3][4] = {{x.x, y.x, z.x, t.x}, {x.y, y.y, z.y, t.y}, {x.z, y.z, z.z, t.z}};
     memcpy(k->r, m, sizeof m);
 }
 
 static void material(CarPush *k, int m, const Paint *p, int livery, float brake, float lamps, float sun, float sky, float dirt) {
-    static const float M[14][7] = {      // rgb, metal, rough, coat, glow
+    static const float M[22][7] = {      // rgb, metal, rough, coat, glow
         {0}, {0.020f, 0.020f, 0.021f, 0, 0.55f, 0, 0}, {0.004f, 0.005f, 0.006f, 0, 0.05f, 1.6f, 0}, {0.013f, 0.013f, 0.013f, 0, 0.85f, 0, 0},
         {0.30f, 0.30f, 0.31f, 0.9f, 0.28f, 0.4f, 0}, {0.9f, 0.95f, 1.0f, 0, 0.1f, 1, 1.4f}, {0.75f, 0.012f, 0.006f, 0, 0.1f, 1, 0.9f},
         {0.6f, 0.22f, 0.01f, 0, 0.1f, 1, 0.1f}, {0.006f, 0.006f, 0.006f, 0, 0.9f, 0, 0}, {0.016f, 0.016f, 0.018f, 0.2f, 0.30f, 0.9f, 0},
         {0.40f, 0.39f, 0.38f, 0.9f, 0.35f, 0, 0},
-        {0.62f, 0.61f, 0.58f, 0, 0.45f, 0.25f, 0}, {0.42f, 0.03f, 0.02f, 0, 0.5f, 0.2f, 0}, {0.60f, 0.59f, 0.55f, 0, 0.5f, 0.3f, 0}};
+        {0.62f, 0.61f, 0.58f, 0, 0.45f, 0.25f, 0}, {0.42f, 0.03f, 0.02f, 0, 0.5f, 0.2f, 0}, {0.60f, 0.59f, 0.55f, 0, 0.5f, 0.3f, 0},
+        {0.500f, 0.235f, 0.130f, 0, 0.55f, 0.10f, 0.02f}, {0.72f, 0.74f, 0.80f, 0, 0.85f, 0, 0}, {0.010f, 0.36f, 0.42f, 0, 0.7f, 0, 0},      // skin, his shirt, her top
+        {0.860f, 0.520f, 0.130f, 0.10f, 0.42f, 0.12f, 0.03f}, {0.040f, 0.022f, 0.012f, 0.1f, 0.40f, 0.25f, 0},                           // her hair, his
+        {0.330f, 0.150f, 0.055f, 0, 0.45f, 0.35f, 0}, {0.018f, 0.018f, 0.022f, 0, 0.9f, 0, 0}, {0.55f, 0.025f, 0.045f, 0, 0.35f, 0.4f, 0}};   // leather, cloth, lips
     if (m == 0) {
         memcpy(k->base, p->rgb, 12); k->base[3] = p->metal;
         k->surf[0] = p->rough; k->surf[1] = p->coat; k->surf[2] = 0; k->more[1] = p->flakes;
@@ -1013,16 +1060,92 @@ static void light_around(Scene *s, float x, float y, float head, float *sun, flo
     }
 }
 
-static void draw_other(Scene *s, VkCommandBuffer c, const Other *o, int kind, float x, float y, float z, float head, float pitch, float roll, const Look *k) {
+// The two in it, and their hair.
+static void draw_crew(Scene *s, VkCommandBuffer c, const Pose *q, float sun, float sky, const Look *k) {
+    const Crew *w = &s->crew;
+    if (!w->ready) return;
+    Turn car = {q->right, q->fwd, q->up};
+    CarPush p;
+    for (int i = 0; i < CREW_PARTS; i++) {
+        const CrewPart *a = &w->part[i];
+        Turn m = turns(&car, &a->m);
+        rows(&p, m.x, m.y, m.z, add(q->p, turn(&car, a->p)));
+        draw_mesh(s, c, &s->crewm[a->mesh], &p, &PAINT[0], -1, 0, 0, sun, sky, 0);
+    }
+    VkDeviceSize at;
+    HairV *v = dyn(s, LOCKS * LINKS * 4 * sizeof(HairV), &at);
+    if (!v) return;
+    V3 eye = unturn(&car, sub(s->eye, q->p));
+    int her = crew_hair(w, eye, v, 0, LOCKS_HER), all = her + crew_hair(w, eye, v + her, LOCKS_HER, LOCKS);
+    rows(&p, car.x, car.y, car.z, q->p);
+    vkCmdBindVertexBuffers(c, 0, 1, &s->dyn[s->frame].b, &at);
+    vkCmdBindIndexBuffer(c, s->quad_i.b, 0, VK_INDEX_TYPE_UINT32);
+    for (int i = 0; i < 2; i++) {
+        material(&p, i ? 18 : 17, &PAINT[0], -1, 0, 0, sun, sky, 0);
+        push(s, c, &p, sizeof p);
+        draw(s, c, (i ? all - her : her) / 4 * 6, (i ? her : 0) / 4 * 6, 0);
+    }
+}
+
+// The phone's GPU gives up on a frame of much more than 70,000 triangles, and
+// a knot of traffic alone could be that. So the traffic shares what the rest
+// of the picture leaves: every car gets its plainest shape, then the nearest
+// ones better shapes for as long as there is room.
+#define MOST_TRIS 58000
+#define MOST_OTHERS (N_TRAFFIC * 2)
+
+typedef struct { const Other *o; int kind, detail; float x, y, z, head, pitch, roll, d2; } Seat;
+
+static int mesh_tris(const Mesh *m) {
+    int n = 0;
+    for (int i = 0; i < m->parts; i++) n += m->part[i][2] / 3;
+    return n;
+}
+
+static int other_tris(const Scene *s, int kind, int detail) {
+    int n = mesh_tris(&s->body[kind][detail]);
+    if (!detail) n += KIND[kind].wheel > 0.45f ? (kind >= TRACTOR ? 6 : 4) * mesh_tris(&s->wheel_t) : 4 * mesh_tris(&s->wheel_l);
+    return n;
+}
+
+static int seat_nearer(const void *a, const void *b) {
+    float d = ((const Seat *)a)->d2 - ((const Seat *)b)->d2;
+    return d > 0 ? 1 : d < 0 ? -1 : 0;
+}
+
+static int seat(Scene *s, Seat *l, int n, const Other *o, int kind, float x, float y, float z, float head, float pitch, float roll) {
+    V3 at = v3(x, y, z + KIND[kind].high * 0.5f), d = sub(at, s->eye);
+    float d2 = dot(d, d);
+    if (d2 > 700 * 700 || !sees(s, at, KIND[kind].hl + 1)) return n;
+    l[n] = (Seat){o, kind, 2, x, y, z, head, pitch, roll, d2};
+    return n + 1;
+}
+
+static int share_out(Scene *s, Seat *l, int n, int room) {
+    qsort(l, n, sizeof *l, seat_nearer);
+    for (int i = 0; i < n; i++) room -= other_tris(s, l[i].kind, 2);
+    while (n && room < 0 && l[n - 1].d2 > 260 * 260) room += other_tris(s, l[--n].kind, 2);      // too much even so: the specks far away go
+    for (int i = 0; i < n; i++) {
+        float hl = KIND[l[i].kind].hl, near = hl * 0.8f + 11, mid = hl * 4 + 62;
+        int want = l[i].d2 < near * near ? 0 : l[i].d2 < mid * mid ? 1 : 2, plain = other_tris(s, l[i].kind, 2);
+        while (want < 2 && other_tris(s, l[i].kind, want) - plain > room) want++;
+        l[i].detail = want;
+        room -= other_tris(s, l[i].kind, want) - plain;
+    }
+    return n;
+}
+
+static void draw_other(Scene *s, VkCommandBuffer c, const Seat *e, const Look *k) {
+    const Other *o = e->o;
+    int kind = e->kind, far = e->detail;
+    float x = e->x, y = e->y, z = e->z, head = e->head, sun, sky;
     const Kind *kd = &KIND[kind];
-    V3 at = v3(x, y, z + kd->high * 0.5f), d = sub(at, s->eye);
-    float d2 = dot(d, d), near = kd->hl * 0.8f + 11, mid = kd->hl * 4 + 62, sun, sky;
-    if (d2 > 700 * 700 || !sees(s, at, kd->hl + 1)) return;
     light_around(s, x, y, head, &sun, &sky);
     CarPush p;
-    Pose q = pose(x, y, z, head, pitch, roll);
+    Pose q = pose(x, y, z, head, e->pitch, e->roll);
+    if (o->up > 0 && kind != TRAILER) tilt(&q, 6.2831853f * o->flips * (0.5f - 0.5f * cosf(clampf(o->loose / o->hop, 0, 1) * PI)), 0, kd->high * 0.4f);
     rows(&p, q.right, q.fwd, q.up, q.p);
-    int livery = kind == VAN || kind == COACH ? -1 : o->paint % 4, far = d2 < near * near ? 0 : d2 < mid * mid ? 1 : 2;
+    int livery = kind == VAN || kind == COACH ? -1 : o->paint % 4;
     const Paint *pt = &PAINT[o->paint % 12];
     draw_mesh(s, c, &s->body[kind][far], &p, pt, livery, o->brake, fmaxf(k->lamps, 0.25f), sun, sky, heavy_dirt(kind));
     if (far) return;
@@ -1055,26 +1178,30 @@ static void draw_cars(Scene *s, VkCommandBuffer c, const Car *car, const Look *k
         light_around(s, car->x, car->y, car->head, &sun, &sky);
         Pose q = pose(car->x, car->y, car->z, car->head, car->pitch, car->roll);
         q.p = add(q.p, mul(q.fwd, 0.1625f));
+        tilt(&q, car->flip, car->flop, 0.60f);
         rows(&p, q.right, q.fwd, q.up, q.p);
         const Paint *pt = &PAINT[k->paint % 12];
-        draw_mesh(s, c, &s->body[COUPE][0], &p, pt, -1, car->brake > 0.05f ? 1 : 0, k->lamps, sun, sky, dirt);
+        draw_mesh(s, c, &s->body[CABRIO][0], &p, pt, -1, car->brake > 0.05f ? 1 : 0, k->lamps, sun, sky, dirt);
         for (int i = 0; i < 4; i++) {
             const Wheel *w = &car->w[i];
             float a = i < 2 ? car->steer : 0;
             V3 f = add(mul(q.fwd, cosf(a)), mul(q.right, -sinf(a))), r = add(mul(q.right, cosf(a)), mul(q.fwd, sinf(a)));
             V3 o = add(q.p, add(mul(q.fwd, i < 2 ? 1.3995f : -1.3995f), mul(q.right, w->y > 0 ? -0.985f : 0.985f)));
-            float z = clampf(w->ground - o.z, -0.11f, 0.10f);
+            float z = car->fly > 0 ? -0.10f : clampf(w->ground - o.z, -0.11f, 0.10f);
             o = add(o, mul(q.up, z + 0.383f));
             float t = -w->turn;
             V3 y = add(mul(f, cosf(t)), mul(q.up, sinf(t))), u = add(mul(q.up, cosf(t)), mul(f, -sinf(t)));
             rows(&p, r, y, u, o);
             draw_mesh(s, c, w->y > 0 ? &s->wheel_l : &s->wheel_r, &p, pt, -1, 0, 0, sun, sky * 0.8f, dirt * 1.5f);
         }
+        draw_crew(s, c, &q, sun, sky, k);
     }
+    Seat l[MOST_OTHERS];
+    int n = 0, own = s->tris;
     for (int i = 0; i < N_TRAFFIC; i++) {
         const Other *o = &car->other[i];
         if (!o->mark) continue;
-        draw_other(s, c, o, o->kind, o->x, o->y, o->z, o->head, o->pitch, o->roll, k);
+        n = seat(s, l, n, o, o->kind, o->x, o->y, o->z, o->head, o->pitch, o->roll);
         if (KIND[o->kind].tail < 0) {
             float x, y;
             trailer_at(o, &x, &y);
@@ -1083,9 +1210,11 @@ static void draw_cars(Scene *s, VkCommandBuffer c, const Car *car, const Look *k
             ground_at(s->w, x + ch * TRAILER_MID, y + sh * TRAILER_MID, o->i, &a);
             ground_at(s->w, x + ch * KIND[TRAILER].axle_r, y + sh * KIND[TRAILER].axle_r, o->i, &b);
             float len = TRAILER_MID - KIND[TRAILER].axle_r, pitch = (a.z - b.z) / len;
-            draw_other(s, c, o, TRAILER, x, y, b.z - KIND[TRAILER].axle_r * pitch, o->trailer, pitch, -b.nx * sh + b.ny * ch, k);
+            n = seat(s, l, n, o, TRAILER, x, y, b.z - KIND[TRAILER].axle_r * pitch, o->trailer, pitch, -b.nx * sh + b.ny * ch);
         }
     }
+    n = share_out(s, l, n, MOST_TRIS - own - (s->rest ? s->rest : 40000));
+    for (int i = 0; i < n; i++) draw_other(s, c, &l[i], k);
 }
 
 // Shadows lie on the ground as it is: a grid over the square their picture shows.
@@ -1127,7 +1256,7 @@ static void draw_shadows(Scene *s, VkCommandBuffer c, const Car *car) {
     VPlant *v0 = dyn(s, MOST * SHADOW_GRID * SHADOW_GRID * 4 * sizeof(VPlant), &at), *v = v0;
     if (!v0) return;
     int n = 1;
-    v = one_shadow(s, v, COUPE, car->x + cosf(car->head) * 0.1625f, car->y + sinf(car->head) * 0.1625f, car->z, car->head, car->g.i);
+    v = one_shadow(s, v, CABRIO, car->x + cosf(car->head) * 0.1625f, car->y + sinf(car->head) * 0.1625f, car->z, car->head, car->g.i);
     for (int i = 0; i < N_TRAFFIC && n < MOST - 1; i++) {
         const Other *o = &car->other[i];
         V3 p = v3(o->x, o->y, o->z), d = sub(p, s->eye);
@@ -1180,7 +1309,7 @@ static void draw_soft(Scene *s, VkCommandBuffer c, const Car *car, const Look *k
             draw(s, c, (v - v0) / 4 * 6, 0, 0);
         }
     }
-    v = v0 = dyn(s, (MAX_SOFT + 260) * 4 * sizeof(VSoft), &at);
+    v = v0 = dyn(s, (MAX_SOFT + 280) * 4 * sizeof(VSoft), &at);
     if (!v0) return;
     static float order[MAX_SOFT][2];
     for (int i = 0; i < s->soft_n; i++) order[i][0] = dot(sub(s->soft[i].p, s->eye), s->f), order[i][1] = i;
@@ -1201,6 +1330,19 @@ static void draw_soft(Scene *s, VkCommandBuffer c, const Car *car, const Look *k
             V3 dir = sub(p->v, v3(cosf(car->head) * car->vx * 0.6f, sinf(car->head) * car->vx * 0.6f, 0));
             V3 a = norm(dir), b = norm(cross(a, s->f));
             v = flat(v, p->p, mul(b, p->size * 2.2f), mul(a, p->kind == 1 ? p->size + sqrtf(dot(dir, dir)) * 0.016f : p->size * 2), col);
+        }
+    }
+    // the turbo: flames out of both pipes
+    if (car->turbo > 0 && k->view != 1 && car->fly <= 0) {
+        Pose q = pose(car->x, car->y, car->z, car->head, car->pitch, car->roll);
+        V3 look = norm(sub(s->eye, q.p));
+        for (int i = 0; i < 6; i++) {
+            float side = i % 2 ? 0.63f : -0.63f, n = 0.75f + 0.5f * rnd(s), l = (i < 2 ? 0.75f : i < 4 ? 0.45f : 0.24f) * n * fminf(1, car->turbo * 2 + 0.3f);
+            static const uint8_t HUE[3][4] = {{255, 70, 10, 150}, {255, 170, 40, 220}, {170, 215, 255, 255}};
+            V3 p = add(q.p, add(mul(q.right, side), add(mul(q.up, 0.21f), mul(q.fwd, -1.93f - l))));
+            V3 a = mul(norm(cross(q.fwd, look)), (i < 2 ? 0.19f : i < 4 ? 0.13f : 0.07f) * n);
+            v = flat(v, p, a, mul(q.fwd, l * 1.15f), HUE[i / 2]);
+            v = flat(v, p, mul(q.up, (i < 2 ? 0.19f : 0.10f) * n), mul(q.right, (i < 2 ? 0.19f : 0.10f) * n), HUE[i / 2]);
         }
     }
     // rain or snow: drops in a box round the eye that wraps, streaked by the speed past them
@@ -1270,7 +1412,7 @@ void scene_draw(Scene *s, const Car *car, const Look *k) {
     for (int i = 0; i < 3; i++) {
         F.sunc[i] = w->sun[i] / PI * ex;
         float grey = (w->sky[0] + w->sky[1] + w->sky[2]) / 3 * 1.15f;
-        F.skyc[i] = mixf(w->sky[i], grey, over) / PI * ex * (1 + 0.55f * over);
+        F.skyc[i] = mixf(w->sky[i], grey, over) / PI * ex * (1.30f + 0.25f * over);
         float fg = (w->fog[0] + w->fog[1] + w->fog[2]) / 3 * 1.05f;
         F.fog[i] = mixf(w->fog[i], fg, over) * ex;
         F.fogs[i] = mixf(w->fogs[i], fg, over) * ex;
@@ -1300,7 +1442,7 @@ void scene_draw(Scene *s, const Car *car, const Look *k) {
     t_[2] = s->tris;
     if (!(skip & 8)) draw_land(s, c);
     t_[3] = s->tris;
-    if (getenv("DRIVE_TRIS") && *getenv("DRIVE_TRIS")) fprintf(stderr, "cars %d road %d verge+things %d land %d\n", t_[0], t_[1] - t_[0], t_[2] - t_[1], t_[3] - t_[2]);
+    if (getenv("DRIVE_TRIS") && *getenv("DRIVE_TRIS")) fprintf(stderr, "rest %d cars %d road %d verge+things %d land %d\n", s->rest, t_[0], t_[1] - t_[0], t_[2] - t_[1], t_[3] - t_[2]);
     if (!(skip & 16)) {
         bind(s, c, s->p_sea, s->d_sea);
         vkCmdBindVertexBuffers(c, 0, 1, &s->sea_v.b, &Z);
@@ -1316,6 +1458,7 @@ void scene_draw(Scene *s, const Car *car, const Look *k) {
     }
     draw_shadows(s, c, car);
     draw_soft(s, c, car, k);
+    s->rest = s->tris - t_[0];
     vkCmdEndRenderPass(c);
 
     float v = hypotf(car->vx, car->vy), sun = s->sunvis * (1 - over);
@@ -1327,9 +1470,9 @@ void scene_draw(Scene *s, const Car *car, const Look *k) {
     vkCmdDraw(c, 3, 1, 0, 0);
     vkCmdEndRenderPass(c);
     float free = s->sunfree * sun * (s->sx > -0.1f && s->sx < 1.1f && s->sy > -0.1f && s->sy < 1.1f);
-    float pl[4][4] = {{1.0f / s->sw, 1.0f / s->sh, k->view == 2 ? 0 : smooth(12, 72, v), fmodf(s->t * 7.31f, 10)},
+    float pl[6][4] = {{1.0f / s->sw, 1.0f / s->sh, k->view == 2 ? 0 : smooth(12, 72, v) * (car->turbo > 0 ? 1.7f : 1), fmodf(s->t * 7.31f, 10)},
         {clampf(s->sx, 0, 1), clampf(s->sy, 0, 1), free, k->flash},
-        {k->fade[0], k->fade[1], k->fade[2], k->fade[3]}, {0.5f, 0.55f, kx, ky}};
+        {k->fade[0], k->fade[1], k->fade[2], k->fade[3]}, {0.5f, 0.55f, kx, ky}, {s->grade[0], s->grade[1], s->grade[2], s->grade[3]}, {s->grade[4], s->grade[5], s->grade[6], 0}};
     begin(c, s->pass_out, &s->out[n], 0, OUT_W, OUT_H);
     bind(s, c, s->p_lens, s->d_lens);
     push(s, c, pl, sizeof pl);
@@ -1364,6 +1507,8 @@ const uint8_t *scene_take(Scene *s, int *pitch) {
     *pitch = s->direct ? (int)s->out_at[n].rowPitch : OUT_W * 4;
     return s->direct ? (uint8_t *)s->out_p[n] + s->out_at[n].offset : s->read[n].p;
 }
+
+int scene_tris(const Scene *s) { return s->tris; }
 
 void scene_stats(Scene *s, char *out, int n) {
     snprintf(out, n, "%dx%d, %d triangles, %d draws, %d plants, record %.1f ms, wait %.1f ms, exposure %.2f", s->vw, s->vh, s->tris, s->draws, s->plants, s->cpu_ms, s->wait_ms, s->exposure);

@@ -3,9 +3,9 @@
 // Every pixel of the screen passes here: few samples, each doing two jobs.
 layout(set = 1, binding = 0) uniform sampler2D scene;
 layout(set = 1, binding = 1) uniform sampler2D glow;
-layout(push_constant) uniform P { vec4 a, b, c, d; } p;
+layout(push_constant) uniform P { vec4 a, b, c, d, e, f; } p;
 // a: texel, speed blur, time; b: sun on the screen, strength, flash; c: fade rgb, how much;
-// d: middle of the blur, the part of `scene` that is drawn
+// d: middle of the blur, the part of `scene` that is drawn; e: the film's dye, how colourful; f: added to the shadows
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 o;
 void main() {
@@ -31,6 +31,8 @@ void main() {
     col += (vec3(0.13, 0.108, 0.08) / (1.0 + dot(s, s) * 90.0) + vec3(0.035, 0.022, 0.014) * smoothstep(0.0081, 0.0068, dot(e, e))) * p.b.z;
     vec2 z = (uv - 0.5) * vec2(0.80, 1.0);
     col *= 1.0 - dot(z, z) * 0.40;
+    col = mix(vec3(dot(col, vec3(0.30, 0.55, 0.15))), col, p.e.w) * p.e.rgb;
+    col += p.f.rgb * (1.0 - col);
     float gr = fract(dot(fract(uv * vec2(431.7, 617.3) + p.a.w), vec2(37.1, 17.7)));
     col += (gr - 0.5) * 0.018;
     o = vec4(mix(col, p.c.rgb, p.c.a) + p.b.w, 1.0);

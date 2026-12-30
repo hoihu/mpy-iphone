@@ -6,7 +6,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(cd "$here/../.." && pwd)/build/highroad
 mkdir -p "$out/card"
-podman run --rm --platform linux/arm64 -v "$out:/out" drive-build /out/drive-card /out/drive.pak --shots /out/card "${1:-3.4:orbit:at=60}"
+podman run --rm --platform linux/arm64 -v "$out:/out" drive-build /out/drive-card /out/drive.pak --shots /out/card "${1:-3.4:orbit:at=62}"
 python3 - "$out/card/00.ppm" "$out/card.raw" <<'EOT'
 import struct, sys
 from PIL import Image

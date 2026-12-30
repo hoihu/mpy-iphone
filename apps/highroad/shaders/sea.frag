@@ -26,7 +26,7 @@ void main() {
     float in_map = step(abs(m.x - 0.5), 0.499) * step(abs(m.y - 0.5), 0.499);
     float deep = mix(1.0, texture(macro, m).a, in_map);
     vec3 up = F.sunc.rgb * 0.36 * (1.0 - F.skyc.w) + F.skyc.rgb;
-    vec3 body = mix(vec3(0.060, 0.150, 0.130), vec3(0.006, 0.030, 0.042), smoothstep(0.0, 0.75, deep)) * up;
+    vec3 body = mix(vec3(0.030, 0.330, 0.300), vec3(0.004, 0.085, 0.160), smoothstep(0.0, 0.75, deep)) * up;
     body += vec3(0.02, 0.10, 0.085) * max(b.b - 0.5, 0.0) * up;
     vec3 col = mix(body, sky, clamp(f, 0.0, 1.0));
     float g = max(dot(normalize(r), F.sun.xyz), 0.0);

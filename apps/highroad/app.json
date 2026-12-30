@@ -1,13 +1,10 @@
 {
   "name": "highroad",
   "title": "HIGH ROAD",
-  "tag": "Mountain driving",
+  "tag": "Open roof, open road",
   "kind": "game",
-  "version": "1.0.0",
+  "version": "2.4.0",
   "api": 1,
   "color": "E8432E",
-  "sounds": [
-    "engine", "skid", "siren", "crash", "bump", "gate", "whoosh", "thunder", "hit", "power", "lost",
-    "bip"
-  ]
+  "sounds": []
 }

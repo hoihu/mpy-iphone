@@ -1,5 +1,6 @@
 // drive PAK --shots DIR SPEC...   pictures for looking at: SPEC is
-//                                 seconds[:option...], options wet snow bonnet orbit at=STATION bot=SKILL
+//                                 seconds[:option...], options wet snow bonnet orbit at=STATION bot=SKILL slide=SECONDS
+//                                 crash=SECONDS (ago) swap=SECONDS (ago) she grade=HOUR mood=0..1 intro turbo meet=KIND
 // drive PAK --bench SECONDS       how fast this machine draws
 // drive PAK --serve DIR           the game's engine: see serve()
 #include <errno.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 #include "scene.h"
+#include "sound.h"
 
 static World W;
 static double ms(void) {
@@ -44,7 +46,8 @@ static void copy_out(uint8_t *to, const uint8_t *from, int pitch) {
 static int shots(Scene *s, const char *dir, int n, char **spec) {
     static Car c;
     for (int i = 0; i < n; i++) {
-        float t = atof(spec[i]), skill = 0.9f, drop = -1;
+        float t = atof(spec[i]), skill = 0.9f, drop = -1, crash = -1, swap = -1, zoom = 0;
+        int intro = 0, turbo = 0, she = 0;
         int meet = -1;                      // one of KIND, put into sight
         int at = 0;
         Look k = {0};
@@ -59,10 +62,19 @@ static int shots(Scene *s, const char *dir, int n, char **spec) {
             if (!strncmp(q, "bot=", 4)) skill = atof(q + 4);
             if (!strncmp(q, "slide=", 6)) drop = atof(q + 6);
             if (!strncmp(q, "meet=", 5)) meet = atoi(q + 5);
+            if (!strncmp(q, "crash=", 6)) crash = atof(q + 6);
+            if (!strncmp(q, "grade=", 6)) k.grade = atof(q + 6);
+            if (!strncmp(q, "mood=", 5)) k.mood = atof(q + 5);
+            if (!strncmp(q, "style=", 6)) scene_style(s, atoi(q + 6));
+            if (!strncmp(q, "zoom=", 5)) zoom = atof(q + 5);
+            if (!strncmp(q, "swap=", 5)) swap = atof(q + 5);
+            if (!strcmp(q, "she")) she = 1;
+            if (!strcmp(q, "intro")) intro = 1;
+            if (!strcmp(q, "turbo")) turbo = 1;
         }
         free(o);
         memset(&c, 0, sizeof c);
-        c.wet = k.wet; c.snow = k.snow;
+        c.wet = k.wet; c.snow = k.snow; c.she = she;
         car_place(&c, &W, at);
         traffic_place(&c, &W);
         if (meet >= 0)
@@ -74,11 +86,17 @@ static int shots(Scene *s, const char *dir, int n, char **spec) {
                 o->v = j == 1 ? -v : v; o->s = c.g.s + (j == 1 ? 46 : 21 + 14 * j);
             }
         scene_reset(s, &c);
+        if (intro) scene_start(s);
+        scene_zoom(s, zoom);
         float dt = 1 / 30.0f;
         for (float a = 0; a < t; a += dt) {
             Input in = {0};
             car_bot(&c, &W, skill, &in);
-            if (drop >= 0 && a > t - drop) in.steer = 1, in.gas = 1, in.brake = 1;
+            if (drop >= 0 && a > t - drop) in.steer = 0.75f, in.gas = 1, in.brake = a < t - drop + 0.2f;
+            if (intro) in = (Input){0};
+            if (turbo) c.turbo = 1;
+            if (swap >= 0 && a <= t - swap && a + dt > t - swap) c.she = !c.she;
+            if (crash >= 0 && a <= t - crash && a + dt > t - crash) c.other[0] = (Other){.mark = 1, .kind = TRUCK, .s = c.g.s + 8, .o = c.g.o, .aim = c.g.o, .v = 0.5f, .paint = 5};
             car_step(&c, &W, &in, dt);
             scene_step(s, &c, &k, dt);
         }
@@ -103,11 +121,12 @@ static int bench(Scene *s, float seconds) {
     Look k = {.target_ms = getenv("DRIVE_MS") ? atof(getenv("DRIVE_MS")) : 0};
     if (getenv("DRIVE_WET")) k.wet = k.overcast = k.rain = k.lamps = 1;
     if (getenv("DRIVE_SNOW")) k.snow = k.overcast = k.rain = k.lamps = 1;
-    car_place(&c, &W, 0);
+    car_place(&c, &W, getenv("DRIVE_AT") ? atoi(getenv("DRIVE_AT")) : 0);
+    c.heat = 1;                                        // the thickest traffic there is
     traffic_place(&c, &W);
     scene_reset(s, &c);
     double t0 = ms(), last = t0, worst = 0, phys = 0, rec = 0, wait = 0, cop = 0, five = t0;
-    int n = 0, m = 0;
+    int n = 0, m = 0, most = 0, most_at = 0;
     while (last - t0 < seconds * 1000) {
         float dt = 1 / 30.0f;
         Input in;
@@ -119,6 +138,7 @@ static int bench(Scene *s, float seconds) {
         double b = ms();
         scene_draw(s, &c, &k);
         double d = ms();
+        if (scene_tris(s) > most) most = scene_tris(s), most_at = c.g.i;
         int pitch;
         const uint8_t *p = scene_take(s, &pitch);
         double e = ms();
@@ -132,6 +152,7 @@ static int bench(Scene *s, float seconds) {
             scene_stats(s, st, sizeof st);
             printf("%.1f fps (worst %.0f ms): physics %.1f, record %.1f, wait %.1f, copy %.1f ms | %d at %.0f km/h | %s\n", m * 1000 / (now - five), worst,
                 phys / m, rec / m, wait / m, cop / m, c.g.i, c.vx * 3.6f, st);
+            printf("  most triangles so far: %d at %d\n", most, most_at);
             fflush(stdout);
             five = now; m = 0; worst = phys = rec = wait = cop = 0;
         }
@@ -141,29 +162,30 @@ static int bench(Scene *s, float seconds) {
 
 // ---------------------------------------------------------------- the engine for the game
 //
-// The game (app/game_neon.py) starts this program and talks to it through
+// The game (main.py) starts this program and talks to it through
 // two FIFOs in DIR: `ask` (an Ask for every frame) and `say` (a Say in
 // answer). The picture is in the file `picture`, 750 x 1334 pixels of four
 // bytes. An answer brings the picture that was asked for before: while the
 // game puts its dials on that one, the GPU draws the next.
 
 typedef struct {
-    uint32_t magic, cmd;           // 0 frame (`station`: thousandths of damage to mend), 1 start at `station`, 2 back onto the road, 3 end
+    uint32_t magic, cmd;           // 0 frame, 1 start at `station`, 2 back onto the road, 3 end
     float dt, steer, gas, brake;
     float wet, overcast, snow, rain, lamps, flash;
-    float fade[4], aid;            // aid: how much the car helps to steer, 0..1
-    int32_t view, paint, bot, station;
+    float fade[4], aid, heat;      // aid: how much the car helps to steer, heat: how thick the traffic is, 0..1
+    float mood, talk, grade;       // see Look
+    int32_t view, paint, bot, station, she;      // she: she drives
+    Hear hear;
 } Ask;
 
 typedef struct {
     uint32_t magic, picture;       // 1: there is one
     float speed, rpm, throttle, brake, steer, ax, ay, slip_f, slip_r, damage, air, s, o, hit, scrape, land;
-    int32_t gear, gate, near, over, shifted, hit_what, surface, station, wrong_way, ahead_oncoming;
-    float ahead, heading, bend, bend_at, sun_x, x, y, ms;
+    int32_t gear, gate, near, over, shifted, hit_what, surface, station, wrong_way, ahead_oncoming, kick, crashed, flying;
+    float ahead, heading, bend, bend_at, sun_x, x, y, ms, turbo, charge;
 } Say;
 
-#define MAGIC 0x32565244
-#define MAGIC_1 0x31565244         // a game from before `aid`: its Ask is four bytes shorter
+#define MAGIC 0x36565244
 
 static int read_all(int fd, void *p, size_t n) {
     for (size_t k = 0; k < n;) {
@@ -175,12 +197,7 @@ static int read_all(int fd, void *p, size_t n) {
 }
 
 static int read_ask(int fd, Ask *a) {
-    if (read_all(fd, a, 8)) return -1;
-    size_t head = offsetof(Ask, aid);
-    if (a->magic == MAGIC) return read_all(fd, (char *)a + 8, sizeof *a - 8);
-    if (a->magic != MAGIC_1) return -1;
-    a->aid = 0.6f;
-    return read_all(fd, (char *)a + 8, head - 8) || read_all(fd, (char *)a + head + 4, sizeof *a - head - 4) ? -1 : 0;
+    return read_all(fd, a, sizeof *a) || a->magic != MAGIC ? -1 : 0;
 }
 
 static int serve(Scene *s, const char *dir) {
@@ -199,28 +216,31 @@ static int serve(Scene *s, const char *dir) {
     car_place(&c, &W, 0);
     traffic_place(&c, &W);
     scene_reset(s, &c);
+    sound_start("/dev/snd/pcmC0D0p");
     float target = getenv("DRIVE_MS") ? atof(getenv("DRIVE_MS")) : 27;
     Ask a;
     while (!read_ask(ask, &a) && a.cmd != 3) {
         double t0 = ms();
         Look k = {.wet = a.wet, .overcast = a.overcast, .snow = a.snow, .rain = a.rain, .lamps = a.lamps, .flash = a.flash,
-            .fade = {a.fade[0], a.fade[1], a.fade[2], a.fade[3]}, .view = a.view, .paint = a.paint, .target_ms = target};
+            .fade = {a.fade[0], a.fade[1], a.fade[2], a.fade[3]}, .view = a.view, .paint = a.paint, .mood = a.mood, .talk = a.talk, .grade = a.grade, .target_ms = target};
         if (a.cmd == 1) {
             memset(&c, 0, sizeof c);
-            c.seed = (unsigned)(ms() * 1000) | 1;
+            c.seed = (unsigned)(ms() * 1000) | 1; c.heat = a.heat;
             car_place(&c, &W, a.station);
             traffic_place(&c, &W);
             scene_reset(s, &c);
+            scene_start(s);
         } else if (a.cmd == 2) {
             car_place(&c, &W, c.g.i);
             scene_reset(s, &c);
         }
-        if (a.cmd == 0 && a.station > 0) c.damage = fmaxf(0, c.damage - a.station / 1000.0f);      // mended at a gate
-        c.wet = a.wet; c.snow = a.snow; c.aid = a.aid;
+        c.wet = a.wet; c.snow = a.snow; c.aid = a.aid; c.heat = a.heat; c.she = a.she != 0;
         Input in = {a.steer, a.gas, a.brake};
         if (a.bot) car_bot(&c, &W, a.bot / 100.0f, &in);
         float dt = clampf(a.dt, 0, 0.1f);
         if (dt > 0) car_step(&c, &W, &in, dt);
+        a.hear.line[sizeof a.hear.line - 1] = 0;
+        if (a.cmd != 1) sound_tell(&a.hear, &c, &W);
         scene_step(s, &c, &k, dt > 0 ? dt : 1e-4f);
         scene_draw(s, &c, &k);
         int pitch;
@@ -232,7 +252,7 @@ static int serve(Scene *s, const char *dir) {
             .ax = c.ax, .ay = c.ay, .slip_f = fmaxf(c.w[0].slip, c.w[1].slip), .slip_r = fmaxf(c.w[2].slip, c.w[3].slip), .damage = c.damage,
             .air = c.air, .s = c.g.s, .o = c.g.o, .hit = c.hit, .scrape = c.scrape, .land = c.land, .gear = c.gear, .gate = c.gate, .near = c.near,
             .over = c.over, .shifted = c.shifted, .hit_what = c.hit_what, .station = c.g.i, .wrong_way = cosf(rel) < -0.3f && c.vx > 3,
-            .heading = c.head, .x = c.x, .y = c.y};
+            .heading = c.head, .x = c.x, .y = c.y, .kick = c.kick, .crashed = c.crashed, .flying = c.fly > 0, .turbo = c.turbo, .charge = c.drift ? c.charge : 0};
         for (int i = 0; i < 4; i++) if (c.w[i].surface > o.surface) o.surface = c.w[i].surface;
         o.ahead = 1e9f;
         for (int i = 0; i < N_TRAFFIC; i++) {

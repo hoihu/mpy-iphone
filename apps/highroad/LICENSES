@@ -10,7 +10,8 @@ What it shows:
   from the Khronos glTF Sample Assets
   (https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept),
   after a public-domain model by Unity Fan. Changed here: reduced from 213,000
-  triangles to 13,000, recoloured, its light worked out beforehand
+  triangles to 13,000, recoloured, its light worked out beforehand; the
+  player's car also without its roof, with a new cockpit and tail
 - Sky, ground, trees, grass: Poly Haven (https://polyhaven.com), CC0
 - Everything else is made for the game
 

@@ -10,7 +10,7 @@ out=$(cd "$here/../.." && pwd)/build/highroad
 mkdir -p "$out" "$out/../gpu"
 podman build -q -t drive-build - >/dev/null <<'EOT'
 FROM docker.io/library/alpine:3.22
-RUN apk add --no-cache build-base glslang vulkan-loader-dev vulkan-headers zstd-dev mesa-vulkan-swrast libdrm zlib spirv-tools-dev
+RUN apk add --no-cache build-base linux-headers glslang vulkan-loader-dev vulkan-headers zstd-dev mesa-vulkan-swrast libdrm zlib spirv-tools-dev
 EOT
 podman run --rm --platform linux/arm64 -v "$here:/drive:ro" -v "$out:/out" -v "$out/../gpu:/gpu:ro" drive-build sh -euc '
 t=$(mktemp -d)
@@ -22,10 +22,10 @@ done
 E=/out/engine
 mkdir -p $E/lib
 cc -O3 -ffast-math -fno-finite-math-only -march=armv8-a -mtune=cortex-a57 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -I"$t" \
-    /drive/src/main.c /drive/src/scene.c /drive/src/gpu.c /drive/src/car.c /drive/src/world.c -o $E/drive -lvulkan -lzstd -lm
+    /drive/src/main.c /drive/src/sound.c /drive/src/scene.c /drive/src/crew.c /drive/src/gpu.c /drive/src/car.c /drive/src/world.c -o $E/drive -lvulkan -lzstd -lm
 strip $E/drive
 # the same with a wide picture, for the menu (card.sh)
-cc -O2 -ffast-math -fno-finite-math-only -DOUT_W=2000 -DOUT_H=400 -DCARD -w -I"$t" /drive/src/main.c /drive/src/scene.c /drive/src/gpu.c /drive/src/car.c /drive/src/world.c \
+cc -O2 -ffast-math -fno-finite-math-only -DOUT_W=2000 -DOUT_H=400 -DCARD -w -I"$t" /drive/src/main.c /drive/src/sound.c /drive/src/scene.c /drive/src/crew.c /drive/src/gpu.c /drive/src/car.c /drive/src/world.c \
     -o /out/drive-card -lvulkan -lzstd -lm
 [ -f /gpu/libvulkan_powervr_mesa.so ] && cp /gpu/libvulkan_powervr_mesa.so $E/lib/
 for x in $E/drive $E/lib/libvulkan_powervr_mesa.so; do

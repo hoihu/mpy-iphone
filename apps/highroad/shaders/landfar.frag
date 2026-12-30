@@ -22,6 +22,7 @@ void main() {
     k = mix(k, 1.0, 0.12);
     vec3 alb = g.rgb * g.rgb * k;
     alb *= mix(vec3(1.0), mix(vec3(0.72, 0.98, 0.62), vec3(1.14, 1.0, 0.80), clamp(k * 0.75, 0.0, 1.0)), 1.0 - r);
+    alb *= mix(vec3(0.74, 1.36, 0.42), vec3(1.22, 1.06, 0.90), r);      // a summer's day as one remembers it
     float snow = F.fogs.w * smoothstep(0.62, 0.86, nn.z - 0.05);
     alb = mix(alb, vec3(0.72, 0.76, 0.82), snow);
     alb *= 1.0 - 0.45 * F.sunc.w * (1.0 - snow);

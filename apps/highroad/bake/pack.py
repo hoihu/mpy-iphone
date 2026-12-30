@@ -161,7 +161,7 @@ data("hulls", hulls, 32)
 # The vehicles' shadows for 32 directions of the sun around them (R), and the
 # darkness under them (G). Eight by four pictures a vehicle, in two columns;
 # each shows a square of `span` metres. The order is that of KIND (car.h).
-NAMES = ("coupe", "hatch", "wagon", "suv", "van", "pickup", "truck", "coach", "tractor", "trailer")
+NAMES = ("coupe", "hatch", "wagon", "suv", "van", "pickup", "truck", "coach", "tractor", "trailer", "cabrio")
 S, UPS = 128, 4
 atlas = np.zeros((4 * S * ((len(NAMES) + 1) // 2), 16 * S, 2), np.uint8)
 near = np.minimum(np.arange(S), S - 1 - np.arange(S))
@@ -238,8 +238,9 @@ def unorm(a):
     return (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
+CREW = ("him", "her", "him_head", "her_head", "him_upper", "him_fore", "her_upper", "her_fore", "her_point", "wheel_s")
 VT = np.dtype([("p", "<f4", 3), ("n", "i1", 4), ("c", "u1", 4)])
-for name in ["car", "car_mid", "car_far", "wheel_l", "wheel_r", "wheel_t"] + [n + f for n in NAMES[1:] for f in ("", "_mid", "_far")]:
+for name in ["car", "car_mid", "car_far", "wheel_l", "wheel_r", "wheel_t", "cabrio", *CREW] + [n + f for n in NAMES[1:-1] for f in ("", "_mid", "_far")]:
     m = np.load(os.path.join(BAKED, name + ".npz"))
     v = np.zeros(len(m["v"]), VT)
     v["p"], v["n"][:, :3] = m["v"][:, :3], snorm(m["v"][:, 3:6])

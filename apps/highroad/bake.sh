@@ -10,5 +10,6 @@ python3 fetch.py get "$out/assets"
 ./run.sh sky.py land.py
 blender -b -P foliage_blender.py | grep -E "^DONE|Error"
 blender -b -P car_blender.py | grep -E "^WROTE|Error"
+blender -b -P cabrio_blender.py | grep -E "^WROTE|Error"
 blender -b -P vehicles_blender.py | grep -E "^BUILT|Error"
 ./run.sh plants.py roadside.py light.py ground.py pack.py
