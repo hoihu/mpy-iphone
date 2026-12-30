@@ -6,7 +6,7 @@ cmd=$1; shift
 mode=$(cat "$FAKE/mode")
 echo "$cmd $*" >>"$FAKE/calls"
 args=()
-while [ $# -gt 0 ]; do case "$1" in --serial | --) ;; *) args+=("$1") ;; esac; shift; done
+while [ $# -gt 0 ]; do case "$1" in --serial | --) ;; --location) shift ;; *) args+=("$1") ;; esac; shift; done
 set -- ${args[@]+"${args[@]}"}
 case "$cmd" in
 devices)

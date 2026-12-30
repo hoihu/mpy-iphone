@@ -23,6 +23,7 @@ print("wrote", sys.argv[3])
 PY
 fi
 if "$ORCHARD" devices 2>/dev/null | grep -q '^│ linux'; then
+    claim_phone "tools/wifi.sh"
     phone_push "$conf" /run/wpa_supplicant.conf
     phone_run 'chmod 600 /run/wpa_supplicant.conf; (/usr/libexec/wifi-up on >/run/wifi.log 2>&1 &); echo "applied on the phone"'
 fi

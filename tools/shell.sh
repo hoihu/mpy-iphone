@@ -5,11 +5,11 @@
 set -eu
 . "$(dirname "$0")/env.sh"
 if [ $# -eq 0 ]; then
-    pick_transport
+    pick_transport || exit 1
     case "$MPY_TRANSPORT" in
     wifi) exec "$ORCHARD" shell --host "$MPY_HOST" --ram ;;
-    usb) exec "$ORCHARD" shell ;;
-    *) echo "no SSH route to the phone; for serial run: screen \$(orchard devices | grep -o '/dev/cu[^ ]*') 115200" >&2; exit 1 ;;
+    usb) exec "$ORCHARD" shell $PHONE_AT ;;
+    *) echo "no SSH route to the phone; for serial run: screen $PHONE_PORT 115200" >&2; exit 1 ;;
     esac
 fi
 phone_run "$*"

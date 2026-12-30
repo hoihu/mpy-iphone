@@ -558,6 +558,7 @@ class Main(appkit.App):
 ```sh
 tools/launch.sh            # cold boot from DFU, system from flash (13 s)
 tools/boot.sh              # cold boot from DFU, build and upload a RAM image (20 s)
+tools/phone.sh             # which phone is which, and who is using it ("Several phones")
 tools/deploy.sh            # push the system to the running phone, restart it (4 s)
 tools/app.sh               # apps and games: install, list, remove, release
 tools/deploy.sh --rootfs   # also MicroPython and the system scripts
@@ -577,6 +578,7 @@ tools/motion-fw.sh         # the same for the motion coprocessor's
 tools/encoder-fw.sh        # the same for the video encoder's
 tools/test-nv12.sh         # check the camera module's picture code on this computer
 tools/test-pages.sh        # check how fbdev brings frames to the glass, on a made-up screen
+tools/test-phones.sh       # check the list of phones and the claims, on made-up phones
 tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)
 tools/test-motion.sh       # check the motion sensors' library and topics, on made-up sensors
 tools/wifi.sh SSID_FILE PASSWORD_FILE
@@ -597,6 +599,35 @@ Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 | Wi-Fi SSH | `MPY_HOST=192.168.178.134 tools/deploy.sh` | works unplugged |
 | USB SSH | when `172.16.42.1:22` answers | needs macOS's Local Network permission |
 | USB serial | fallback, `tools/serial.py 'CMD'` | needs no network |
+
+### Several phones
+
+Each phone has a number: the one on its label, given in turn. `tools/phone.sh`
+lists them with colour, storage, serial number, ECID, notes ("streaks on the
+screen are a hardware defect"), where they are on USB and who is using them.
+
+```sh
+tools/phone.sh claim 2 'camera colours'   # take one; this thread's tools now go to it
+MPY_PHONE=2 tools/shell.sh uptime         # or name it for one command
+tools/phone.sh release                    # done
+tools/phone.sh show 2                     # its number on its screen for 5 seconds
+tools/phone.sh add                        # a phone that is not in the list yet
+```
+
+- With several phones connected and none named or claimed, the tools stop and
+  say which there are. They never take just any.
+- What changes a phone (`deploy.sh`, `app.sh install`, `flash-system.sh`,
+  `boot.sh`, ...) claims it, and refuses one that somebody else has. What only
+  looks says so and goes on; `shell.sh` cannot know what its command does, so
+  mind its warning.
+- A claim ends half an hour after the last use, or as `--for 3h` says. It
+  outlives a restart of the phone. `claim N 'WHAT FOR' --force 'WHY'` takes over
+  one that is abandoned; the other side is told why.
+- Over USB serial one tool at a time talks to a phone; the next one waits.
+- The list and the claims are on the computer, in `~/.config/mpy-iphone`, not
+  in this repository. `deploy.sh` leaves a phone its own entry in
+  `/data/identity.json`, which Settings, About shows.
+- All this binds only what goes through `tools/`; `orchard` itself asks nobody.
 
 ## Layout
 

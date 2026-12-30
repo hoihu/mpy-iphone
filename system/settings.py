@@ -141,6 +141,16 @@ def _disk():
     return "%.1f of %.1f GB free" % (s["free_gb"], s["total_gb"])
 
 
+def _which():
+    """Its number and colour, as the computer's list has them (tools/phone.sh)."""
+    try:
+        with open("/data/identity.json") as f:
+            p = json.load(f)
+        return "%s, %s" % (p["number"], p["colour"]) if p.get("colour") else p["number"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def _up():
     s = sysinfo.system()["uptime"]
     if s is None:
@@ -212,6 +222,7 @@ SECTIONS = (
              Info("about.battery", "Charge", _battery, words="level percent power"),
              Info("about.health", "Health", _health, words="battery capacity wear age cycles")),
             ("PHONE",
+             Info("about.which", "This phone", _which, words="number label name colour which identity", when=lambda: _which() is not None),
              Info("about.disk", "Storage", _disk, words="disk memory flash space free gb data"),
              Info("about.up", "Running for", _up, words="uptime since start boot")),
             ("SOFTWARE",

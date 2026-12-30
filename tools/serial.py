@@ -6,44 +6,29 @@ the phone), independent of USB networking. Standard library only.
     tools/serial.py --port /dev/cu.usbmodemXXXX ...
     tools/serial.py --timeout 60 ...
 
-The port defaults to the one `orchard devices` lists for the phone.
+The port defaults to that of the phone the other tools would take: MPY_PHONE,
+the claimed one or the only one (tools/phone.sh).
 """
 import argparse
-import json
 import os
 import re
 import select
+import shlex
 import subprocess
 import sys
 import termios
 import time
 import tty
 
-ORCHARD = os.environ.get("ORCHARD") or os.path.expanduser("~/.local/bin/orchard")
+import phones
 
 
 def find_port():
-    try:
-        out = subprocess.run([ORCHARD, "devices", "--json"], capture_output=True, text=True, timeout=30).stdout
-        data = json.loads(out)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        data = None
-    found = []
-
-    def walk(o):
-        if isinstance(o, dict):
-            for k, v in o.items():
-                if isinstance(v, str) and v.startswith("/dev/cu."):
-                    found.append(v)
-                walk(v)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v)
-
-    walk(data)
-    if found:
-        return found[0]
-    sys.exit("no phone serial port found (is it booted? see `orchard devices`)")
+    pick = subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "phones.py"), "pick"], stdout=subprocess.PIPE, text=True)
+    if pick.returncode:
+        sys.exit(pick.returncode)
+    port = dict(w.split("=", 1) for w in shlex.split(pick.stdout)).get("PHONE_PORT")
+    return port or sys.exit("this phone has no serial port")
 
 
 def open_port(path):
@@ -97,7 +82,9 @@ def main():
     ap.add_argument("--timeout", type=float, default=30)
     ap.add_argument("command", nargs="+")
     a = ap.parse_args()
-    fd = open_port(a.port or find_port())
+    port = a.port or find_port()
+    phones.hold(port)
+    fd = open_port(port)
     try:
         sys.exit(run(fd, " ".join(a.command), a.timeout))
     finally:

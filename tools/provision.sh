@@ -44,6 +44,9 @@ done
 unset MPY_HOST
 [ "$MPY_TRANSPORT" != wifi ] || MPY_TRANSPORT=auto
 export MPY_TRANSPORT COPYFILE_DISABLE=1
+# The one on the cable, whichever phone this thread may have claimed
+[ -z "${MPY_PHONE:-}" ] || die "leave out MPY_PHONE; --ecid ID names the phone"
+export MPY_PHONE=only
 # The modem ticket in secrets/ belongs to another phone.
 export UNIT_SECRETS=
 work=$repo/build/provision
@@ -179,6 +182,7 @@ if [ -z "$running" ]; then
     "$repo/tools/boot.sh" --ecid "$ecid" >"$work/boot.log" 2>&1 || { tail -5 "$work/boot.log"; die "Linux did not start; put the phone in DFU mode and run this again"; }
     one_linux || die "Linux does not answer; put the phone in DFU mode and run this again"
 fi
+claim_phone "tools/provision.sh"
 pick_transport
 phone_run "rm -rf /run/prov; mkdir -p /run/prov/in"
 phone_push "$work/tools.tgz" /run/prov/tools.tgz
@@ -189,6 +193,9 @@ serial=$(value serial "$info") state=$(value state "$info") gb=$(value gb "$info
 [ "$(value board "$info")" = apple,n61 ] || die "this is no iPhone 6: $(value board "$info")"
 [ -n "$serial" ] || die "the phone does not tell its serial number"
 echo "$ecid $serial" >"$work/session"
+number=$(phones add serial="$serial" ecid="$ecid" gb="$gb" colour="$(phone_colour)")
+export MPY_PHONE=$number
+claim_phone "tools/provision.sh"        # (a new phone was not in the list before)
 echo "$gb GB, serial number $serial, battery ${battery:-?} %, on the flash: $state"
 if [ -n "$battery" ] && [ "$battery" -lt 15 ]; then die "charge the phone first (it charges now, while Linux runs); then run this again"; fi
 
@@ -311,10 +318,12 @@ i=0; while [ -f /data/secrets/wpa_supplicant.conf ] && [ "$(cat /run/net/wifi-st
 i=0; while [ -f /data/firmware/mav10/bbticket.der ] && [ ! -e /run/modem.state ] && ! grep -q failed /run/gps.json 2>/dev/null && [ $i -lt 80 ]; do sleep 1; i=$((i+1)); done
 grep -q root=PARTUUID /proc/cmdline && echo flash=yes; echo "storage=$(cat /run/storage.state)"; echo "wifi=$(cat /run/net/wifi-state 2>/dev/null)"; if [ -e /run/modem.state ]; then echo "modem=$(cat /run/modem.state)"; elif [ -f /data/firmware/mav10/bbticket.der ]; then echo "modem=did not start (/run/modem.log)"; else echo "modem=no files for it"; fi' | tr -d '\r')
 [ "$(value flash "$out")" = yes ] && [ "$(value storage "$out")" = ready ] || die "it runs, but not as it should: $out"
+tag_phone || true
 cat <<E
 
 Done: iPhone 6 $serial (ECID $ecid) runs mpy-iphone from its own flash.
   Wi-Fi: $(value wifi "$out"); modem: $(value modem "$out")
+  It is phone $number in tools/phone.sh list: put a label on it.
   After it was off or empty: DFU mode, then  $again
 E
 [ ! -d "$backup" ] || echo "  Its own files, to keep and keep private: $backup"
