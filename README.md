@@ -339,8 +339,8 @@ The apps:
   pauses it. Music and effects play at the system volume: ten steps of 3 dB,
   down to off. The games are packages, see below.
 - **Webcam** (`webcam`, a package): the camera over Wi-Fi as H.264, for a
-  browser (scan the code on the phone), VLC, OBS or Home Assistant. Off until
-  switched on; see `apps/webcam/README.md`
+  browser (scan the code on the phone). Off until switched on; see
+  `apps/webcam/README.md`
 - **Fractals** (`fractals`, a package): flights into the Mandelbrot set, over
   the whole display. It flies by itself, slowly, to eight places and shows
   their names (Seahorse Valley, Double Hook, ...); each flight ends where the

@@ -1,14 +1,12 @@
 // The Webcam app's server: the camera as H.264 for whoever knows the code.
 //
-//   webcam -c CODE [-s STATE FILE] [-p HTTP PORT] [-r RTSP PORT] [-f FILE.h264]
-//          [-v PREVIEW FILE] [-a]
+//   webcam -c CODE [-s STATE FILE] [-p PORT] [-f FILE.h264] [-v PREVIEW FILE] [-a]
 //
 //   http://PHONE/CODE/           a page that shows it, in any browser
 //   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4; ?sound: with sound,
 //                                if the phone allows it
 //   http://PHONE/CODE/state      what is going on, as JSON
 //   http://PHONE/CODE/events     the same again and again, at every change
-//   rtsp://PHONE/CODE            for VLC, OBS, Home Assistant, ffmpeg
 //
 // The camera runs only while somebody watches. One thread does it all: the
 // pictures never pass through the CPU's hands before they are H.264
@@ -38,7 +36,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,30 +54,20 @@
 #define STUCK_MS 10000      // without taking a byte
 #define WAIT_MS 6000        // for the camera's first picture
 #define LINGER_MS 3000      // the camera runs on after the last viewer
-#define SILENT_MS 70000     // an RTSP viewer over UDP has to say something
 
 typedef struct {
     int fd;
-    int rtsp;                               // which door it came through
-    enum { ASKING, ANSWERED, MP4, RTSP, EVENTS } kind;
+    enum { ASKING, ANSWERED, MP4, EVENTS } kind;
     char in[4096];
     int in_len;
     buf_t out;
-    int64_t since_ms, moved_ms, heard_ms;
+    int64_t since_ms, moved_ms;
     uint64_t next;                          // the picture it gets next
     int need_key, started;
     int64_t t0_us, last_us;
     uint32_t number;
     int listens, sound;                     // it asked for some; it was promised some
     int64_t t0_48;                          // t0_us in samples
-    // RTSP
-    int describe, describe_cseq;            // an answer that waits for the first picture
-    int set, playing, udp;
-    int channel;
-    struct sockaddr_in rtp_to, rtcp_to;
-    char session[17], base[200];
-    rtp_t rtp;
-    int64_t report_ms;
 } peer_t;
 
 static const struct { const char *name; int rear[2], front[2], rear_bits, front_bits; } qualities[] = {
@@ -96,7 +83,7 @@ static params_t params;
 static char code[40];
 static int front, quality = 1, side;     // side: 0 the top is up, 90 the left ...
 static int rotation[2] = { 90, 90 };     // clockwise, to stand a picture of the upright phone up
-static int http_fd = -1, rtsp_fd = -1, udp_rtp = -1, udp_rtcp = -1, http_port = 80, rtsp_port = 554, udp_port;
+static int http_fd = -1, http_port = 80;
 
 static video_t video;
 static int on;
@@ -303,16 +290,6 @@ static int push(peer_t *p) {                // what is in its buffer; -1: it is 
     return 0;
 }
 
-static int rtp_out(void *arg, const uint8_t *d, size_t n) {
-    peer_t *p = arg;
-    if (p->udp) {
-        sendto(udp_rtp, d, n, MSG_DONTWAIT, (struct sockaddr *)&p->rtp_to, sizeof(p->rtp_to));
-        return 0;                           // lost is lost
-    }
-    uint8_t h[4] = { '$', (uint8_t)p->channel, (uint8_t)(n >> 8), (uint8_t)n };
-    return buf_add(&p->out, h, 4) < 0 ? -1 : buf_add(&p->out, d, n);
-}
-
 static const unit_t *pick(peer_t *p) {      // its next picture, or NULL
     if (p->next + RING <= head) {
         p->next = head;
@@ -352,10 +329,7 @@ static int feed(peer_t *p) {
     if (push(p) < 0) {
         return -1;
     }
-    if (p->kind == EVENTS) {
-        return 0;
-    }
-    if (p->kind != MP4 && !p->playing) {
+    if (p->kind != MP4) {
         return p->kind == ANSWERED && p->out.at == p->out.len ? -1 : 0;
     }
     if (p->listens && !p->started && sound && !sound_on && now_ms() >= sound_again_ms && now_ms() - p->since_ms < 3000) {
@@ -373,12 +347,10 @@ static int feed(peer_t *p) {
             p->t0_us = u->t_us;
             p->t0_48 = u->t_us * 6 / 125;
             p->last_us = u->t_us - 33333;
-            if (p->kind == MP4) {
-                buf_say(&p->out, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nConnection: close\r\n"
-                    "X-Codec: avc1.%02x%02x%02x%s\r\n\r\n", params.sps[1], params.sps[2], params.sps[3], p->sound ? ",mp4a.40.2" : "");
-                if (mp4_head(&p->out, &params, p->sound) < 0) {
-                    return -1;
-                }
+            buf_say(&p->out, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nConnection: close\r\n"
+                "X-Codec: avc1.%02x%02x%02x%s\r\n\r\n", params.sps[1], params.sps[2], params.sps[3], p->sound ? ",mp4a.40.2" : "");
+            if (mp4_head(&p->out, &params, p->sound) < 0) {
+                return -1;
             }
         }
         if (u->sound) {
@@ -388,29 +360,11 @@ static int feed(peer_t *p) {
             continue;
         }
         uint64_t t = (uint64_t)(u->t_us - p->t0_us) * 9 / 100;
-        if (p->kind == MP4) {
-            // as long as the one before took: its own time is not over yet
-            int64_t took = u->t_us - p->last_us;
-            took = took < 5000 ? 5000 : took > 200000 ? 200000 : took;
-            if (mp4_unit(&p->out, u, ++p->number, t, (uint32_t)(took * 9 / 100)) < 0) {
-                return -1;
-            }
-        } else {
-            if (rtp_unit(&p->rtp, u, (uint32_t)t, rtp_out, p) < 0) {
-                return -1;
-            }
-            if (now_ms() - p->report_ms > 5000) {
-                uint8_t r[32] = { '$', (uint8_t)(p->channel + 1), 0, 28 };
-                struct timespec w;
-                clock_gettime(CLOCK_REALTIME, &w);
-                p->report_ms = now_ms();
-                rtp_report(&p->rtp, r + 4, (int64_t)w.tv_sec * 1000000 + w.tv_nsec / 1000 - (now_us() - u->t_us), (uint32_t)t);
-                if (p->udp) {
-                    sendto(udp_rtcp, r + 4, 28, MSG_DONTWAIT, (struct sockaddr *)&p->rtcp_to, sizeof(p->rtcp_to));
-                } else if (buf_add(&p->out, r, 32) < 0) {
-                    return -1;
-                }
-            }
+        // as long as the one before took: its own time is not over yet
+        int64_t took = u->t_us - p->last_us;
+        took = took < 5000 ? 5000 : took > 200000 ? 200000 : took;
+        if (mp4_unit(&p->out, u, ++p->number, t, (uint32_t)(took * 9 / 100)) < 0) {
+            return -1;
         }
         p->last_us = u->t_us;
         if (push(p) < 0) {
@@ -425,7 +379,7 @@ static int feed(peer_t *p) {
 static int watchers(void) {
     int n = 0;
     for (int i = 0; i < PEERS; i++) {
-        n += peers[i] != NULL && (peers[i]->kind == MP4 || peers[i]->playing);
+        n += peers[i] != NULL && peers[i]->kind == MP4;
     }
     return n;
 }
@@ -452,10 +406,10 @@ static int listeners(void) {
 static int state(char *s, size_t n) {
     const int *size = front ? qualities[quality].front : qualities[quality].rear;
     return snprintf(s, n, "{\"on\": %s, \"viewers\": %d, \"camera\": \"%s\", \"quality\": \"%s\", \"size\": \"%dx%d\", \"turn\": %d, "
-        "\"sound\": %s, \"mic\": %s, \"fps\": %.1f, \"kbit\": %.0f, \"trouble\": \"%s\", \"page\": \"%08x\", \"http\": %d, \"rtsp\": %d}",
+        "\"sound\": %s, \"mic\": %s, \"fps\": %.1f, \"kbit\": %.0f, \"trouble\": \"%s\", \"page\": \"%08x\", \"http\": %d}",
         on ? "true" : "false", watchers(), front ? "front" : "rear", qualities[quality].name, size[0], size[1],
         (rotation[front] + (front ? 360 - side : side)) % 360,      // the front one looks the other way
-        sound ? "true" : "false", sound_on ? "true" : "false", now_fps, now_kbit, trouble, page_id(), http_port, rtsp_port);
+        sound ? "true" : "false", sound_on ? "true" : "false", now_fps, now_kbit, trouble, page_id(), http_port);
 }
 
 static int set(const char *what, const char *to) {      // 0: done
@@ -531,7 +485,23 @@ static char *behind_code(char *path) {
     return bad || (*rest && *rest != '/' && *rest != '?') ? NULL : rest;
 }
 
-static const char *header(const char *req, const char *name, char *out, size_t n);
+static const char *header(const char *req, const char *name, char *out, size_t n) {
+    size_t len = strlen(name);
+    for (const char *l = strstr(req, "\r\n"); l != NULL && l[2] && l[2] != '\r'; l = strstr(l + 2, "\r\n")) {
+        if (strncasecmp(l + 2, name, len) == 0 && l[2 + len] == ':') {
+            const char *v = l + 3 + len, *e = strstr(v, "\r\n");
+            while (*v == ' ') {
+                v++;
+            }
+            size_t m = e != NULL ? (size_t)(e - v) : strlen(v);
+            m = m < n - 1 ? m : n - 1;
+            memcpy(out, v, m);
+            out[m] = 0;
+            return out;
+        }
+    }
+    return NULL;
+}
 
 static void http(peer_t *p, char *method, char *path, const char *req) {
     char *rest = behind_code(path), s[600], *q;
@@ -583,117 +553,6 @@ static void http(peer_t *p, char *method, char *path, const char *req) {
     }
 }
 
-static const char *header(const char *req, const char *name, char *out, size_t n) {
-    size_t len = strlen(name);
-    for (const char *l = strstr(req, "\r\n"); l != NULL && l[2] && l[2] != '\r'; l = strstr(l + 2, "\r\n")) {
-        if (strncasecmp(l + 2, name, len) == 0 && l[2 + len] == ':') {
-            const char *v = l + 3 + len, *e = strstr(v, "\r\n");
-            while (*v == ' ') {
-                v++;
-            }
-            size_t m = e != NULL ? (size_t)(e - v) : strlen(v);
-            m = m < n - 1 ? m : n - 1;
-            memcpy(out, v, m);
-            out[m] = 0;
-            return out;
-        }
-    }
-    return NULL;
-}
-
-static void describe(peer_t *p) {
-    char sps[200], pps[100], sdp[900];
-    base64(sps, params.sps, params.sps_len);
-    base64(pps, params.pps, params.pps_len);
-    int n = snprintf(sdp, sizeof(sdp), "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=iPhone camera\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\na=control:*\r\na=range:npt=now-\r\n"
-        "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;profile-level-id=%02X%02X%02X;sprop-parameter-sets=%s,%s\r\n"
-        "a=control:video\r\n", params.sps[1], params.sps[2], params.sps[3], sps, pps);
-    buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nContent-Base: %s/\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s",
-        p->describe_cseq, p->base, n, sdp);
-    p->describe = 0;
-}
-
-static void rtsp(peer_t *p, char *method, char *url, const char *req) {
-    char v[200];
-    int cseq = header(req, "CSeq", v, sizeof(v)) != NULL ? atoi(v) : 0;
-    p->kind = RTSP;
-    if (is(method, "OPTIONS")) {
-        buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, TEARDOWN\r\n\r\n", cseq);
-        return;
-    }
-    char *path = strncmp(url, "rtsp://", 7) == 0 ? strchr(url + 7, '/') : url;
-    if (path == NULL || behind_code(path) == NULL) {
-        buf_say(&p->out, "RTSP/1.0 404 Not Found\r\nCSeq: %d\r\n\r\n", cseq);
-        p->kind = ANSWERED;
-        return;
-    }
-    if (is(method, "DESCRIBE")) {
-        *behind_code(path) = 0;
-        snprintf(p->base, sizeof(p->base), "%.190s", url);
-        p->describe = 1;                    // answered once there is a picture to describe
-        p->describe_cseq = cseq;
-        p->since_ms = now_ms();
-        p->next = head;
-    } else if (is(method, "SETUP") && header(req, "Transport", v, sizeof(v)) != NULL) {
-        const char *q;
-        if (!p->session[0]) {
-            uint32_t r[3];
-            if (getrandom(r, sizeof(r), 0) != sizeof(r)) {
-                r[0] = r[1] = r[2] = (uint32_t)now_us();
-            }
-            snprintf(p->session, sizeof(p->session), "%08x%08x", r[0], r[1]);
-            p->rtp.ssrc = r[2];
-        }
-        if (strstr(v, "RTP/AVP/TCP") != NULL) {
-            p->udp = 0;
-            p->channel = (q = strstr(v, "interleaved=")) != NULL ? atoi(q + 12) & 0xfe : 0;
-            buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nSession: %s\r\nTransport: RTP/AVP/TCP;unicast;interleaved=%d-%d;ssrc=%08X\r\n\r\n",
-                cseq, p->session, p->channel, p->channel + 1, p->rtp.ssrc);
-        } else if (udp_rtp >= 0 && strstr(v, "multicast") == NULL && (q = strstr(v, "client_port=")) != NULL && atoi(q + 12) >= 1024) {
-            // only to where the question came from
-            socklen_t l = sizeof(p->rtp_to);
-            getpeername(p->fd, (struct sockaddr *)&p->rtp_to, &l);
-            p->rtcp_to = p->rtp_to;
-            int port = atoi(q + 12);
-            p->rtp_to.sin_port = htons((uint16_t)port);
-            p->rtcp_to.sin_port = htons((uint16_t)(port + 1));
-            p->udp = 1;
-            buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nSession: %s;timeout=60\r\nTransport: RTP/AVP;unicast;client_port=%d-%d;server_port=%d-%d;ssrc=%08X\r\n\r\n",
-                cseq, p->session, port, port + 1, udp_port, udp_port + 1, p->rtp.ssrc);
-        } else {
-            buf_say(&p->out, "RTSP/1.0 461 Unsupported Transport\r\nCSeq: %d\r\n\r\n", cseq);
-            return;
-        }
-        p->set = 1;
-    } else if (is(method, "PLAY") && p->set) {
-        if (!p->playing && watchers() >= VIEWERS) {
-            buf_say(&p->out, "RTSP/1.0 453 Not Enough Bandwidth\r\nCSeq: %d\r\n\r\n", cseq);
-            return;
-        }
-        buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nSession: %s\r\nRange: npt=now-\r\n\r\n", cseq, p->session);
-        if (!p->playing) {
-            p->playing = 1;
-            p->need_key = 1;
-            p->next = head;
-            want_key();
-        }
-    } else if (is(method, "GET_PARAMETER") || is(method, "SET_PARAMETER")) {
-        buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\nSession: %s\r\n\r\n", cseq, p->session);
-    } else if (is(method, "TEARDOWN")) {
-        buf_say(&p->out, "RTSP/1.0 200 OK\r\nCSeq: %d\r\n\r\n", cseq);
-        p->playing = 0;
-        p->kind = ANSWERED;
-    } else {
-        buf_say(&p->out, "RTSP/1.0 455 Method Not Valid in This State\r\nCSeq: %d\r\n\r\n", cseq);
-    }
-}
-
-static void take(peer_t *p, int n) {        // n bytes of its input are done with
-    p->in_len -= n;
-    memmove(p->in, p->in + n, (size_t)p->in_len);
-    p->in[p->in_len] = 0;
-}
-
 static int hear(peer_t *p) {                // -1: it is gone
     ssize_t n = recv(p->fd, p->in + p->in_len, sizeof(p->in) - 1 - (size_t)p->in_len, MSG_DONTWAIT);
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
@@ -704,78 +563,43 @@ static int hear(peer_t *p) {                // -1: it is gone
     }
     p->in_len += (int)n;
     p->in[p->in_len] = 0;
-    p->heard_ms = now_ms();
-    if (!p->rtsp && p->kind != ASKING) {    // one question a connection
+    if (p->kind != ASKING) {                // one question a connection
         p->in_len = 0;
         return 0;
     }
-    while (p->in_len) {
-        if (p->rtsp && p->in[0] == '$') {   // a receiver's report
-            int m = p->in_len >= 4 ? 4 + ((uint8_t)p->in[2] << 8 | (uint8_t)p->in[3]) : 1 << 20;
-            if (p->in_len < 4 || p->in_len < m) {
-                return m > (int)sizeof(p->in) - 1 && p->in_len >= 4 ? -1 : 0;
-            }
-            take(p, m);
-            continue;
-        }
-        char *e = strstr(p->in, "\r\n\r\n"), method[16], url[300], v[16];
-        if (e == NULL) {
-            return p->in_len >= (int)sizeof(p->in) - 1 ? -1 : 0;
-        }
-        int len = (int)(e + 4 - p->in), body = 0;
-        e[2] = 0;
-        if (p->rtsp && header(p->in, "Content-Length", v, sizeof(v)) != NULL) {
-            body = atoi(v);
-            if (body < 0 || body > 1024) {
-                return -1;
-            }
-            if (p->in_len < len + body) {
-                e[2] = '\r';
-                return 0;
-            }
-        }
-        if (sscanf(p->in, "%15s %299s", method, url) != 2) {
-            return -1;
-        }
-        if (p->rtsp) {
-            rtsp(p, method, url, p->in);
-            if (p->kind == ANSWERED) {
-                return 0;
-            }
-            take(p, len + body);
-        } else {
-            http(p, method, url, p->in);
-            p->in_len = 0;
-        }
+    char *e = strstr(p->in, "\r\n\r\n"), method[16], url[300];
+    if (e == NULL) {
+        return p->in_len >= (int)sizeof(p->in) - 1 ? -1 : 0;
     }
+    e[2] = 0;
+    if (sscanf(p->in, "%15s %299s", method, url) != 2) {
+        return -1;
+    }
+    http(p, method, url, p->in);
+    p->in_len = 0;
     return 0;
 }
 
 // --- the doors -----------------------------------------------------------------
 
-static int door(int type, int *port, int other) {
+static int door(int *port, int other) {
     int one = 1;
     for (int i = 0; i < 2; i++) {
         struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)*port) };
-        int fd = socket(AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (type == SOCK_STREAM) {
-            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        }
-        if (bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0 && (type != SOCK_STREAM || listen(fd, 8) == 0)) {
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0 && listen(fd, 8) == 0) {
             return fd;
         }
         close(fd);
-        if (!other) {
-            break;
-        }
         *port = other;
     }
     return -1;
 }
 
-static void welcome(int from, int is_rtsp) {
+static void welcome(void) {
     for (;;) {
-        int fd = accept4(from, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC), at = -1, one = 1, low = 32768, idle = 10;
+        int fd = accept4(http_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC), at = -1, one = 1, low = 32768, idle = 10;
         if (fd < 0) {
             return;
         }
@@ -793,8 +617,7 @@ static void welcome(int from, int is_rtsp) {
         setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
         setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
         p->fd = fd;
-        p->rtsp = is_rtsp;
-        p->since_ms = p->moved_ms = p->heard_ms = now_ms();
+        p->since_ms = p->moved_ms = now_ms();
         peers[at] = p;
     }
 }
@@ -807,18 +630,10 @@ static int patience(peer_t *p) {            // -1: enough of this one
     if (p->kind == ASKING && now - p->since_ms > ASK_MS) {
         return -1;
     }
-    if (p->rtsp && (p->udp || !p->playing) && now - p->heard_ms > SILENT_MS) {
-        return -1;
-    }
     if (p->kind == MP4 && !p->started && now - p->since_ms > WAIT_MS) {
         char s[200];
         int n = snprintf(s, sizeof(s), "No picture: %s.\n", trouble[0] ? trouble : "the camera does not answer");
         answer(p, "503 Service Unavailable", "text/plain; charset=utf-8", s, (size_t)n);
-    }
-    if (p->describe && now - p->since_ms > WAIT_MS) {
-        buf_say(&p->out, "RTSP/1.0 503 Service Unavailable\r\nCSeq: %d\r\n\r\n", p->describe_cseq);
-        p->describe = 0;
-        p->kind = ANSWERED;
     }
     return 0;
 }
@@ -848,7 +663,7 @@ int main(int argc, char **argv) {
     char line[200], s[600], state_new[210];
     const char *state_file = NULL;
     int line_len = 0, bye = 0, o;
-    while ((o = getopt(argc, argv, "c:s:p:r:f:v:a")) != -1) {
+    while ((o = getopt(argc, argv, "c:s:p:f:v:a")) != -1) {
         if (o == 'c') {
             snprintf(code, sizeof(code), "%s", optarg);
         } else if (o == 's') {
@@ -862,8 +677,6 @@ int main(int argc, char **argv) {
             }
         } else if (o == 'p') {
             http_port = atoi(optarg);
-        } else if (o == 'r') {
-            rtsp_port = atoi(optarg);
         } else if (o == 'f') {
             FILE *f = fopen(optarg, "rb");
             if (f == NULL) {
@@ -888,32 +701,16 @@ int main(int argc, char **argv) {
     }
     signal(SIGPIPE, SIG_IGN);
     fcntl(0, F_SETFL, O_NONBLOCK);
-    http_fd = door(SOCK_STREAM, &http_port, 8080);
-    rtsp_fd = door(SOCK_STREAM, &rtsp_port, 8554);
-    if (http_fd < 0 || rtsp_fd < 0) {
+    http_fd = door(&http_port, 8080);
+    if (http_fd < 0) {
         fprintf(stderr, "webcam: no free port\n");
         return 1;
-    }
-    for (udp_port = 50000; udp_port < 50040; udp_port += 2) {
-        int next = udp_port + 1;
-        udp_rtp = door(SOCK_DGRAM, &udp_port, 0);
-        udp_rtcp = udp_rtp >= 0 ? door(SOCK_DGRAM, &next, 0) : -1;
-        if (udp_rtcp >= 0) {
-            break;
-        }
-        if (udp_rtp >= 0) {
-            close(udp_rtp);
-            udp_rtp = -1;
-        }
     }
     int64_t said_ms = 0;
     idle_ms = now_ms();
     while (!bye) {
-        struct pollfd f[9 + PEERS];
-        int who[9 + PEERS], n = 0, wait = 200, watching = watchers() + (preview != 0);
-        for (int i = 0; i < PEERS; i++) {
-            watching += peers[i] != NULL && peers[i]->describe;
-        }
+        struct pollfd f[5 + PEERS];
+        int who[5 + PEERS], n = 0, wait = 200, watching = watchers() + (preview != 0);
         int64_t now = now_ms();
         if (watching) {
             idle_ms = now;
@@ -939,20 +736,17 @@ int main(int argc, char **argv) {
 #define LISTEN(what, ev, id) do { f[n].fd = (what); f[n].events = (ev); f[n].revents = 0; who[n++] = (id); } while (0)
         LISTEN(0, POLLIN, -1);
         LISTEN(http_fd, POLLIN, -2);
-        LISTEN(rtsp_fd, POLLIN, -3);
-        LISTEN(udp_rtp, POLLIN, -4);
-        LISTEN(udp_rtcp, POLLIN, -4);
         if (on && file == NULL) {
             int v[2];
             video_fds(&video, v);
-            LISTEN(v[0], POLLIN, -5);
-            LISTEN(v[1], POLLIN | POLLOUT, -5);
+            LISTEN(v[0], POLLIN, -3);
+            LISTEN(v[1], POLLIN | POLLOUT, -3);
         } else if (on) {
             int64_t left = (file_next_us - now_us()) / 1000;
             wait = left < 0 ? 0 : left < wait ? (int)left + 1 : wait;
         }
         if (sound_fd >= 0) {
-            LISTEN(sound_fd, POLLIN, -6);
+            LISTEN(sound_fd, POLLIN, -4);
         }
         for (int i = 0; i < PEERS; i++) {
             if (peers[i] != NULL) {
@@ -987,22 +781,8 @@ int main(int argc, char **argv) {
                 }
                 line_len = line_len >= (int)sizeof(line) - 1 ? 0 : line_len;
             } else if (who[i] == -2) {
-                welcome(http_fd, 0);
+                welcome();
             } else if (who[i] == -3) {
-                welcome(rtsp_fd, 1);
-            } else if (who[i] == -4) {      // receivers' reports: they are still there
-                struct sockaddr_in a;
-                socklen_t l = sizeof(a);
-                while (recvfrom(f[i].fd, s, sizeof(s), MSG_DONTWAIT, (struct sockaddr *)&a, &l) >= 0) {
-                    for (int k = 0; k < PEERS; k++) {
-                        if (peers[k] != NULL && peers[k]->udp && peers[k]->rtp_to.sin_addr.s_addr == a.sin_addr.s_addr
-                            && (a.sin_port == peers[k]->rtcp_to.sin_port || a.sin_port == peers[k]->rtp_to.sin_port)) {
-                            peers[k]->heard_ms = now_ms();
-                        }
-                    }
-                    l = sizeof(a);
-                }
-            } else if (who[i] == -5) {
                 pictures = 1;
             }
         }
@@ -1022,9 +802,6 @@ int main(int argc, char **argv) {
             peer_t *p = peers[i];
             if (p == NULL) {
                 continue;
-            }
-            if (p->describe && params.sps_len && on && head > p->next) {
-                describe(p);
             }
             if (patience(p) < 0 || feed(p) < 0) {
                 drop(p, i);
