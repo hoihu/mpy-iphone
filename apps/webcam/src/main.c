@@ -1,10 +1,12 @@
 // The Webcam app's server: the camera as H.264 for whoever knows the code.
 //
 //   webcam -c CODE [-s STATE FILE] [-p HTTP PORT] [-r RTSP PORT] [-f FILE.h264]
+//          [-l PROGRAM]
 //
 //   http://PHONE/CODE/           a page that shows it, in any browser
 //   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4
 //   http://PHONE/CODE/state      what is going on, as JSON
+//   http://PHONE/CODE/events     the same again and again, at every change
 //   rtsp://PHONE/CODE            for VLC, OBS, Home Assistant, ffmpeg
 //
 // The camera runs only while somebody watches. One thread does it all: the
@@ -14,8 +16,10 @@
 // The app (../main.py) starts it and talks to it over stdin, a word and a
 // value a line, and reads the state file, the same JSON, once a second:
 //   camera rear|front    quality low|medium|high
-//   side top|left|bottom|right      which side of the phone points up
 //   code NEW             quit (as does the end of stdin)
+//
+// PROGRAM (../lean.py) says which side of the phone points up, a line
+// "side top|left|bottom|right" at every change. It runs while somebody watches.
 //
 // Every picture is kept once, in a ring. A viewer has a place in it, and is
 // sent the next one when the last has gone out; who falls behind goes on at
@@ -31,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/prctl.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -43,7 +48,7 @@
 #define RING 128            // pictures kept: four seconds
 #define BEHIND 15           // so many behind, a viewer is slow
 #define VIEWERS 8
-#define PEERS 16
+#define PEERS 24            // a page has two connections
 #define ASK_MS 10000        // to say what it wants
 #define STUCK_MS 10000      // without taking a byte
 #define WAIT_MS 6000        // for the camera's first picture
@@ -53,7 +58,7 @@
 typedef struct {
     int fd;
     int rtsp;                               // which door it came through
-    enum { ASKING, ANSWERED, MP4, RTSP } kind;
+    enum { ASKING, ANSWERED, MP4, RTSP, EVENTS } kind;
     char in[4096];
     int in_len;
     buf_t out;
@@ -93,6 +98,14 @@ static char trouble[120];
 static int64_t again_ms, idle_ms, key_ms, opened_ms;
 static unsigned count_frames, count_bytes;
 static double now_fps, now_kbit;
+static int changed;                         // something the pages want to know at once
+
+static const char *lean;                    // -l: says how the phone is held
+static int lean_fd = -1;
+static pid_t lean_pid;
+static int64_t lean_ms;
+static char lean_line[64];
+static int lean_len;
 
 static uint8_t *file;                       // -f: made-up camera
 static size_t file_len, file_at;
@@ -276,6 +289,9 @@ static int feed(peer_t *p) {
     if (push(p) < 0) {
         return -1;
     }
+    if (p->kind == EVENTS) {
+        return 0;
+    }
     if (p->kind != MP4 && !p->playing) {
         return p->kind == ANSWERED && p->out.at == p->out.len ? -1 : 0;
     }
@@ -359,7 +375,9 @@ static int set(const char *what, const char *to) {      // 0: done
             return -1;
         }
     } else if (is(what, "side")) {
+        int was = side;
         side = is(to, "left") ? 90 : is(to, "bottom") ? 180 : is(to, "right") ? 270 : 0;
+        changed |= side != was;
         return 0;
     } else {
         return -1;
@@ -369,8 +387,77 @@ static int set(const char *what, const char *to) {      // 0: done
         quality = q;
         camera_off();                       // it comes back for who is watching
         again_ms = 0;
+        changed = 1;
     }
     return 0;
+}
+
+static void tell_pages(void) {              // who has not taken the last one yet waits for the next
+    char s[600];
+    int n = state(s, sizeof(s));
+    for (int i = 0; i < PEERS; i++) {
+        if (peers[i] != NULL && peers[i]->kind == EVENTS && peers[i]->out.at == peers[i]->out.len) {
+            buf_say(&peers[i]->out, "data: %.*s\n\n", n, s);
+        }
+    }
+    changed = 0;
+}
+
+// The program that says how the phone is held: only while somebody watches.
+static void lean_run(int wanted) {
+    if (lean == NULL || (lean_fd >= 0) == !!wanted || (wanted && now_ms() - lean_ms < 5000)) {
+        return;
+    }
+    if (!wanted) {
+        kill(lean_pid, SIGTERM);
+        close(lean_fd);
+        lean_fd = -1;
+        lean_ms = 0;
+        return;
+    }
+    int p[2];
+    lean_ms = now_ms();                     // one that ends at once is not started all the time
+    if (pipe2(p, O_CLOEXEC) < 0) {
+        return;
+    }
+    lean_pid = fork();
+    if (lean_pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        signal(SIGPIPE, SIG_DFL);
+        dup2(p[1], 1);
+        int null = open("/dev/null", O_RDONLY);
+        dup2(null, 0);
+        execlp("micropython", "micropython", lean, (char *)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    if (lean_pid < 0) {
+        close(p[0]);
+        return;
+    }
+    fcntl(p[0], F_SETFL, O_NONBLOCK);
+    lean_fd = p[0];
+    lean_len = 0;
+}
+
+static void lean_hear(void) {
+    ssize_t n = read(lean_fd, lean_line + lean_len, sizeof(lean_line) - 1 - (size_t)lean_len);
+    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+        close(lean_fd);
+        lean_fd = -1;
+        return;
+    }
+    lean_len += n > 0 ? (int)n : 0;
+    lean_line[lean_len] = 0;
+    for (char *e; (e = strchr(lean_line, '\n')) != NULL;) {
+        *e = 0;
+        if (strncmp(lean_line, "side ", 5) == 0) {
+            set("side", lean_line + 5);
+        }
+        lean_len -= (int)(e + 1 - lean_line);
+        memmove(lean_line, e + 1, (size_t)lean_len + 1);
+    }
+    lean_len = lean_len >= (int)sizeof(lean_line) - 1 ? 0 : lean_len;
 }
 
 static void answer(peer_t *p, const char *status, const char *type, const char *body, size_t n) {
@@ -411,6 +498,10 @@ static void http(peer_t *p, char *method, char *path) {
     } else if (get && is(rest, "/state")) {
         int n = state(s, sizeof(s));
         answer(p, "200 OK", "application/json", s, (size_t)n);
+    } else if (get && is(rest, "/events")) {
+        int n = state(s, sizeof(s));
+        buf_say(&p->out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\ndata: %.*s\n\n", n, s);
+        p->kind = EVENTS;
     } else if (get && is(rest, "/live.mp4")) {
         if (watchers() >= VIEWERS) {
             say(p, "503 Service Unavailable", "Too many are watching already.\n");
@@ -421,12 +512,10 @@ static void http(peer_t *p, char *method, char *path) {
         p->next = head;
         p->since_ms = now_ms();
         want_key();
-    } else if (is(method, "POST") && strncmp(rest, "/set?", 5) == 0) {
+    } else if (is(method, "POST") && (strncmp(rest, "/set?camera=", 12) == 0 || strncmp(rest, "/set?quality=", 13) == 0)) {
         char *to = strchr(rest + 5, '=');
-        if (to != NULL) {
-            *to++ = 0;
-        }
-        if (to != NULL && set(rest + 5, to) == 0) {
+        *to++ = 0;
+        if (set(rest + 5, to) == 0) {
             int n = state(s, sizeof(s));
             answer(p, "200 OK", "application/json", s, (size_t)n);
         } else {
@@ -702,9 +791,11 @@ int main(int argc, char **argv) {
     char line[200], s[600], state_new[210];
     const char *state_file = NULL;
     int line_len = 0, bye = 0, o;
-    while ((o = getopt(argc, argv, "c:s:p:r:f:")) != -1) {
+    while ((o = getopt(argc, argv, "c:s:p:r:f:l:")) != -1) {
         if (o == 'c') {
             snprintf(code, sizeof(code), "%s", optarg);
+        } else if (o == 'l') {
+            lean = optarg;
         } else if (o == 's') {
             state_file = optarg;
             snprintf(state_new, sizeof(state_new), "%.200s.new", optarg);
@@ -735,6 +826,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);
     fcntl(0, F_SETFL, O_NONBLOCK);
     http_fd = door(SOCK_STREAM, &http_port, 8080);
     rtsp_fd = door(SOCK_STREAM, &rtsp_port, 8554);
@@ -757,12 +849,13 @@ int main(int argc, char **argv) {
     int64_t said_ms = 0;
     idle_ms = now_ms();
     while (!bye) {
-        struct pollfd f[8 + PEERS];
-        int who[8 + PEERS], n = 0, wait = 200, watching = watchers();
+        struct pollfd f[9 + PEERS];
+        int who[9 + PEERS], n = 0, wait = 200, watching = watchers();
         for (int i = 0; i < PEERS; i++) {
             watching += peers[i] != NULL && peers[i]->describe;
         }
         int64_t now = now_ms();
+        lean_run(watchers() > 0);
         if (watching) {
             idle_ms = now;
             if (!on && now >= again_ms) {
@@ -779,6 +872,7 @@ int main(int argc, char **argv) {
         LISTEN(rtsp_fd, POLLIN, -3);
         LISTEN(udp_rtp, POLLIN, -4);
         LISTEN(udp_rtcp, POLLIN, -4);
+        LISTEN(lean_fd, POLLIN, -6);        // (-1 is nothing to poll)
         if (on && file == NULL) {
             int v[2];
             video_fds(&video, v);
@@ -838,7 +932,12 @@ int main(int argc, char **argv) {
                 }
             } else if (who[i] == -5) {
                 pictures = 1;
+            } else if (who[i] == -6) {
+                lean_hear();
             }
+        }
+        if (changed || now_ms() - said_ms >= 1000) {
+            tell_pages();
         }
         if (on && file != NULL) {
             from_file();
@@ -882,5 +981,6 @@ int main(int argc, char **argv) {
         }
     }
     camera_off();
+    lean_run(0);
     return 0;
 }

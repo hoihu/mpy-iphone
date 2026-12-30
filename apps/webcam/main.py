@@ -14,11 +14,6 @@ import appkit
 import bus
 from . import qr
 
-try:
-    import motion
-except ImportError:
-    motion = None
-
 W, H = appkit.W, appkit.H
 M = 32
 BG = 0x0B0E14
@@ -66,7 +61,7 @@ class Server:
         os.system("killall webcam 2>/dev/null; mkdir -p -m 700 %s; cd %s && rm -f ask state state.new log; mkfifo -m 600 ask" % (RUN, RUN))
         # It ends when nobody has `ask` open for writing any more. So it starts
         # before that is open here: it would inherit it.
-        os.system("%s/bin/webcam -c %s -s %s/state <%s/ask >%s/log 2>&1 &" % (HERE, conf["code"], RUN, RUN, RUN))
+        os.system("%s/bin/webcam -c %s -s %s/state -l %s/lean.py <%s/ask >%s/log 2>&1 &" % (HERE, conf["code"], RUN, HERE, RUN, RUN))
         self.ask = open(RUN + "/ask", "r+b")
         self.since = time.ticks_ms()
         self.say("camera", conf["camera"])
@@ -111,7 +106,6 @@ class Main(appkit.App):
         self.trouble = ""
         self.clock = None           # the subscription while it is on
         self.ip = None
-        self.side = None
         self.told = 0               # ticks of the last word to it: its state may be older
         self.drawn = {}
 
@@ -143,10 +137,9 @@ class Main(appkit.App):
     def start(self):
         self.trouble = ""
         self.state = {}
-        self.side = None
         self.server = Server(self.conf)
         self.told = time.ticks_ms()
-        self.clock = bus.subscribe("time", self.on_time, "webcam")     # goes on in the dark
+        self.clock = bus.subscribe("time", self.on_time, "webcam")     # wherever the user is
         self.ctx.stay_awake(True)
 
     def stop(self):
@@ -176,25 +169,12 @@ class Main(appkit.App):
                 pass
         else:
             self.state = s
-            self.lean()
             # the page can change them too
             if s and time.ticks_diff(time.ticks_ms(), self.told) > 2500:
                 if (s["camera"], s["quality"]) != (self.conf["camera"], self.conf["quality"]):
                     self.conf["camera"], self.conf["quality"] = s["camera"], s["quality"]
                     self.save()
         self.dirty = self.draw() or self.dirty
-
-    def lean(self):
-        """Tell it which side is up, for a picture that stands upright."""
-        if not motion or not self.state.get("viewers"):
-            return
-        try:
-            side = motion.side_up()
-        except OSError:
-            return
-        if side in ("top", "left", "bottom", "right") and side != self.side:
-            self.side = side
-            self.server.say("side", side)
 
     def on_tap(self, x, y):
         if x is None or y is None:

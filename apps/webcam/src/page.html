@@ -10,7 +10,7 @@
 * { box-sizing: border-box; margin: 0 }
 html, body { height: 100%; background: #07090d; color: var(--ink); font: 15px/1.4 system-ui, sans-serif; overflow: hidden }
 #stage { position: fixed; inset: 0; display: grid; place-items: center }
-video { display: block; background: #000; flex: none }
+video { display: block; background: #000; flex: none; transition: transform .25s, width .25s, height .25s }
 #say { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--dim); pointer-events: none }
 #say[hidden] { display: none }
 #bar { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; width: max-content; max-width: calc(100vw - 32px); padding: 6px; background: var(--bar); border: 1px solid var(--line); border-radius: 14px; transition: opacity .25s }
@@ -24,7 +24,7 @@ button:hover, select:hover { background: rgba(255, 255, 255, .1) }
 #live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--dim) }
 #live.on { color: var(--ink) }
 #live.on::before { background: var(--live) }
-@media (prefers-reduced-motion: reduce) { #bar { transition: none } }
+@media (prefers-reduced-motion: reduce) { #bar, video { transition: none } }
 </style>
 <div id="stage"><video id="v" muted autoplay playsinline disableremoteplayback></video></div>
 <p id="say" role="status">Connecting…</p>
@@ -41,9 +41,8 @@ button:hover, select:hover { background: rgba(255, 255, 255, .1) }
 <script>
 const $ = id => document.getElementById(id), v = $('v')
 const Source = window.ManagedMediaSource || window.MediaSource
-let by = +(store('turn') ?? NaN), state = {}, run = 0, heard = 0
+let by = 0, at = 0, state = {}, run = 0, heard = 0
 
-function store(k, x) { try { if (x === undefined) return localStorage.getItem(k); localStorage.setItem(k, x) } catch { return null } }
 function say(t) { $('say').textContent = t; $('say').hidden = !t }
 
 // --- the stream: fetched as it comes, handed to the browser's own player
@@ -104,13 +103,15 @@ v.addEventListener('playing', () => say(''))
 document.addEventListener('visibilitychange', () => { if (!document.hidden && v.buffered.length) v.currentTime = Math.max(0, v.buffered.end(v.buffered.length - 1) - .08) })
 
 // --- how it lies on the page
-function angle() { return isNaN(by) ? state.turn || 0 : by }
+// The phone says how it is held (state.turn); the button adds to that.
+function angle() { return ((state.turn || 0) + by) % 360 }
 function lay() {
   const a = angle(), w = v.videoWidth || 16, h = v.videoHeight || 9, on = a % 180 !== 0
   const k = Math.min(innerWidth / (on ? h : w), innerHeight / (on ? w : h))
   v.style.width = w * k + 'px'
   v.style.height = h * k + 'px'
-  v.style.transform = `rotate(${a}deg)`
+  at += ((a - at) % 360 + 540) % 360 - 180      // the short way round
+  v.style.transform = `rotate(${at}deg)`
 }
 addEventListener('resize', lay)
 v.addEventListener('resize', lay)
@@ -127,10 +128,16 @@ function show(s) {
 }
 async function ask(path, how) { try { const r = await fetch(path, { cache: 'no-store', ...how }); if (r.ok) show(await r.json()) } catch {} }
 const set = (k, x) => ask(`set?${k}=${x}`, { method: 'POST' })
-setInterval(() => document.hidden || ask('state'), 2000)
+let ear
+function listen() {
+  ear?.close()
+  ear = new EventSource('events')
+  ear.onmessage = e => show(JSON.parse(e.data))
+  ear.onerror = () => { $('live').className = ''; if (ear.readyState === 2) setTimeout(listen, 2000) }
+}
 $('camera').onclick = () => set('camera', state.camera === 'rear' ? 'front' : 'rear')
 $('quality').onchange = e => { set('quality', e.target.value); e.target.blur() }
-$('turn').onclick = () => { by = (angle() + 90) % 360; store('turn', by); lay() }
+$('turn').onclick = () => { by = (by + 90) % 360; lay() }
 $('full').onclick = () => document.fullscreenElement ? document.exitFullscreen()
   : document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : v.webkitEnterFullscreen?.()
 $('photo').onclick = () => {
@@ -148,6 +155,6 @@ $('photo').onclick = () => {
 let quiet
 function stir() { document.body.classList.remove('still'); clearTimeout(quiet); quiet = setTimeout(() => document.body.classList.add('still'), 3500) }
 for (const e of ['pointermove', 'pointerdown', 'keydown']) addEventListener(e, stir)
-stir(); ask('state'); play()
+stir(); listen(); play()
 </script>
 </html>

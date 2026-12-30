@@ -7,8 +7,9 @@ and for VLC, OBS or Home Assistant.
 
 Open Webcam on the phone, switch it on, and scan the code or type the address.
 It goes on with the display dark; the camera itself runs only while somebody
-watches. The page can change the camera, the quality and which way is up, and
-take a photo. Players take `rtsp://PHONE/CODE` or `http://PHONE/CODE/live.mp4`;
+watches. The page can change the camera and the quality and
+take a photo, and its picture stands upright however the phone is held (Turn
+adds a quarter turn by hand). Players take `rtsp://PHONE/CODE` or `http://PHONE/CODE/live.mp4`;
 they show the camera's picture as it is, which lies on its side when the phone
 stands upright.
 
@@ -32,6 +33,11 @@ no picture passes through the CPU. `src/main.c` keeps the last four seconds and
 sends them to up to eight viewers; `src/pack.c` wraps them as fragmented MP4 or
 RTP. A viewer that cannot keep up goes on at the next key frame. `main.py` is
 the app: a switch, the address and its QR code (`qr.py`).
+
+`lean.py` says which side of the phone is up, from the gyroscope and the
+accelerometer (`motion.Fusion`). The server runs it while somebody watches, as
+the shell rests while the display is dark; it leaves the sensors free for
+others and takes 6 % of a core. `tests/lean.py` tests it with made-up movements.
 
 `build/webcam/webcam -c CODE -f FILE.h264` serves a recorded file instead of the
 camera, to try the page without a phone. `build/webcam/bench` measures the
