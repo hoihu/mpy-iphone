@@ -863,8 +863,8 @@ int main(int argc, char **argv) {
         now = now_ms();
         if (now - said_ms >= 1000) {
             if (said_ms) {
-                now_fps = count_frames * 1000.0 / (double)(now - said_ms);
-                now_kbit = count_bytes * 8.0 / (double)(now - said_ms);
+                now_fps = on ? count_frames * 1000.0 / (double)(now - said_ms) : 0;
+                now_kbit = on ? count_bytes * 8.0 / (double)(now - said_ms) : 0;
             }
             count_frames = count_bytes = 0;
             said_ms = now;
