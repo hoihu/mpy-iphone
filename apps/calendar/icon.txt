@@ -1,0 +1,4 @@
+tile FFFFFF E6EBF4          # a leaf of a tear-off calendar, today's
+box 0 0 100 33 0 F0443A
+weekday 50 11 15 FFFFFF F0443A
+day 50 43 41 1B2338 F4F6FA

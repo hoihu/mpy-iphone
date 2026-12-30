@@ -113,7 +113,8 @@ disc 50 43 27 FFFFFF        # x, y, radius, colour
 disc 50 43 18 1B2338
 ```
 
-There are also `ring`, `arc`, `box`, `poly` and `glow`, see `system/icons.py`.
+There are also `ring`, `arc`, `box`, `poly` and `glow`, and `day` and `weekday`,
+which write today's date (`apps/calendar`), see `system/icons.py`.
 One white shape on a bright gradient, between 20 and 80, goes with the others.
 The system rounds the corners. `tools/app.sh build` checks the file; without one
 the launcher shows a tile in the app's `color` with its initial.

@@ -114,7 +114,7 @@ for f, tree in files.items():
 # an app's icon (system/icons.py): what a line has after its name, N a number,
 # C a colour, + any more pairs of numbers
 SHAPES = {"tile": "CC?", "disc": "NNNC", "ring": "NNNNC", "arc": "NNNNNNC", "line": "NCNN+", "box": "NNNNNC",
-          "poly": "CNNNNNN+", "glow": "NNNC"}
+          "poly": "CNNNNNN+", "glow": "NNNC", "day": "NNNCC", "weekday": "NNNCC"}
 if os.path.exists(d + "/icon.txt"):
     for i, line in enumerate(open(d + "/icon.txt"), 1):
         a = line.split("#")[0].split()
