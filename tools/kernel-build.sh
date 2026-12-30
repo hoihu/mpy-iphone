@@ -44,6 +44,11 @@ $m orchard_apple4k_defconfig
 $m -j"${KERNEL_JOBS:-$(nproc)}" Image.gz modules dtbs
 $m INSTALL_MOD_PATH=/b/stage INSTALL_MOD_STRIP=1 modules_install
 rm -f /b/stage/lib/modules/*/build /b/stage/lib/modules/*/source
+# The boot image carries the tree of every device of the family. Only ours needs
+# its labels (__symbols__, for overlays): without them the others are smaller.
+d=/b/o/arch/arm64/boot/dts/apple; mv $d/t7000-n61.dtb /b/n61.dtb; rm $d/*.dtb
+make -C /b/src O=/b/o LLVM=-19 ARCH=arm64 LOCALVERSION=-orchard-apple-4k dtbs
+mv /b/n61.dtb $d/t7000-n61.dtb
 mkdir -p /k/out/dtbs; cp /b/o/arch/arm64/boot/Image.gz /b/o/include/config/kernel.release /k/out/
 cp /b/o/arch/arm64/boot/dts/apple/*.dtb /k/out/dtbs/; cp /k/out/dtbs/t7000-n61.dtb /k/out/n61.dtb
 cp -r /b/stage/lib /k/out/lib' >"$repo/build/kernel-build.log" 2>&1 || {
