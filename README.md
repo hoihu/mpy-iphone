@@ -311,6 +311,10 @@ A shell and its apps. `main.py` only starts the shell.
 - **Launcher**: tap an app to open it. Hold an app and drag it onto the
   strip to make it a pane there, along the strip to move it, off the strip
   to take it away. The change applies at once and is saved.
+- The four slots at the bottom of **Home** are filled there too: drag an app
+  onto the same four at the bottom of the launcher. It takes the place of the
+  one that was there; two that are in the slots change places; dragged out, one
+  leaves its slot empty. A tap on an empty slot opens the launcher.
 - An app that is not on the strip opens in front of it and is gone again
   after a sideways swipe or Home.
 
@@ -318,7 +322,7 @@ The apps:
 
 - **Rear LED** (`light`): dual/cool/warm/SOS light, haptic click and buzz.
   Volume sets the brightness. The LED stays on with the display off.
-- **Home** (`home`): clock, battery, Wi-Fi, GPS, a dock of shortcuts.
+- **Home** (`home`): clock, battery, Wi-Fi, GPS, a dock of four apps of your choice.
 - **Graphics** (`graphics`): cube, plasma, sparks at 30 fps. Volume changes
   the mode.
 - **Sound** (`sound`): synth pads, chord, melody, waveform scope;
@@ -438,7 +442,8 @@ Which app is where. Built in (`DEFAULT_LAYOUT` in `shell.py`):
 
 ```json
 {"strip": ["light", "home", "compass", "graphics", "sound", "arcade", "fractals", "camera"],
- "start": "home", "top": "shade", "bottom": "launcher", "loaded": 4}
+ "start": "home", "top": "shade", "bottom": "launcher",
+ "dock": ["light", "shade", "graphics", "arcade"], "loaded": 4}
 ```
 
 - `/data/var/layout.json` replaces any of these keys, e.g.
@@ -452,6 +457,7 @@ tools/shell.sh 'echo "shell reload" > /run/bus'
 - `start`: the pane shown first, and where Home leads.
 - `top`, `bottom`: the apps of the two edges; `null` for none. The launcher
   stays in reach without an edge: Home on the home pane opens it.
+- `dock`: the four at the bottom of the home pane; `null` for an empty slot.
 - `loaded`: how many apps stay loaded besides the one in front. The ones
   longest out of sight are unloaded; one with a game in progress or the LED
   lit is not.
@@ -498,11 +504,15 @@ tools/shell.sh 'echo "shell open camera" > /run/bus'
 
 For an app that installs by itself see `docs/games.md`. One that belongs to
 the system is a module in `system/apps/` with a manifest line and a class
-`Main`; it shows up in the launcher after `shell reload` (or a deploy).
+`Main`, and its icon as a small drawing (`system/icons.py`); it shows up in the launcher after `shell reload` (or a deploy).
 
 ```python
 # system/apps/hello.py
 APP = {"title": "Hello", "color": 0x4FB3FF}
+ICON = """
+tile 62C4FF 1C5CD8
+disc 50 50 30 FFFFFF
+"""
 import appkit
 
 

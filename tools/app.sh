@@ -32,6 +32,7 @@ build() {       # build NAME: build/apps/NAME
     local out=$PKG/$1 src=$repo/apps/$1
     rm -rf "${PKG:?}/${1:?}"; mkdir -p "$out"
     cp "$src"/app.json "$src"/*.py "$out/"
+    [ ! -f "$src/icon.txt" ] || cp "$src/icon.txt" "$out/"
     [ ! -f "$src/LICENSES" ] || cp "$src/LICENSES" "$out/"
     [ ! -x "$src/package.sh" ] || "$src/package.sh" "$out"
     sums "$out"

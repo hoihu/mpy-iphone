@@ -2,6 +2,10 @@
 # system details, each from its topic on the bus. The services behind them
 # run while the shade is on the screen.
 APP = {"title": "Status", "color": 0x3DDC84, "system": True}
+ICON = """
+tile 9C9DFF 3B2FC0
+line 7 FFFFFF 17 53 33 53 43 26 57 76 67 53 83 53
+"""
 
 import time
 

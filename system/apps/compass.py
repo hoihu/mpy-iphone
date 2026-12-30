@@ -5,6 +5,18 @@
 # own magnets while it is turned; until it has, the rose shows how to turn it. A
 # tap on the rose forgets them and starts again.
 APP = {"title": "Compass", "color": 0xFF5A5F}
+ICON = """
+tile FF7A70 C4203F
+disc 50 50 35 FFFFFF
+disc 50 50 30 1A2238
+line 2.5 8FA0C0 50 24 50 27
+line 2.5 8FA0C0 50 73 50 76
+line 2.5 8FA0C0 24 50 27 50
+line 2.5 8FA0C0 73 50 76 50
+poly FF5A5F 64.3 29.5 56.1 54.3 43.9 45.7
+poly FFFFFF 35.7 70.5 56.1 54.3 43.9 45.7
+disc 50 50 3.4 1A2238
+"""
 
 import math
 import time

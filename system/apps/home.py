@@ -1,23 +1,23 @@
 # The home pane: a phone-style status bar, the clock, the MicroPython emblem
-# and a dock of shortcuts. Everything it shows arrives over the bus (time,
+# and a dock of four apps (chosen in the launcher). Everything it shows arrives over the bus (time,
 # battery, wifi, gps): it draws when a message comes and stands still
 # otherwise.
 APP = {"title": "Home", "color": 0x4FB3FF}
+ICON = """
+tile 62C4FF 1C5CD8
+line 8 FFFFFF 22 49 50 24 78 49
+poly FFFFFF 50 24 78 49 22 49
+box 28 44 44 36 5 FFFFFF
+box 43 57 14 23 3 2B78E4
+"""
 
 import appkit
-from ui import (W, H, MARGIN, BG_TOP, BG_BOT, CARD, CARD_HI, FG, DIM, MUTED, ACCENT,
-                GOOD, WARN, BAD, Label)
+import icons
+import ui
+from ui import W, H, MARGIN, BG_TOP, BG_BOT, CARD, FG, DIM, MUTED, ACCENT, GOOD, WARN, BAD, Label
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-# The dock: label, colour, the app it opens.
-DOCK = (
-    ("Torch", WARN, "light"),
-    ("Details", ACCENT, "shade"),
-    ("Demo", GOOD, "graphics"),
-    ("Arcade", 0xFF2B8A, "arcade"),
-)
 
 
 def draw_micropython_logo(fb, cx, cy, tile=280):
@@ -75,7 +75,9 @@ class Main(appkit.App):
         self._wifi_shown = None
         self._gps_shown = None
         self._bat_shown = None
+        self.dock = [None] * 4
         self._build()
+        self.subscribe("layout", self.on_layout)
         self.subscribe("time", self.clock_tick)
         self.subscribe("battery", self.update_battery)
         self.subscribe("wifi", self.update_wifi)
@@ -121,24 +123,19 @@ class Main(appkit.App):
         fb.text(cue, px + 20, py + 10, DIM, 1, None, "mono")
         self.cue_rect = (px, py, pill_w, 42)
 
-        # Bottom frosted dock (4 tappable shortcuts, see DOCK)
-        dock_x, dock_y, dock_w, dock_h = MARGIN, 1088, W - 2 * MARGIN, 118
-        fb.rrect(dock_x, dock_y, dock_w, dock_h, 34, CARD_HI)
-        fb.rrect(dock_x + 1, dock_y + 1, dock_w - 2, dock_h - 2, 33, CARD)
+        ui.dock_ground(fb)
 
-        btn_gap = 18
-        btn_w = (dock_w - 5 * btn_gap) // 4
-        btn_h = dock_h - 28
-        btn_y = dock_y + 14
-        self.dock_btns = []
-        for idx, (label, col, action) in enumerate(DOCK):
-            bx = dock_x + btn_gap + idx * (btn_w + btn_gap)
-            fb.rrect(bx, btn_y, btn_w, btn_h, 24, 0x18253E)
-            # Small glowing indicator dot above label
-            fb.rrect(bx + (btn_w - 28) // 2, btn_y + 16, 28, 6, 3, col)
-            lw, _ = fb.measure(label, "sans")
-            fb.text(label, bx + (btn_w - lw) // 2, btn_y + 38, FG, 1, None, "sans")
-            self.dock_btns.append((bx, btn_y, btn_w, btn_h, action))
+    def on_layout(self, layout):
+        """The dock: the apps the launcher has put there."""
+        fb, apps = self.fb, self.ctx.apps()
+        self.dock = layout["dock"]
+        for name, (x, y) in zip(self.dock, ui.dock_slots()):
+            fb.rect(x, y, ui.DOCK_ICON, ui.DOCK_ICON, CARD)
+            if name:
+                icons.draw(fb, x, y, ui.DOCK_ICON, apps[name])
+            else:
+                ui.dock_empty(fb, x, y)
+        self.dirty = True
 
     def clock_tick(self, t):
         if t[0] < 2025:
@@ -253,7 +250,6 @@ class Main(appkit.App):
         if y < 80 or (cx <= x <= cx + cw and cy - 12 <= y <= cy + ch + 12):
             self.ctx.open("shade")
             return
-        for bx, by, bw, bh, action in self.dock_btns:
-            if bx <= x <= bx + bw and by <= y <= by + bh:
-                self.ctx.open(action)
-                return
+        if ui.DOCK_Y <= y < ui.DOCK_Y + ui.DOCK_H and MARGIN <= x < W - MARGIN:
+            name = self.dock[(x - MARGIN) * 4 // (W - 2 * MARGIN)]
+            self.ctx.open(name or "launcher")   # an empty slot: where it is filled

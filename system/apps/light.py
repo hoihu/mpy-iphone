@@ -6,6 +6,16 @@
 # it keeps the phone from suspending and the app from being unloaded. The
 # volume buttons set its brightness.
 APP = {"title": "Rear LED", "color": 0xFFB020, "cpu": "low"}
+ICON = """
+tile FFCB3D F07A00
+line 5 FFF3C4 50 30 50 17
+line 5 FFF3C4 33 32 25 21
+line 5 FFF3C4 67 32 75 21
+box 30 39 40 9 3 FFFFFF
+poly FFFFFF 31 46 69 46 60 58 40 58
+box 40 55 20 30 5 FFFFFF
+box 46.5 62 7 11 3.5 F58A10
+"""
 
 import time
 

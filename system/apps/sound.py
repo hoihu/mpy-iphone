@@ -7,6 +7,14 @@
 # keeps running on other pages and with the display off) and PLAY plays the
 # newest recording back on the speaker, normalized and scaled by the volume.
 APP = {"title": "Sound", "color": 0xE879F9}
+ICON = """
+tile F39BFF 7C2AD6
+box 17 39 9 22 4.5 FFFFFF
+box 31.2 27 9 46 4.5 FFFFFF
+box 45.5 18 9 64 4.5 FFFFFF
+box 59.8 31 9 38 4.5 FFFFFF
+box 74 40 9 20 4.5 FFFFFF
+"""
 
 import math
 import os

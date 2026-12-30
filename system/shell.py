@@ -44,6 +44,7 @@ import bus
 import fbdev
 import heat
 import hw
+import icons
 import packages
 import recorder
 import services
@@ -57,6 +58,7 @@ DEFAULT_LAYOUT = {
     "start": "home",
     "top": "shade",
     "bottom": "launcher",
+    "dock": ["light", "shade", "graphics", "arcade"],
     "loaded": 4,
 }
 LAUNCHER = "launcher"
@@ -164,7 +166,7 @@ class Crashed(appkit.App):
         info = self.ctx.info
         fb.gradient(0, 0, W, H, ui.BG_TOP, ui.BG_BOT)
         fb.rect(0, 0, W, 3, ui.BAD)
-        ui.icon(fb, (W - 132) // 2, 300, 132, info["color"], info["title"], dim=True)
+        icons.draw(fb, (W - 132) // 2, 300, 132, info, dim=True)
         ui.text_center(fb, info["title"], 470, ui.FG, "sans_lg")
         ui.text_center(fb, "stopped working", 536, ui.BAD, "sans")
         y = 640
@@ -183,6 +185,7 @@ class Shell:
         self.screen = hw.open_screen(sim=sim is not None)
         self.light = hw.Backlight(level=settings.get("display.level") / 100)
         self.installed = appkit.installed()
+        self.icons_due = []
         self.layout = {}
         self.strip = []
         self.pos = 0
@@ -304,13 +307,17 @@ class Shell:
             loaded = max(1, int(lay.get("loaded", DEFAULT_LAYOUT["loaded"])))
         except (TypeError, ValueError):
             loaded = DEFAULT_LAYOUT["loaded"]
+        dock = lay.get("dock")
+        dock = [n if n in inst else None for n in (dock if isinstance(dock, list) else ())]
+        dock = (dock + [None] * 4)[:4]      # None: an empty slot
         first = not self.layout
         shown = self.guest or (self.strip[self.pos] if self.strip else None)
         self.cancel_drags()
         if self.over and edges[self.over] != self.layout.get(self.over):
             self.over = None
         self.layout = {"strip": strip, "start": start, "top": edges["top"],
-                       "bottom": edges["bottom"], "loaded": loaded}
+                       "bottom": edges["bottom"], "dock": dock, "loaded": loaded}
+        self.icons_due = self.launcher_icons()
         self.strip = strip
         if first or shown is None:
             self.pos = strip.index(start)
@@ -369,6 +376,14 @@ class Shell:
 
     def info(self, name):
         return self.installed.get(name) or {"title": name, "color": ui.BAD}
+
+    def launcher_icons(self):
+        """The icons the launcher will want: made one at a time while nothing
+        else goes on (step), so that it is there at once when it is pulled up."""
+        lay = self.layout
+        due = [(n, icons.LARGE) for n in self.installed if n == lay["top"] or not self.installed[n].get("system")]
+        due += [(n, icons.SMALL) for n in lay["strip"]] + [(n, icons.MID) for n in lay["dock"] if n]
+        return [(self.installed[n], size) for n, size in due]
 
     def load(self, name):
         """Import and open the app. A broken one becomes an error pane."""
@@ -557,7 +572,7 @@ class Shell:
             fb = self.spare
             info = self.info(name)
             fb.gradient(0, 0, W, H, ui.BG_TOP, ui.BG_BOT)
-            ui.icon(fb, (W - 168) // 2, 470, 168, info["color"], info["title"])
+            icons.draw(fb, (W - 168) // 2, 470, 168, info)
             ui.text_center(fb, info["title"], 676, ui.FG, "sans_lg")
         return self.spare
 
@@ -1307,6 +1322,9 @@ class Shell:
                 timeout = w if timeout < 0 else min(timeout, w)
         if self.lit and (bus.pending() or self.todo):
             timeout = 0
+        elif self.lit and self.icons_due and (timeout < 0 or timeout > 60) and self.vdrag is None and self.hdrag is None:
+            icons.tile(*self.icons_due.pop(0))
+            timeout = 1
         if not (self.touch or self.buttons or self.inlet):
             time.sleep_ms(max(timeout, 50) if timeout >= 0 else 1000)
             return

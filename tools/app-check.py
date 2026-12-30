@@ -111,6 +111,23 @@ for f, tree in files.items():
         if isinstance(a, ast.Constant) and a.value not in listed + ["bip"]:
             bad.append('%s: line %d: the sound "%s" is not in app.json' % (f, n.lineno, a.value))
 
+# an app's icon (system/icons.py): what a line has after its name, N a number,
+# C a colour, + any more pairs of numbers
+SHAPES = {"tile": "CC?", "disc": "NNNC", "ring": "NNNNC", "arc": "NNNNNNC", "line": "NCNN+", "box": "NNNNNC",
+          "poly": "CNNNNNN+", "glow": "NNNC"}
+if os.path.exists(d + "/icon.txt"):
+    for i, line in enumerate(open(d + "/icon.txt"), 1):
+        a = line.split("#")[0].split()
+        if not a:
+            continue
+        form = SHAPES.get(a[0], "-")
+        kinds = "".join("C" if re.fullmatch("[0-9A-Fa-f]{6}", v) and form[k:k + 1] != "N" else
+                        "N" if re.fullmatch(r"-?\d+(\.\d+)?", v) else "-" for k, v in enumerate(a[1:]))
+        if not re.fullmatch(form.replace("+", "(NN)*"), kinds):
+            bad.append("icon.txt: line %d: %s" % (i, line.strip()))
+elif info.get("kind") == "app":
+    bad.append("no icon.txt, its icon in the launcher (system/icons.py)")
+
 for b in bad:
     print("apps/%s: %s" % (name, b), file=sys.stderr)
 sys.exit(bool(bad))

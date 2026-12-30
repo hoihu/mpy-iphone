@@ -122,14 +122,27 @@ def mix(c0, c1, t):
     return (r << 16) | (g << 8) | b
 
 
-def icon(fb, x, y, size, color, title, dim=False):
-    """An app's icon: a tile in its colour with its initial."""
-    r = size * 2 // 9
-    edge = mix(color, 0x000000, 0.55 if dim else 0.15)
-    body = mix(color, 0x0A1020, 0.86 if dim else 0.68)
-    fb.rrect(x, y, size, size, r, edge)
-    fb.rrect(x + 3, y + 3, size - 6, size - 6, r - 3, body)
-    letter = title[:1].upper()
-    font = "sans_lg" if size >= 96 else "sans"
-    tw, th = fb.measure(letter, font)
-    fb.text(letter, x + (size - tw) // 2, y + (size - th) // 2, MUTED if dim else FG, 1, None, font)
+# The dock: four apps to open with a tap, on the home pane, and at the same
+# place in the launcher, where they are put into it.
+DOCK_Y, DOCK_H, DOCK_ICON = 1084, 140, 104
+
+
+def dock_slots():
+    """Where its icons are: [(x, y)]."""
+    pitch = (W - 2 * MARGIN) // 4
+    return [(MARGIN + i * pitch + (pitch - DOCK_ICON) // 2, DOCK_Y + (DOCK_H - DOCK_ICON) // 2) for i in range(4)]
+
+
+def dock_ground(fb, edge=CARD_HI):
+    fb.rrect(MARGIN, DOCK_Y, W - 2 * MARGIN, DOCK_H, 40, edge)
+    fb.rrect(MARGIN + 1, DOCK_Y + 1, W - 2 * MARGIN - 2, DOCK_H - 2, 39, CARD)
+
+
+def dock_empty(fb, x, y, edge=0x2A3A5C, body=0x0E1626, plus=True):
+    """A slot without an app."""
+    s = DOCK_ICON
+    fb.rrect(x, y, s, s, s * 9 // 40, edge)
+    fb.rrect(x + 2, y + 2, s - 4, s - 4, s * 9 // 40 - 2, body)
+    if plus:
+        fb.rrect(x + s // 2 - 14, y + s // 2 - 2, 28, 4, 2, MUTED)
+        fb.rrect(x + s // 2 - 2, y + s // 2 - 14, 4, 28, 2, MUTED)

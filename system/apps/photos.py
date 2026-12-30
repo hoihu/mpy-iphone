@@ -17,6 +17,14 @@
 # Camera opens it at the newest photo: ctx.open("photos", last=True,
 # back="camera"); the arrow at the top left then leads back there.
 APP = {"title": "Photos", "color": 0x5AD1B0, "quick": True}
+ICON = """
+tile 6BE3C0 14748C
+box 17 22 66 56 9 FFFFFF
+box 23 28 54 44 4 9ADCFF
+disc 64 41 6.5 FFC62E
+poly 23A67F 23 68 41 45 59 72 23 72
+poly 157A66 46 72 62 54 77 68 77 72
+"""
 
 import math
 import time
@@ -25,6 +33,7 @@ import album
 import appkit
 import camera
 import fbdev
+import icons
 import ui
 from ui import W, H, FG, DIM, MUTED, CARD, CARD_HI, LINE, ACCENT, BAD
 
@@ -123,7 +132,7 @@ def make_icon(name, size, color=FG):
         line(5.8, 6.2, 6.8, 20.6, 17.2, 20.6, 18.2, 6.2)
         line(10, 10, 10.3, 17)
         line(14, 10, 13.7, 17)
-    out = album.shrink(fb, k)
+    out = icons.shrink(fb, k)
     fb.close()
     return out
 

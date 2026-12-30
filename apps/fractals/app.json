@@ -2,7 +2,7 @@
   "name": "fractals",
   "title": "Fractals",
   "kind": "app",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "api": 2,
   "color": "3DDC84",
   "cpu": "medium"

@@ -5,6 +5,10 @@
 #
 #   # apps/hello.py
 #   APP = {"title": "Hello", "color": 0x4FB3FF}
+#   ICON = """
+#   tile 62C4FF 1C5CD8
+#   disc 50 50 30 FFFFFF
+#   """
 #   import appkit
 #
 #   class Main(appkit.App):
@@ -23,11 +27,12 @@
 #               return True          # taken: the default (the volume) does not run
 #
 # The manifest is one line, a literal the shell can read without importing
-# the module: title, color (of the launcher's icon), cpu (how fast the CPUs may
+# the module: title, color (the app's own, and of its icon if it brings none), cpu (how fast the CPUs may
 # have to run: "low", "medium", "high" or "full", see heat.py), system=True
 # for the panes of the screen's edges, which the launcher does not list, and
 # quick=True for an app that opens so fast that it is loaded before it slides
-# in: self.args are there for preview() already.
+# in: self.args are there for preview() already. ICON, on the very next line,
+# is what the launcher shows: a drawing in a few lines, see icons.py.
 #
 # The life of an app:
 #   open()    once, after loading: draw what never changes, subscribe
@@ -211,7 +216,7 @@ class Context:
         return self.shell.layout
 
     def set_layout(self, **changes):
-        """Change the layout (strip=[...], start=..., top=..., bottom=...),
+        """Change the layout (strip=[...], dock=[...], start=..., top=..., bottom=...),
         apply it and save it."""
         self.shell.later(self.shell.set_layout, changes)
 
@@ -224,7 +229,8 @@ def app_dir():
 
 
 def manifest(path):
-    """The APP = {...} line of an app's source, read without importing it."""
+    """The APP = {...} line of an app's source, read without importing it, and
+    the ICON right below it."""
     try:
         with open(path) as f:
             for _ in range(60):
@@ -233,10 +239,23 @@ def manifest(path):
                     break
                 if line.startswith("APP = "):
                     info = eval(line[6:])
-                    return info if isinstance(info, dict) else None
+                    if not isinstance(info, dict):
+                        return None
+                    if f.readline().startswith('ICON = """'):
+                        info["icon"] = _until_quotes(f)
+                    return info
     except (OSError, SyntaxError, NameError, ValueError):
         pass
     return None
+
+
+def _until_quotes(f):
+    out = []
+    for line in f:
+        if line.startswith('"""'):
+            break
+        out.append(line)
+    return "".join(out)
 
 
 def installed():
@@ -245,7 +264,8 @@ def installed():
     out = {}
     packages.scan()
     for p in packages.installed("app"):
-        out[p.name] = {"title": p.title, "color": p.color, "package": p, "cpu": p.info.get("cpu", heat.DEFAULT)}
+        out[p.name] = {"title": p.title, "color": p.color, "icon": p.info.get("icon"), "package": p,
+                       "cpu": p.info.get("cpu", heat.DEFAULT)}
     d = app_dir()
     try:
         names = sorted(os.listdir(d))

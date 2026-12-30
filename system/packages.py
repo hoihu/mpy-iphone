@@ -7,6 +7,7 @@
 #       __init__.py     empty: the directory is the Python package `pyramid`
 #       main.py         class Main (an app, see appkit.py) or class Game (see
 #                       docs/games.md)
+#       icon.txt        an app's icon, a drawing in a few lines, see icons.py
 #       sound.py        its music and effects, if it has any of its own
 #       bin/, data/     programs and assets, if it has any
 #
@@ -80,6 +81,11 @@ def _read(name):
     except OSError:
         return None             # not a package
     info["color"] = _color(info.get("color"))
+    try:
+        with open(path + "/icon.txt") as h:
+            info["icon"] = h.read()
+    except (OSError, ValueError):
+        info["icon"] = None
     p = Package(name, path, info, (st[1], st[6], st[8]))
     if bad:
         p.error = bad

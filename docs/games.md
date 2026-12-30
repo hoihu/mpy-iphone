@@ -22,6 +22,7 @@ tools/app.sh install comet@0.1.0       # from there, nothing to build
 | `app.json` | what it is, see below |
 | `__init__.py` | empty |
 | `main.py` | `class Game` and `preview()`, or for an app `class Main` |
+| `icon.txt` | an app's icon, see [An icon](#an-icon); a game has its card instead |
 | `sound.py` | its own music and effects: `TRACKS`, `SOUNDS` (optional) |
 | other `.py` | its own modules: `from . import art` |
 | `package.sh DIR` | puts what has to be built into the package: programs, assets (optional) |
@@ -33,7 +34,7 @@ tools/app.sh install comet@0.1.0       # from there, nothing to build
 | Key | |
 |---|---|
 | `name` | the directory's name: small letters, not a module of the system |
-| `title`, `tag`, `color` | for its card or icon; scores are kept by `title` |
+| `title`, `tag`, `color` | for its card, and for the icon of an app that brings none; scores are kept by `title` |
 | `kind` | `game`: in the Arcade. `app`: in the launcher |
 | `version` | three numbers; raise it before a release |
 | `api` | what it was written for: `API` in `system/packages.py` |
@@ -98,6 +99,24 @@ A package finds its own files by `__file__.rsplit("/", 1)[0]`.
 `class Main(appkit.App)`, as in `system/apps`, without the `APP = ` line: that
 is in `app.json`. `apps/fractals` is one, with a program in C that does its
 arithmetic (`src/`, `build.sh`, and `package.sh` that puts it into the package).
+
+### An icon
+
+Every app brings one: `icon.txt`, a drawing in a few lines on a square of
+100 x 100. It is sharp at every size, and the launcher shows it without loading
+the app.
+
+```
+tile FFBC82 D4501C          # the ground: a colour, or a gradient to a second one
+line 7 FFFFFF 50 66 50 80   # width, colour, points; round ends
+disc 50 43 27 FFFFFF        # x, y, radius, colour
+disc 50 43 18 1B2338
+```
+
+There are also `ring`, `arc`, `box`, `poly` and `glow`, see `system/icons.py`.
+One white shape on a bright gradient, between 20 and 80, goes with the others.
+The system rounds the corners. `tools/app.sh build` checks the file; without one
+the launcher shows a tile in the app's `color` with its initial.
 
 ### What the phone tells
 

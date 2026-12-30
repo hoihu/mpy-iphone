@@ -23,6 +23,16 @@
 # when it is not. Every photo is announced on the bus: topic "photo", the
 # file's path. The settings are kept in /data/var/camera.json.
 APP = {"title": "Camera", "color": 0xFFD60A}
+ICON = """
+tile FFE257 F59B00
+poly 1B2338 36 35 41 24 59 24 64 35
+box 16 32 68 46 10 1B2338
+disc 50 55 18 FFFFFF
+disc 50 55 14 1B2338
+disc 50 55 11 3E9BFF
+disc 46 51 3.6 D8EEFF
+disc 74 42 3.2 FFE257
+"""
 
 import json
 import math

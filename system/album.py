@@ -27,6 +27,7 @@ import micropython
 
 import camera
 import fbdev
+from icons import shrink, _shrink
 
 DIR = camera.PHOTO_DIR
 TRASH = DIR + "/.trash"
@@ -41,42 +42,6 @@ CACHE = 150         # previews kept in memory, 36 MB
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December")
-
-
-@micropython.viper
-def _shrink(dst, dst_stride: int, src, src_stride: int, w: int, h: int, k: int):
-    """dst (w x h pixels) from src, k times as large: each pixel the mean of
-    k x k."""
-    d0 = ptr8(dst)
-    s0 = ptr8(src)
-    n = k * k
-    y = 0
-    while y < h:
-        d = ptr32(int(d0) + y * dst_stride)
-        x = 0
-        while x < w:
-            rb = 0
-            g = 0
-            j = 0
-            while j < k:
-                s = ptr32(int(s0) + (y * k + j) * src_stride + x * k * 4)
-                i = 0
-                while i < k:
-                    v = int(s[i])
-                    rb += v & 0xFF00FF
-                    g += v & 0x00FF00
-                    i += 1
-                j += 1
-            d[x] = (((rb >> 16) // n) << 16) | (((g >> 8) // n) << 8) | ((rb & 0xFFFF) // n)
-            x += 1
-        y += 1
-
-
-def shrink(src, k):
-    """A picture as a new FB, k times smaller."""
-    out = fbdev.FB(None, src.width // k, src.height // k)
-    _shrink(out, out.stride, src, src.stride, out.width, out.height, k)
-    return out
 
 
 class Photo:

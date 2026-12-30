@@ -15,6 +15,15 @@
 # pauses; from there QUIT leads back to the menu and Home out of the app.
 # The music plays at the system volume.
 APP = {"title": "Arcade", "color": 0xFF2B8A}
+ICON = """
+tile FF5CA4 A0126E
+line 7 FFD0E4 50 64 50 36
+box 21 61 58 20 7 FFFFFF
+box 38 56 24 8 4 FFFFFF
+disc 50 32 14 FFE04A
+disc 45.5 27.5 3.6 FFF8D0
+disc 68 71 4 E0307F
+"""
 
 import gc
 import math

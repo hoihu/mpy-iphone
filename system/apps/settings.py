@@ -6,11 +6,21 @@
 #   Tap a section                its settings; "Settings" at the top goes back,
 #                                and so does a swipe to the right
 APP = {"title": "Settings", "color": 0x8FA3C4, "cpu": "medium"}
+ICON = """
+tile AEBCD8 46546F
+line 12 FFFFFF 50 22 50 78
+line 12 FFFFFF 22 50 78 50
+line 12 FFFFFF 30.2 30.2 69.8 69.8
+line 12 FFFFFF 69.8 30.2 30.2 69.8
+disc 50 50 24 FFFFFF
+disc 50 50 10.5 7584A2
+"""
 
 import math
 import time
 
 import appkit
+import icons
 import keyboard
 import settings
 import ui
@@ -235,7 +245,7 @@ class Main(appkit.App):
 
     def draw_section(self, r, y):
         s, fb = r.item, self.fb
-        ui.icon(fb, CX - 2, y + 24, 76, s.color, s.title)
+        icons.draw(fb, CX - 2, y + 24, 76, {"title": s.title, "color": s.color})
         fb.text(s.title, CX + 98, y + 24, FG, 1, None, "sans")
         fb.text(s.about, CX + 98, y + 62, DIM, 1, None, "sans")
         self.chevron(CX + CW - 16, y + r.h // 2, 1, MUTED)

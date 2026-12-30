@@ -5,6 +5,12 @@
 #   2: Gravity Fireworks (tap anywhere to spawn bursts!)
 # The volume buttons step through the modes.
 APP = {"title": "Graphics", "color": 0x3DDC84}
+ICON = """
+tile 4BE695 0A7A62
+poly FFFFFF 50 18 78 34 50 50 22 34
+poly C9F3DE 22 34 50 50 50 82 22 66
+poly 86D9B4 78 34 78 66 50 82 50 50
+"""
 
 import math
 import time
