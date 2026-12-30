@@ -1,6 +1,7 @@
 // The Webcam app's server: the camera as H.264 for whoever knows the code.
 //
 //   webcam -c CODE [-s STATE FILE] [-p HTTP PORT] [-r RTSP PORT] [-f FILE.h264]
+//          [-v PREVIEW FILE]
 //
 //   http://PHONE/CODE/           a page that shows it, in any browser
 //   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4
@@ -16,7 +17,10 @@
 // value a line, and reads the state file, the same JSON, once a second:
 //   camera rear|front    quality low|medium|high
 //   side top|left|bottom|right     (of the phone, that points up)
-//   code NEW             quit (as does the end of stdin)
+//   preview off|small|full    code NEW             quit (as does the end of stdin)
+//
+// With the preview on the camera runs too, and the preview file has its small
+// pictures for the phone's own screen (preview.h).
 //
 // Every picture is kept once, in a ring. A viewer has a place in it, and is
 // sent the next one when the last has gone out; who falls behind goes on at
@@ -39,6 +43,7 @@
 
 #include "pack.h"
 #include "page.h"
+#include "preview.h"
 #include "video.h"
 
 #define RING 128            // pictures kept: four seconds
@@ -94,6 +99,7 @@ static char trouble[120];
 static int64_t again_ms, idle_ms, key_ms, opened_ms;
 static unsigned count_frames, count_bytes;
 static double now_fps, now_kbit;
+static int preview;                         // the phone's own screen shows it
 static int changed;                         // something the pages want to know at once
 
 static uint8_t *file;                       // -f: made-up camera
@@ -147,8 +153,17 @@ static void from_camera(void *arg, const video_unit_t *u) {
 
 // The next picture of the file, 30 a second, round and round. A picture is
 // all up to its one slice, which is how the encoder writes them.
+static void look(const uint8_t *frame) {
+    if (preview) {
+        preview_make(frame, video.width, video.height, video.stride, rotation[front], front, preview == 2);
+    }
+}
+
 static void from_file(void) {
     int64_t now = now_us();
+    if (preview) {
+        preview_made_up(rotation[front], front, preview == 2);
+    }
     while (file_next_us <= now) {
         size_t at = file_at, from = file_at;
         int key = 0, seen = 0;
@@ -204,6 +219,7 @@ static void camera_on(void) {
         return;
     }
     on = 1;
+    video.look = look;
     int r = video_rotation(&video);
     rotation[front] = r >= 0 ? r : rotation[front];
     trouble[0] = 0;
@@ -363,7 +379,11 @@ static int set(const char *what, const char *to) {      // 0: done
         if (q == 3) {
             return -1;
         }
-    } else if (is(what, "side")) {
+    } else if (is(what, "side") || is(what, "preview")) {
+        if (is(what, "preview")) {
+            preview = is(to, "small") ? 1 : is(to, "full") ? 2 : 0;
+            return 0;
+        }
         int was = side;
         side = is(to, "left") ? 90 : is(to, "bottom") ? 180 : is(to, "right") ? 270 : 0;
         changed |= side != was;
@@ -723,12 +743,16 @@ int main(int argc, char **argv) {
     char line[200], s[600], state_new[210];
     const char *state_file = NULL;
     int line_len = 0, bye = 0, o;
-    while ((o = getopt(argc, argv, "c:s:p:r:f:")) != -1) {
+    while ((o = getopt(argc, argv, "c:s:p:r:f:v:")) != -1) {
         if (o == 'c') {
             snprintf(code, sizeof(code), "%s", optarg);
         } else if (o == 's') {
             state_file = optarg;
             snprintf(state_new, sizeof(state_new), "%.200s.new", optarg);
+        } else if (o == 'v') {
+            if (preview_open(optarg) < 0) {
+                perror(optarg);             // then there is none
+            }
         } else if (o == 'p') {
             http_port = atoi(optarg);
         } else if (o == 'r') {
@@ -779,7 +803,7 @@ int main(int argc, char **argv) {
     idle_ms = now_ms();
     while (!bye) {
         struct pollfd f[8 + PEERS];
-        int who[8 + PEERS], n = 0, wait = 200, watching = watchers();
+        int who[8 + PEERS], n = 0, wait = 200, watching = watchers() + (preview != 0);
         for (int i = 0; i < PEERS; i++) {
             watching += peers[i] != NULL && peers[i]->describe;
         }

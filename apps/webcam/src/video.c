@@ -165,6 +165,11 @@ int video_open(video_t *v, const video_conf_t *c, const char **what) {
         struct v4l2_buffer b = { .type = CAM, .memory = V4L2_MEMORY_MMAP, .index = (unsigned)i };
         STEP("camera buffer", xioctl(v->cam, VIDIOC_QUERYBUF, &b));
         v->cam_size[i] = b.length;
+        void *m = mmap(NULL, b.length, PROT_READ, MAP_SHARED, v->cam, b.m.offset);
+        if (m == MAP_FAILED) {
+            goto failed;
+        }
+        v->cam_map[i] = m;
         struct v4l2_exportbuffer e = { .type = CAM, .index = (unsigned)i, .flags = O_RDWR | O_CLOEXEC };
         STEP("camera buffer's export", xioctl(v->cam, VIDIOC_EXPBUF, &e));
         v->dmabuf[i] = e.fd;
@@ -234,6 +239,10 @@ void video_close(video_t *v) {
             close(v->dmabuf[i]);
             v->dmabuf[i] = -1;
         }
+        if (v->cam_map[i] != NULL) {
+            munmap((void *)v->cam_map[i], v->cam_size[i]);
+            v->cam_map[i] = NULL;
+        }
     }
     if (v->cam >= 0) {
         close(v->cam);
@@ -277,6 +286,9 @@ int video_step(video_t *v, void (*unit)(void *arg, const video_unit_t *u), void 
             return -1;
         }
         v->at_enc[i] = 1;
+        if (v->look != NULL) {
+            v->look(v->cam_map[i]);
+        }
     }
     // frames it has read go back to the camera
     for (;;) {

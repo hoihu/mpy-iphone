@@ -33,11 +33,15 @@ typedef struct {
     int dmabuf[CAM_BUFS];
     size_t cam_size[CAM_BUFS];
     int at_enc[CAM_BUFS];
+    const uint8_t *cam_map[CAM_BUFS];       // uncached memory: read it row after row, and once
     uint8_t *out[ENC_BUFS];
     size_t out_size[ENC_BUFS];
     uint32_t last_seq;
     // counted for whoever asks
     unsigned frames, lost, skipped, errors;
+    // Called with every frame (NV12, stride apart) if set, while the encoder
+    // reads it too.
+    void (*look)(const uint8_t *frame);
 } video_t;
 
 int64_t now_us(void);
