@@ -54,6 +54,9 @@ void video_close(video_t *v);
 void video_fds(const video_t *v, int fds[2]);
 int video_step(video_t *v, void (*unit)(void *arg, const video_unit_t *u), void *arg);
 
+// Degrees clockwise that stand a picture upright when the phone is; -1: unknown.
+int video_rotation(const video_t *v);
+
 void video_key(video_t *v);                 // a key frame next
 int video_bitrate(video_t *v, int bitrate); // takes effect at the next frame
 int video_ctrl(int fd, unsigned id, int value);

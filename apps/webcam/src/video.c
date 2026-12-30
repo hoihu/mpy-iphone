@@ -38,6 +38,11 @@ int video_ctrl(int fd, unsigned id, int value) {
     return xioctl(fd, VIDIOC_S_CTRL, &c);
 }
 
+int video_rotation(const video_t *v) {
+    struct v4l2_control c = { V4L2_CID_CAMERA_SENSOR_ROTATION, 0 };
+    return xioctl(v->cam, VIDIOC_G_CTRL, &c) < 0 ? -1 : (360 - c.value) % 360;
+}
+
 // By the driver and card names, which every V4L2 device has to say.
 int video_device(const char *name) {
     DIR *d = opendir("/dev");

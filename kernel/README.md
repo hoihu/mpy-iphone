@@ -99,7 +99,7 @@ one microphone, and the speaker is no longer sure to be card 0, device 0.
 
 ## History
 
-Until 2026-12-30 the base was `ce692f892`, a day older, with 22 patches; the
+Until 2026-12-30 the base was `ce692f892`, 168 commits older, with 22 patches; the
 two for the JPEG codec went, as `main` has it now.
 
 Until 2026-12-20 the base was `0a808a73c`, the source of the published

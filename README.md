@@ -320,6 +320,9 @@ The apps:
   scores (kept on `/data`). A running game takes the whole screen; Home
   pauses it. Music and effects play at the system volume: ten steps of 3 dB,
   down to off. The games are packages, see below.
+- **Webcam** (`webcam`, a package): the camera over Wi-Fi as H.264, for a
+  browser (scan the code on the phone), VLC, OBS or Home Assistant. Off until
+  switched on; see `apps/webcam/README.md`
 - **Fractals** (`fractals`, a package): flights into the Mandelbrot set, over
   the whole display. It flies by itself, slowly, to eight places and shows
   their names (Seahorse Valley, Double Hook, ...); each flight ends where the
@@ -402,6 +405,7 @@ tools/app.sh install pyramid@1.0.0   # a release: nothing to build
 | `prism` | Prism Break: a breakout, sixteen levels |
 | `orchard` | Fruit Munch: pick fruit, feed the mouth |
 | `fractals` | Fractals, to dive into |
+| `webcam` | Webcam, the camera over Wi-Fi |
 
 `docs/games.md` says how to make one; `tools/app.sh new NAME "TITLE"` starts it.
 

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>iPhone camera</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23141a24'/><circle cx='16' cy='16' r='7' fill='none' stroke='%23ff9f5a' stroke-width='4'/></svg>">
+<style>
+:root { --ink: #eef1f6; --dim: #98a3b5; --bar: rgba(16, 20, 28, .82); --line: rgba(255, 255, 255, .14); --live: #ff9f5a }
+* { box-sizing: border-box; margin: 0 }
+html, body { height: 100%; background: #07090d; color: var(--ink); font: 15px/1.4 system-ui, sans-serif; overflow: hidden }
+#stage { position: fixed; inset: 0; display: grid; place-items: center }
+video { display: block; background: #000; flex: none }
+#say { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--dim); pointer-events: none }
+#say[hidden] { display: none }
+#bar { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; width: max-content; max-width: calc(100vw - 32px); padding: 6px; background: var(--bar); border: 1px solid var(--line); border-radius: 14px; transition: opacity .25s }
+.still #bar:not(:focus-within) { opacity: 0 }
+.still { cursor: none }
+button, select { font: inherit; color: inherit; background: transparent; border: 0; border-radius: 9px; min-height: 40px; padding: 0 12px; cursor: pointer }
+select option { color: #111; background: #fff }
+button:hover, select:hover { background: rgba(255, 255, 255, .1) }
+:focus-visible { outline: 2px solid var(--live); outline-offset: 1px }
+#live { display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
+#live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--dim) }
+#live.on { color: var(--ink) }
+#live.on::before { background: var(--live) }
+@media (prefers-reduced-motion: reduce) { #bar { transition: none } }
+</style>
+<div id="stage"><video id="v" muted autoplay playsinline disableremoteplayback></video></div>
+<p id="say" role="status">Connecting…</p>
+<div id="bar">
+  <span id="live">off</span>
+  <button id="camera">Front camera</button>
+  <select id="quality" aria-label="Quality">
+    <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+  </select>
+  <button id="turn">Turn</button>
+  <button id="photo">Photo</button>
+  <button id="full">Full screen</button>
+</div>
+<script>
+const $ = id => document.getElementById(id), v = $('v')
+const Source = window.ManagedMediaSource || window.MediaSource
+let by = +(store('turn') ?? NaN), state = {}, run = 0, heard = 0
+
+function store(k, x) { try { if (x === undefined) return localStorage.getItem(k); localStorage.setItem(k, x) } catch { return null } }
+function say(t) { $('say').textContent = t; $('say').hidden = !t }
+
+// --- the stream: fetched as it comes, handed to the browser's own player
+async function play() {
+  const me = ++run, stop = new AbortController()
+  let url
+  try {
+    if (!Source) throw Error('This browser cannot play the stream. Open the rtsp address in VLC instead.')
+    const r = await fetch('live.mp4', { signal: stop.signal, cache: 'no-store' })
+    if (!r.ok) throw Error((await r.text()).trim())
+    const ms = new Source(), queue = []
+    v.src = url = URL.createObjectURL(ms)
+    await new Promise((ok, no) => { ms.addEventListener('sourceopen', ok, { once: true }); setTimeout(no, 5000, Error('The player did not start.')) })
+    const sb = ms.addSourceBuffer(`video/mp4; codecs="${r.headers.get('X-Codec')}"`)
+    const next = () => {
+      if (sb.updating || ms.readyState !== 'open') return
+      const b = sb.buffered
+      if (b.length && v.currentTime - b.start(0) > 20) return sb.remove(0, v.currentTime - 5)
+      if (!queue.length) return
+      const all = new Uint8Array(queue.reduce((n, c) => n + c.length, 0))
+      let at = 0
+      for (const c of queue.splice(0)) { all.set(c, at); at += c.length }
+      sb.appendBuffer(all)
+    }
+    sb.addEventListener('updateend', () => { follow(sb); next() })
+    const reader = r.body.getReader()
+    heard = performance.now()
+    const watch = setInterval(() => { if (performance.now() - heard > 4000) stop.abort() }, 1000)
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done || me !== run) break
+        heard = performance.now()
+        queue.push(value)
+        next()
+      }
+    } finally { clearInterval(watch) }
+    throw Error('')
+  } catch (e) {
+    stop.abort()
+    if (me === run) {
+      say(e.name === 'AbortError' || !e.message || e instanceof TypeError ? 'Connecting…' : e.message)
+      setTimeout(() => me === run && play(), Source ? 700 : 60000)
+    }
+  } finally { if (url) URL.revokeObjectURL(url) }
+}
+
+// Stay close to now: catch up a little faster, or jump if it is far
+function follow(sb) {
+  const b = sb.buffered
+  if (!b.length) return
+  const end = b.end(b.length - 1), late = end - v.currentTime
+  if (late > 1.2 || late < 0) v.currentTime = Math.max(b.start(b.length - 1), end - .08)
+  else v.playbackRate = late > .35 ? 1.12 : late > .18 ? 1.04 : 1
+  if (v.paused) v.play().catch(() => {})
+}
+v.addEventListener('playing', () => say(''))
+document.addEventListener('visibilitychange', () => { if (!document.hidden && v.buffered.length) v.currentTime = Math.max(0, v.buffered.end(v.buffered.length - 1) - .08) })
+
+// --- how it lies on the page
+function angle() { return isNaN(by) ? state.turn || 0 : by }
+function lay() {
+  const a = angle(), w = v.videoWidth || 16, h = v.videoHeight || 9, on = a % 180 !== 0
+  const k = Math.min(innerWidth / (on ? h : w), innerHeight / (on ? w : h))
+  v.style.width = w * k + 'px'
+  v.style.height = h * k + 'px'
+  v.style.transform = `rotate(${a}deg)`
+}
+addEventListener('resize', lay)
+v.addEventListener('resize', lay)
+v.addEventListener('loadedmetadata', lay)
+
+// --- what the phone says, and is told
+function show(s) {
+  state = s
+  $('live').className = s.on ? 'on' : ''
+  $('live').textContent = s.on ? `${s.size.split('x')[1]}p, ${Math.round(s.fps)} fps, ${(s.kbit / 1000).toFixed(1)} Mbit/s` : 'off'
+  $('camera').textContent = s.camera === 'rear' ? 'Front camera' : 'Rear camera'
+  if (document.activeElement !== $('quality')) $('quality').value = s.quality
+  lay()
+}
+async function ask(path, how) { try { const r = await fetch(path, { cache: 'no-store', ...how }); if (r.ok) show(await r.json()) } catch {} }
+const set = (k, x) => ask(`set?${k}=${x}`, { method: 'POST' })
+setInterval(() => document.hidden || ask('state'), 2000)
+$('camera').onclick = () => set('camera', state.camera === 'rear' ? 'front' : 'rear')
+$('quality').onchange = e => { set('quality', e.target.value); e.target.blur() }
+$('turn').onclick = () => { by = (angle() + 90) % 360; store('turn', by); lay() }
+$('full').onclick = () => document.fullscreenElement ? document.exitFullscreen()
+  : document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : v.webkitEnterFullscreen?.()
+$('photo').onclick = () => {
+  const a = angle(), w = v.videoWidth, h = v.videoHeight, on = a % 180 !== 0
+  if (!w) return
+  const c = Object.assign(document.createElement('canvas'), { width: on ? h : w, height: on ? w : h }), g = c.getContext('2d')
+  g.translate(c.width / 2, c.height / 2)
+  g.rotate(a * Math.PI / 180)
+  g.drawImage(v, -w / 2, -h / 2)
+  const l = document.createElement('a')
+  l.download = `iphone-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.jpg`
+  l.href = c.toDataURL('image/jpeg', .92)
+  l.click()
+}
+let quiet
+function stir() { document.body.classList.remove('still'); clearTimeout(quiet); quiet = setTimeout(() => document.body.classList.add('still'), 3500) }
+for (const e of ['pointermove', 'pointerdown', 'keydown']) addEventListener(e, stir)
+stir(); ask('state'); play()
+</script>
+</html>
