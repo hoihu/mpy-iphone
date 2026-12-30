@@ -30,11 +30,10 @@ the evening of 2026-12-29, Linux 7.4) plus `patches/`:
   `xt_tcpmss.c`, and the Mac's disk keeps one file for the two, so it cannot
   be built from a checkout here. Nothing on the phone uses it.
 - `0013`: Orchard's defconfig without modules the iPhone 6 never loads (the
-  NFS client, mac80211, USB audio, NVMe, FUSE, exFAT, IOSM, and the
-  networking Orchard added for containers and VPNs). With all of
-  Orchard's modules the RAM image was 21.9 MB; this brought it to 19.3 MB. We
-  took 20 MB for the limit then; it is 40 MB (`tools/boot.sh`), so a module
-  that is wanted can come back.
+  NFS client, mac80211, NVMe, FUSE, IOSM, and the networking Orchard added
+  for containers and VPNs). We took 20 MB for the RAM image's limit then; it is
+  40 MB (`tools/boot.sh`), so a module that is wanted can come back, as USB
+  audio and exFAT did.
 - `0014` and `0015`, mobile data over the modem: Orchard's defconfig asks for
   the `rmnet` driver but never gets it, because the Ethernet menu it is in is
   off; and `qmi_wwan` sets DTR on the modem's control interface, which the
@@ -78,8 +77,9 @@ the evening of 2026-12-29, Linux 7.4) plus `patches/`:
   against a simulated port chip; a phone boots with them, no adapter was
   tried.
 - `0024`: USB serial drivers for boards on such an adapter, `/dev/ttyACM0`
-  (Raspberry Pi Pico) and `/dev/ttyUSB0` (CH341, CP210x, FTDI). As linux#556;
-  drop it when the base has that. USB audio and exFAT stay out (`0013`).
+  (Raspberry Pi Pico) and `/dev/ttyUSB*` (CH341, CP210x, FTDI). As linux#556;
+  drop it when the base has that. The modem starts on a `ttyUSB` port too, and
+  `modem-up` finds it by its USB host, whatever number it got.
 
 The JPEG codec (`apple_jpeg`) and the H.264 encoder (`apple-ave`) are
 Orchard's, without patches. The encoder runs Apple's firmware,

@@ -4,25 +4,24 @@ Date: Sun, 20 Dec 2026 20:03:45 +0100
 Subject: [PATCH] arm64: configs: orchard_apple4k_defconfig: leave out what the
  iPhone 6 never loads
 
-The RAM image for the iPhone 6 has to stay under 20 MB: a bigger one goes
-through m1n1's USB proxy, which hangs on the A8. With Orchard's defconfig
-of 2026-12-20 it is 21.9 MB, 2.1 MB more than on the base of 2026-11-30:
-the kernel is built for speed now, not for size, and there are more
-modules. Of the 5.1 MB of modules (compressed) the phone loads 2.0 MB.
+Keep the RAM image for the iPhone 6 small. With Orchard's defconfig of
+2026-12-20 it is 21.9 MB, 2.1 MB more than on the base of 2026-11-30: the
+kernel is built for speed now, not for size, and there are more modules.
+Of the 5.1 MB of modules (compressed) the phone loads 2.0 MB.
 
 Leave out modules it has no use for: the NFS client, mac80211 (its Wi-Fi
-is brcmfmac, which needs cfg80211 only), USB audio, NVMe (its flash is
-asp), FUSE, exFAT, the Intel modem's IOSM, and what Orchard added for
-containers and VPNs (bridge, IPVS, VXLAN, veth, macvlan, dummy, ESP and
-the XFRM user interface, the FTP and TFTP connection trackers).
+is brcmfmac, which needs cfg80211 only), NVMe (its flash is asp), FUSE,
+the Intel modem's IOSM, and what Orchard added for containers and VPNs
+(bridge, IPVS, VXLAN, veth, macvlan, dummy, ESP and the XFRM user
+interface, the FTP and TFTP connection trackers).
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- arch/arm64/configs/orchard_apple4k_defconfig | 28 --------------------
- 1 file changed, 28 deletions(-)
+ arch/arm64/configs/orchard_apple4k_defconfig | 26 --------------------------
+ 1 file changed, 26 deletions(-)
 
 diff --git a/arch/arm64/configs/orchard_apple4k_defconfig b/arch/arm64/configs/orchard_apple4k_defconfig
-index 896ba468e..9bc7f7ff0 100644
+index 859974d6a..e207768d8 100644
 --- a/arch/arm64/configs/orchard_apple4k_defconfig
 +++ b/arch/arm64/configs/orchard_apple4k_defconfig
 @@ -134,9 +134,6 @@ CONFIG_CMA=y
@@ -83,7 +82,7 @@ index 896ba468e..9bc7f7ff0 100644
  CONFIG_RFKILL=m
  # CONFIG_ETHTOOL_NETLINK is not set
  CONFIG_PCI=y
-@@ -256,7 +240,6 @@ CONFIG_ZRAM_WRITEBACK=y
+@@ -258,7 +242,6 @@ CONFIG_ZRAM_WRITEBACK=y
  CONFIG_ZRAM_MEMORY_TRACKING=y
  CONFIG_BLK_DEV_LOOP=y
  CONFIG_BLK_DEV_NBD=y
@@ -91,7 +90,7 @@ index 896ba468e..9bc7f7ff0 100644
  CONFIG_SCSI=m
  CONFIG_BLK_DEV_SD=m
  CONFIG_SCSI_UFSHCD=m
-@@ -266,13 +249,9 @@ CONFIG_MD=y
+@@ -268,13 +251,9 @@ CONFIG_MD=y
  CONFIG_BLK_DEV_DM=y
  CONFIG_DM_CRYPT=y
  CONFIG_NETDEVICES=y
@@ -105,7 +104,7 @@ index 896ba468e..9bc7f7ff0 100644
  # CONFIG_ETHERNET is not set
  CONFIG_USB_RTL8152=m
  CONFIG_USB_USBNET=m
-@@ -287,7 +266,6 @@ CONFIG_BRCMFMAC=m
+@@ -289,7 +268,6 @@ CONFIG_BRCMFMAC=m
  CONFIG_BRCMFMAC_USB=y
  CONFIG_BRCMFMAC_PCIE=y
  CONFIG_WWAN=y
@@ -113,26 +112,15 @@ index 896ba468e..9bc7f7ff0 100644
  CONFIG_INPUT_EVDEV=y
  # CONFIG_KEYBOARD_ATKBD is not set
  CONFIG_KEYBOARD_GPIO=y
-@@ -388,7 +366,6 @@ CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER=y
- CONFIG_LOGO=y
- CONFIG_SOUND=m
- CONFIG_SND=m
--CONFIG_SND_USB_AUDIO=m
- CONFIG_SND_SOC=m
- CONFIG_SND_SOC_APPLE_S8000_MCA=m
- CONFIG_SND_SOC_CS35L19=m
-@@ -496,10 +473,8 @@ CONFIG_QUOTA=y
+@@ -498,7 +476,6 @@ CONFIG_QUOTA=y
  CONFIG_QFMT_V1=y
  CONFIG_QFMT_V2=y
  CONFIG_AUTOFS_FS=y
 -CONFIG_FUSE_FS=m
  CONFIG_OVERLAY_FS=y
  CONFIG_VFAT_FS=y
--CONFIG_EXFAT_FS=m
- CONFIG_TMPFS=y
- CONFIG_TMPFS_POSIX_ACL=y
- CONFIG_HUGETLBFS=y
-@@ -509,9 +484,6 @@ CONFIG_PSTORE=y
+ CONFIG_EXFAT_FS=m
+@@ -511,9 +488,6 @@ CONFIG_PSTORE=y
  CONFIG_PSTORE_CONSOLE=y
  CONFIG_PSTORE_PMSG=y
  CONFIG_PSTORE_RAM=y

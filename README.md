@@ -228,6 +228,16 @@ for name, pressed, code in buttons.Buttons().read(): ...
 pmu.adc()                            # PMU voltages and temperatures
 ```
 
+With a USB adapter in the Lightning port (no adapter tried yet):
+
+- A USB sound card or headset is card 1, `alsa.PCM("/dev/snd/pcmC1D0p", ...)`;
+  card 0 stays the phone's own (`/etc/modprobe.d/usb-audio.conf`). The apps play
+  on card 0.
+- A stick is mounted by hand: `mkdir -p /run/usb; mount -t exfat /dev/sda1
+  /run/usb` (or `-t vfat`), and `umount /run/usb` before it is pulled out.
+- Serial boards are `/dev/ttyACM0` (CDC: Raspberry Pi Pico, newer Arduinos) or
+  `/dev/ttyUSB*` (FTDI, CH341, CP210x).
+
 The motion sensors, every sample, for a game steered by tilting:
 
 ```python
@@ -559,7 +569,7 @@ tools/test-heat.sh         # check the heat control on a made-up chip
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
   output is in `/run/app.log`.
 - A RAM image must stay under 40 MB (`tools/boot.sh` refuses more, and says
-  why); it is at 19.9 MB.
+  why); it is at 20.2 MB.
 
 Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 
