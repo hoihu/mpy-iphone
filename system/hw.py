@@ -52,6 +52,11 @@ class Backlight:
         if self.path:
             self._write("brightness", max(1, int(self.max * self.level)))
 
+    def dim(self, part):
+        """Darker, by that factor, until the next on()."""
+        if self.path and self.is_on:
+            self._write("brightness", max(1, int(self.max * self.level * part)))
+
     def off(self):
         self.is_on = False
         if self.path:

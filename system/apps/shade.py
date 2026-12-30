@@ -9,9 +9,10 @@ import appkit
 import services
 import switches
 from ui import (W, H, MARGIN, CARD, CARD_HI, LINE, FG, DIM, ACCENT, GOOD, WARN, BAD,
-                Label, PillBar, Switch, card_state, rcard)
+                Label, PillBar, Switch, card_state, rcard, text_center)
 
 GAP = 10                    # between two cards
+GEAR = (360, 22, 164, 48)   # the button to the settings
 
 
 def fmt_uptime(s):
@@ -64,6 +65,8 @@ class Main(appkit.App):
 
         # Header
         fb.text("System Details", MARGIN, 20, FG, 1, None, "sans_lg")
+        fb.rrect(*GEAR, 24, CARD_HI)
+        text_center(fb, "Settings", GEAR[1] + 6, FG, "sans", GEAR[0] + GEAR[2] // 2)
         self.shade_clock = Label(fb, W - MARGIN - 160, 26, 160, 40, "mono", 0x070D1C, "right")
 
         # Each card: title and state on one line, the main value with the
@@ -288,6 +291,9 @@ class Main(appkit.App):
 
     def on_tap(self, x, y):
         if x is None or y is None:
+            return
+        if y < 88 and GEAR[0] - 10 <= x < GEAR[0] + GEAR[2] + 10:
+            self.ctx.open("settings")
             return
         for name, sw in self.sw.items():
             if sw.hit(x, y):

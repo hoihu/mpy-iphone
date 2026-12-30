@@ -47,6 +47,7 @@ import hw
 import packages
 import recorder
 import services
+import settings
 import sysinfo
 import ui
 from ui import W, H
@@ -72,10 +73,22 @@ LONG_MS = 700         # a button held this long is a long press
 POWER_OFF_MS = 2000   # Power held this long powers off
 HUD_MS = 1300         # how long the volume shows after a change
 
+# The display goes off by itself when nobody is at the phone, no finger and no
+# button, for so long as the settings say (power.*): soon on battery; plugged in
+# only when the battery is low nevertheless, because an app that draws all night
+# takes more than a computer's USB port gives. A running recording keeps it on,
+# and an app that is in use without being touched (App.busy) for BUSY_MIN.
+BUSY_MIN = 30
+DIM_MS = 15000              # on battery it is darker for so long before that
+DIM = 0.25                  # ... by this much
+REST_LOOK_MS = 30000        # how often it looks, at least
+REST_MIN = 60000            # (a minute)
+
 # Asleep (Power), the phone suspends to idle once it has been dark for
 # SUSPEND_AFTER_MS: the kernel stops the touch controller, Wi-Fi, storage and
-# the CPUs' work, and Home or Power wakes it. /run/sleep-mode overrides when:
-#   auto    (default) only on battery, so a tethered phone stays reachable
+# the CPUs' work, and Home or Power wakes it. When, the setting power.sleep says,
+# and /run/sleep-mode overrides it:
+#   auto    only on battery, so a tethered phone stays reachable
 #   always  also on the charger / USB host
 #   never   display off only (SSH keeps working)
 SUSPEND_AFTER_MS = 3000
@@ -168,7 +181,7 @@ class Shell:
     def __init__(self, sim=None):
         self.sim = sim
         self.screen = hw.open_screen(sim=sim is not None)
-        self.light = hw.Backlight(level=0.4)
+        self.light = hw.Backlight(level=settings.get("display.level") / 100)
         self.installed = appkit.installed()
         self.layout = {}
         self.strip = []
@@ -195,6 +208,10 @@ class Shell:
         self.frame_ms = 0
         self.alive = True
         self.dark_since = None  # ticks_ms when the display went off; None once suspend was tried
+        self.used_at = time.ticks_ms()      # somebody was at the phone: the last finger or button
+        self.rest_at = self.used_at         # when to look whether to rest
+        self.dimmed = False
+        self.own = False        # on its own battery, at the last look
         self.armed = set()      # buttons pressed while awake: their release counts
         self.longed = set()     # buttons whose long press has been reported
         self.taken = set()      # buttons whose press the app took
@@ -214,6 +231,10 @@ class Shell:
             heat.start()
         bus.on_error = self.sub_failed
         bus.subscribe("shell", self.on_command, "shell")
+        settings.bind("sound.volume", lambda: round(self.volume * 100), lambda v: self.set_volume(v / 100, False))
+        bus.subscribe("setting/display.level", lambda v: self.light.set_level(v / 100), "shell")
+        for k in ("battery_off", "low_off", "low", "dim", "battery_cpu"):
+            bus.subscribe("setting/power." + k, self.on_power_setting, "shell")
         self.volume = _saved_volume(0.5)
         bus.publish("volume", self.volume)
         self.load_layout()
@@ -249,6 +270,7 @@ class Shell:
     def on_storage(self, st):
         if st and st.get("mounted"):
             bus.unsubscribe(self.storage_sub)
+            settings.reload()
             self.volume = _saved_volume(self.volume)
             bus.publish("volume", self.volume)
             self.reload()       # the packages are on /data too
@@ -494,7 +516,12 @@ class Shell:
             heat.want("full", self.active or "slide")
         else:
             ctx = self.ctxs.get(self.active)
-            heat.want(ctx.level if ctx else heat.DEFAULT, self.active)
+            level = ctx.level if ctx else heat.DEFAULT
+            if self.own:
+                most = settings.get("power.battery_cpu")
+                if heat.LEVELS[most] < heat.LEVELS.get(level, 9999):
+                    level = most
+            heat.want(level, self.active)
 
     def idle(self):
         """The apps that may be unloaded, those longest out of sight first."""
@@ -830,6 +857,7 @@ class Shell:
 
     def on_touch(self):
         touch = self.touch
+        self.used_at = time.ticks_ms()
         try:
             gestures = touch.read()
         except OSError:
@@ -936,6 +964,7 @@ class Shell:
         for code, val in self.buttons.read(now):
             name = hw.KEY_NAMES.get(code, str(code))
             print("button", name, "down" if val else "up")
+            self.used_at = now
             if val == 1:
                 self.on_press(name)
             elif val == 0:
@@ -1024,10 +1053,11 @@ class Shell:
             elif name == "vol_down":
                 self.set_volume(self.volume - 0.1)
 
-    def set_volume(self, v):
+    def set_volume(self, v, hud=True):
         self.volume = round(min(1.0, max(0.0, v)), 1)
         bus.publish("volume", self.volume)
-        self.hud_until = time.ticks_add(time.ticks_ms(), HUD_MS)
+        if hud:
+            self.hud_until = time.ticks_add(time.ticks_ms(), HUD_MS)
         self.fresh = False
         paths = STATE_FILES if sysinfo.storage()["mounted"] else STATE_FILES[1:]
         _save_json(paths, {"volume": self.volume})
@@ -1084,12 +1114,64 @@ class Shell:
         self.dark_since = time.ticks_ms()
 
     def wake(self):
+        self.used_at = time.ticks_ms()
+        self.dimmed = False
         self.light.on()
         self.dark_since = None
         self.fresh = False
 
+    def rest(self, now):
+        """Display off if nobody is here (see the settings). Returns the
+        milliseconds until that has to be looked at again."""
+        idle = time.ticks_diff(now, self.used_at)
+        if self.dimmed and idle < DIM_MS:
+            self.dimmed = False         # somebody came
+            self.light.on()
+        left = time.ticks_diff(self.rest_at, now)
+        if left > 0:
+            return left
+        b = sysinfo.battery()
+        own = b["charger"] is not True
+        if own != self.own:
+            self.own = own
+            self.used_at = now          # somebody plugged it in or pulled it out
+            idle = 0
+            self.pace()
+        if own:
+            limit = settings.get("power.battery_off")
+        else:
+            cap = b["capacity"]
+            limit = settings.get("power.low_off") if cap is not None and cap <= settings.get("power.low") else 0
+        wait = REST_LOOK_MS
+        if limit and not recorder.running():
+            if self.flag(self.front, "busy"):
+                limit = max(limit, BUSY_MIN)
+            left = limit * REST_MIN - idle
+            if left <= 0:
+                print("nobody here for %d min, %s: display off" % (limit, "on battery" if own else "battery low"))
+                self.sleep()
+                return wait
+            if own and settings.get("power.dim"):
+                if left > DIM_MS:
+                    left -= DIM_MS
+                elif not self.dimmed:
+                    self.dimmed = True
+                    self.light.dim(DIM)
+            wait = min(wait, left)
+        elif self.dimmed:
+            self.dimmed = False         # plugged in meanwhile
+            self.light.on()
+        if idle > 1 << 28:
+            self.used_at = time.ticks_add(now, -(1 << 27))      # (ticks wrap after some days)
+        self.rest_at = time.ticks_add(now, wait)
+        return wait
+
+    def on_power_setting(self, _):
+        self.rest_at = time.ticks_ms()      # it may be time already
+        self.pace()
+
     def may_suspend(self):
-        mode = sysinfo.read("/run/sleep-mode", "auto")
+        mode = sysinfo.read("/run/sleep-mode") or settings.get("power.sleep")
         if mode == "never" or self.holds:
             return False
         if recorder.running():
@@ -1202,6 +1284,8 @@ class Shell:
             w = services.run()      # again: the frame may have started one
             if w is not None:
                 timeout = max(1, w) if timeout < 0 else min(timeout, max(1, w))
+            w = max(1, self.rest(time.ticks_ms()))
+            timeout = w if timeout < 0 else min(timeout, w)
             if self.touch is None and self.sim is None:
                 timeout = 500 if timeout < 0 else min(timeout, 500)   # look for it again soon
         elif self.dark_since is not None:

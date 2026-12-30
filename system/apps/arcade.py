@@ -103,6 +103,11 @@ class Main(appkit.App):
         return self.mode == "play"
 
     @property
+    def busy(self):
+        """A game may be steered by tilting alone: the display stays on."""
+        return self.mode == "play"
+
+    @property
     def keep(self):
         return self.game is not None    # a game in progress is not unloaded
 

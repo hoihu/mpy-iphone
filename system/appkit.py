@@ -54,6 +54,8 @@ class App:
     steady = False       # frames come on the app's own clock (a running game):
                          # input alone asks for no frame
     keep = False         # holds something worth keeping: not unloaded to make room
+    busy = False         # in use though nobody touches it (steered by tilting): the
+                         # display stays on longer
     external = False     # a program of the app's own draws on /dev/fb0 now: the
                          # shell shows nothing. Before starting one: ctx.screen.lend()
 

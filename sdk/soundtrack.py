@@ -405,7 +405,10 @@ def _run():
                         continue
                     if fresh:
                         t0 = time.ticks_ms()
-                        sounds = [music.sound(x) for x in bank.specs]
+                        sounds = []
+                        for x in bank.specs:
+                            sounds.append(music.sound(x))
+                            _touch(ALIVE)         # (else play() starts another player)
                         slens = [len(x) // 2 for x in sounds]
                         ns = len(sounds)
                         gc.collect()

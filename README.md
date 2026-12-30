@@ -282,6 +282,8 @@ A shell and its apps. `main.py` only starts the shell.
 | `packages.py` | The installed apps and games, in `/data/apps` |
 | `bus.py` | Messages between apps and services |
 | `heat.py` | How fast the CPUs may run: what the app in front needs, less when the chip is hot; the temperature log |
+| `settings.py` | Every setting: its name, choices, default and search words; kept in `/data/var/settings.json` |
+| `keyboard.py` | The keyboard on the screen, for any app |
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
 | `ui.py` | The system panes' palette and widgets |
@@ -346,6 +348,11 @@ The apps:
   ambient light. Wi-Fi, the cellular radio and GPS have a switch each
   (`switches.py`): Wi-Fi and GPS stay off over a restart, the radio is off
   after every start.
+- **Settings** (`settings`; from the launcher or the button in the status
+  shade): power and battery, display and sound, connections, about the phone.
+  The search field finds a setting by its name, by words that mean the same
+  (`standby`, `wlan`) and with a typing mistake in it, and the setting can be
+  changed right there in the list.
 - **Apps** (`launcher`, bottom edge).
 
 ### Buttons
@@ -362,7 +369,13 @@ default:
 
 - Asleep: display off; on battery the phone suspends 3 s later, with the
   modem off. Home or Power wakes it. Wi-Fi and SSH are down while it sleeps.
-- `echo always|never|auto > /run/sleep-mode` forces or forbids the suspend.
+- The display goes off by itself when nobody has touched the phone for a
+  while: on battery after 5 minutes, dimmed for the last 15 seconds; plugged in
+  only when the battery is down to 20 %, after 30 minutes. All of it can be
+  changed in Settings, Power & Battery. A running game (an app that says it is
+  `busy`) gets 30 minutes at least, a recording keeps the display on.
+- Settings also say whether the phone suspends (on battery, always, never);
+  `echo always|never|auto > /run/sleep-mode` overrides that until a restart.
 - The rear LED and a running recording keep the phone from suspending.
 
 ### Packages
@@ -429,6 +442,7 @@ value, so an app loaded late knows at once where things stand.
 | `volume` | 0.0 to 1.0 | shell (Volume buttons) |
 | `mute` | the switch's key state | shell |
 | `layout` | the layout in use | shell |
+| `setting/KEY` | a setting's value, e.g. `setting/power.dim` | `settings.py` |
 | `photo` | path of a photo just taken (an event, not kept) | camera |
 | `shell` | `reload`, `home`, `back`, `open NAME` | you |
 
@@ -481,6 +495,10 @@ class Main(appkit.App):
   stands still costs nothing.
 - `fullscreen`: every touch is the app's, no swipes. `on_touch(touch)`
   returning True keeps one touch. `ctx.stay_awake()` forbids the suspend.
+- `busy`: True while something goes on that needs no finger (a game); the
+  display then stays on longer. `import settings` and
+  `settings.get("power.dim")` read a setting; a new one is an entry in
+  `SECTIONS` in `settings.py`, and the page and its search show it.
 - An exception puts an error pane in the app's place; a tap starts the app
   again. The other apps go on.
 - `"cpu": "low"`, `"medium"`, `"high"` or `"full"` (the default) in the manifest says
