@@ -24,8 +24,10 @@
 #
 # The manifest is one line, a literal the shell can read without importing
 # the module: title, color (of the launcher's icon), cpu (how fast the CPUs may
-# have to run: "low", "medium", "high" or "full", see heat.py), and system=True
-# for the panes of the screen's edges, which the launcher does not list.
+# have to run: "low", "medium", "high" or "full", see heat.py), system=True
+# for the panes of the screen's edges, which the launcher does not list, and
+# quick=True for an app that opens so fast that it is loaded before it slides
+# in: self.args are there for preview() already.
 #
 # The life of an app:
 #   open()    once, after loading: draw what never changes, subscribe

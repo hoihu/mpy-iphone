@@ -350,7 +350,7 @@ The apps:
   sound come from two C programs of its own (`apps/fractals/src`);
   `apps/fractals/tests/check.sh` checks the pictures' arithmetic against exact
   numbers.
-- **Camera** (`camera`): viewfinder, photos and their viewer.
+- **Camera** (`camera`): viewfinder and photos.
   - A tap focuses and exposes for that spot, a drag beside it makes it
     brighter or darker, a held finger locks it all. Two fingers zoom up to
     4x; a zoomed photo is the middle of the full picture (rear at 2x:
@@ -363,8 +363,17 @@ The apps:
     histogram; whether photos carry the GPS position (off unless asked).
   - MORE, PRO: brightness, exposure time, ISO, white balance and focus by
     hand. A tap on a name makes it automatic again.
-  - The picture at the bottom left opens the viewer: swipe, zoom, delete.
+  - The picture at the bottom left opens Photos at the last one.
   - The camera runs only while the pane is in front.
+- **Photos** (`photos`, from the launcher or Camera): the saved photos by day.
+  - A tap opens one. Swipe for the next, pinch or tap twice to zoom, pull it
+    down to go back, tap to hide the bars.
+  - Below a photo: a heart, what is known about it (time, size, exposure,
+    place), delete. Undo is offered for 6 seconds.
+  - A held finger selects several, for hearts or to delete them. The heart at
+    the top shows only those with one.
+  - Previews are kept in `/data/var/thumbs` (490 kB a photo, made when they
+    are missing), hearts in `/data/var/photos.json`.
 - **Status** (`shade`, top edge): battery, Wi-Fi, cellular, GPS, memory, storage,
   ambient light. Wi-Fi, the cellular radio and GPS have a switch each
   (`switches.py`): Wi-Fi and GPS stay off over a restart, the radio is off

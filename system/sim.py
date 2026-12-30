@@ -8,6 +8,7 @@
 #   swipe left|right|up|down   across the middle of the screen
 #   drag X0 Y0 X1 Y1 [MS]      one finger, MS on the way (default 200)
 #   down X Y / move X Y / up   one finger, step by step (a held finger)
+#   pinch X Y D0 D1 [MS]       two fingers around a point, D0 and then D1 apart
 #   key NAME [MS]              home, power, vol_up, vol_down, mute; held MS (default 60)
 #   pub TOPIC [JSON]           a message on the bus
 #   sh COMMAND                 a shell command
@@ -62,6 +63,20 @@ def _move(x, y):
 def _up():
     return [(hw.EV_ABS, hw.ABS_MT_SLOT, 0), (hw.EV_ABS, hw.ABS_MT_TRACKING_ID, -1),
             (hw.EV_KEY, hw.BTN_TOUCH, 0), SYN]
+
+
+def _two(x, y, d, kind):
+    """Two fingers side by side, d apart: kind 1 they land, 0 move, -1 leave."""
+    out = []
+    for slot, fx in ((0, x - d // 2), (1, x + d // 2)):
+        out.append((hw.EV_ABS, hw.ABS_MT_SLOT, slot))
+        if kind:
+            out.append((hw.EV_ABS, hw.ABS_MT_TRACKING_ID, slot + 1 if kind > 0 else -1))
+        if kind >= 0:
+            out += [(hw.EV_ABS, hw.ABS_MT_POSITION_X, fx), (hw.EV_ABS, hw.ABS_MT_POSITION_Y, y)]
+    if kind:
+        out.append((hw.EV_KEY, hw.BTN_TOUCH, 1 if kind > 0 else 0))
+    return out + [SYN]
 
 
 SWIPES = {
@@ -121,6 +136,13 @@ class Sim:
             for i in range(1, n + 1):
                 st.append((16, "touch", _move(x0 + (x1 - x0) * i // n, y0 + (y1 - y0) * i // n)))
             st.append((16, "touch", _up()))
+        elif cmd == "pinch":
+            x, y, d0, d1 = [int(v) for v in a[:4]]
+            n = max(2, (int(a[4]) if len(a) > 4 else 300) // 16)
+            st.append((0, "touch", _two(x, y, d0, 1)))
+            for i in range(1, n + 1):
+                st.append((16, "touch", _two(x, y, d0 + (d1 - d0) * i // n, 0)))
+            st.append((16, "touch", _two(x, y, d1, -1)))
         elif cmd == "down":
             st.append((0, "touch", _down(int(a[0]), int(a[1]))))
         elif cmd == "move":

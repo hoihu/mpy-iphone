@@ -1,4 +1,4 @@
-# The Camera app: viewfinder, photos and their viewer, on top of camera.py.
+# The Camera app: viewfinder and photos, on top of camera.py.
 #
 # Viewfinder
 #   tap                focus and expose for that spot; then drag up or down
@@ -17,7 +17,7 @@
 # the viewfinder goes on; a dark scene ("night") wants the phone held still
 # for a second or two. Photos are JPEGs under /data/var/photos, turned upright
 # also when the phone was not (motion.py). The picture at the bottom left
-# opens the viewer: swipe, two fingers or a double tap to zoom, delete.
+# opens the Photos app at the last one.
 #
 # The camera runs only while the pane is in front: the shell calls leave()
 # when it is not. Every photo is announced on the bus: topic "photo", the
@@ -167,7 +167,7 @@ class Main(appkit.App):
         self.which = "rear"
         self.cam = None
         self.zoom = 1.0
-        self.state = "off"   # off, starting, on, view, error
+        self.state = "off"   # off, starting, on, error
         self.shot = None
         self.pro = {}        # what is set by hand, by its slider's name
         self._todo = {}      # settings for the camera, at the next frame
@@ -187,7 +187,6 @@ class Main(appkit.App):
         self._hist = bytearray(120)
         self._stats = (0, 0, 0, 1)
         self._info = {}
-        self.viewer = None
         # the touch at hand
         self._land = None    # (x, y, ticks) where the finger landed
         self._mode = None    # what it does: pinch, slider, ev, hold, panel
@@ -277,14 +276,21 @@ class Main(appkit.App):
             self.pane.close()
             self.pane = None
 
+    def enter(self):
+        # some may have been deleted meanwhile, the last one too
+        paths = camera.photos()
+        if len(paths) != self.count or (self.last and self.last != paths[-1]):
+            self.has_thumb = False
+        self.count = len(paths)
+        self.last = paths[-1] if paths else None
+        self._draw_bottom()
+        self._changed = True
+
     def preview(self):
         pass    # sliding into view shows the pane as it is: tick() starts the camera
 
     def leave(self):
         """Stop the camera (the pane is no longer in front)."""
-        if self.viewer:
-            self.viewer.close()
-            self.viewer = None
         self._timer = None
         self._mode = self._land = None
         self._lamp(False)
@@ -301,15 +307,13 @@ class Main(appkit.App):
         self._changed = True
 
     def on_button(self, name, kind):
-        if name in ("vol_up", "vol_down") and self.state != "view":
+        if name in ("vol_up", "vol_down"):
             if kind == "press":
                 self.shoot()
             return True
         return False
 
     def wait_ms(self):
-        if self.state == "view":
-            return 15 if self.viewer.busy else None
         return 10 if self.active or self.shot else 1000
 
     # --- chrome -------------------------------------------------------------
@@ -566,6 +570,12 @@ class Main(appkit.App):
         print("photo", s.path)
         self.publish("photo", s.path, retain=False)
 
+    def _photos(self):
+        if not self.count or (self.shot and self.shot.state != "work"):
+            return
+        self._finish()
+        self.ctx.open("photos", last=True, back="camera")
+
     def _finish(self):
         """Wait for a photo that is being written."""
         while self.shot and self.shot.state == "work":
@@ -575,8 +585,6 @@ class Main(appkit.App):
     # --- fingers ------------------------------------------------------------
 
     def on_touch(self, touch):
-        if self.state == "view":
-            return self.viewer.on_touch(touch)
         pts = [touch.points[k] for k in sorted(touch.points)]
         if not pts:
             own, self._own = self._own, False
@@ -701,8 +709,6 @@ class Main(appkit.App):
     def on_tap(self, x, y):
         if x is None or y is None:
             return
-        if self.state == "view":
-            return self.viewer.on_tap(x, y)
         if self._eat:
             return      # the end of a pinch or of a slider
         cx, cy, r = SHUTTER
@@ -711,7 +717,7 @@ class Main(appkit.App):
         elif inside(x, y, FLIP):
             self.flip()
         elif inside(x, y, THUMB, 20):
-            self._view()
+            self._photos()
         elif self.state == "error" and VY <= y < BOTTOM:
             self.state = "off"      # try again
         elif self.state == "on" and y < VY:
@@ -776,12 +782,10 @@ class Main(appkit.App):
     def tick(self):
         """Advance; True when the pane changed."""
         now = time.ticks_ms()
-        if self.state == "view":
-            if self.viewer.tick():
-                self._changed = True
-        elif self.state == "off":
+        if self.state == "off":
             # announce it first: starting blocks for about a second
             self.state = "starting"
+            self.fb.rect(VX, VY, VW, VH, 0x000000)
             self._message("Starting camera")
             self._changed = True
         elif self.state == "starting":
@@ -1064,272 +1068,3 @@ class Main(appkit.App):
             p.text(t, SX + SW + 40, y + (2 if not by_hand and usable else 14), color, 1, None, "sans")
             if usable and not by_hand:
                 p.text("auto", SX + SW + 40, y + 32, FAINT, 1, None, "mono")
-
-    # --- the viewer ---------------------------------------------------------
-
-    def _view(self):
-        if not self.count or (self.shot and self.shot.state != "work"):
-            return
-        self._finish()
-        paths = camera.photos()
-        if not paths:
-            return
-        self.leave()
-        self.state = "view"
-        self.viewer = Viewer(self, paths)
-
-    def view_closed(self, deleted):
-        self.viewer.close()
-        self.viewer = None
-        self.state = "off"
-        if deleted:
-            self.count = len(camera.photos())
-            self.has_thumb = False
-        self.draw_chrome()
-
-
-class Viewer:
-    """The saved photos, over the whole pane."""
-    BACK = (24, 24, 150, 72)
-    DELETE = (W - 24 - 190, BOTTOM + 44, 190, 72)
-
-    def __init__(self, app, paths):
-        self.app, self.fb, self.paths = app, app.fb, paths
-        self.i = len(paths) - 1
-        self.pic = None
-        self.full = False       # pic is at its full size
-        self.why = ""
-        self.deleted = False
-        self.zoom, self.px, self.py = 1.0, 0.0, 0.0
-        self.dx = 0             # the swipe at hand
-        self._sure = None       # DELETE was tapped, until then
-        self._pinch = None
-        self._drag = None
-        self._eat = False
-        self._tap = None        # the last tap, for a double one
-        self._load = True
-        self._draw = True
-
-    @property
-    def busy(self):
-        return self._load or self._draw or self._sure is not None or self._want_full()
-
-    def close(self):
-        if self.pic:
-            self.pic.close()
-            self.pic = None
-
-    # --- the picture --------------------------------------------------------
-
-    def _want_full(self):
-        return bool(self.pic and not self.full and self.zoom > 1.6 and self._pinch is None and self._drag is None)
-
-    def _open(self, scale):
-        try:
-            pic = camera.v4l2.Jpeg(self.paths[self.i], scale)
-        except (OSError, AttributeError, MemoryError) as e:
-            if scale > 1 or not self.pic:
-                self.close()
-                self.why = str(e) or "cannot be read"
-            self.full = True        # do not try again
-            return
-        self.close()
-        self.pic, self.full = pic, scale == 1
-
-    def _go(self, i):
-        self.i = i
-        self.zoom, self.px, self.py, self.dx = 1.0, 0.0, 0.0, 0
-        self.why = ""
-        self._sure = None
-        self._load = True
-
-    def tick(self):
-        if self._sure is not None and time.ticks_diff(time.ticks_ms(), self._sure) > 0:
-            self._sure = None
-            self._draw = True
-        if self._load:
-            self._load = False
-            # large ones at half their size: still more than the screen has
-            self._open(1 if self._small() else 2)
-            self._draw = True
-        elif self._want_full():
-            self._open(1)
-            self._draw = True
-        if not self._draw:
-            return False
-        self._draw = False
-        self._paint()
-        return True
-
-    def _small(self):
-        try:
-            return os.stat(self.paths[self.i])[6] < 400000
-        except OSError:
-            return True
-
-    def _box(self):
-        """(rectangle's width, height, zoom for draw(), pixels of the screen
-        for the picture's whole width and height)."""
-        p = self.pic
-        s = min(VW / p.width, VH / p.height) * self.zoom
-        w, h = min(VW, max(2, int(p.width * s))), min(VH, max(2, int(p.height * s)))
-        return w, h, max(1.0, s / max(w / p.width, h / p.height)), p.width * s, p.height * s
-
-    def _paint(self):
-        fb = self.fb
-        fb.rect(0, 0, W, H, 0x000000)
-        if self.pic:
-            w, h, z, _, _ = self._box()
-            x, y = VX + (VW - w) // 2, VY + (VH - h) // 2
-            if self.dx:
-                # a swipe: the part that is still on the screen
-                fb.rect(VX, VY, VW, VH, 0x000000)
-                self._slid(x, y, w, h, z)
-            else:
-                self.pic.draw(fb, x, y, w, h, 0, False, z, None, self.px, self.py)
-        else:
-            center(fb, self.why, W // 2, VY + VH // 2, BAD)
-        fb.rect(0, 0, W, VY, BAR)
-        fb.rect(0, 0, W, 3, ACCENT)
-        button(fb, *self.BACK, "BACK")
-        name = self.paths[self.i].rsplit("/", 1)[1]
-        t = "%d / %d" % (self.i + 1, len(self.paths))
-        tw, _ = fb.measure(t, "sans")
-        fb.text(t, W - 32 - tw, 20, FG, 1, None, "sans")
-        when = name[4:-4]
-        if len(when) >= 15:
-            when = "%s-%s-%s  %s:%s" % (when[:4], when[4:6], when[6:8], when[9:11], when[11:13])
-        tw, _ = fb.measure(when, "mono")
-        fb.text(when, W - 32 - tw, 64, DIM, 1, None, "mono")
-        fb.rect(0, BOTTOM, W, H - BOTTOM, BAR)
-        if self._sure is not None:
-            fb.rrect(*self.DELETE, 18, BAD)
-            center(fb, "SURE?", self.DELETE[0] + 95, self.DELETE[1] + 18, FG)
-        else:
-            button(fb, *self.DELETE, "DELETE", color=BAD)
-        if self.pic:
-            k = 1 if self.full else 2
-            try:
-                size = os.stat(self.paths[self.i])[6] / 1e6
-            except OSError:
-                size = 0
-            fb.text("%d x %d" % (self.pic.width * k, self.pic.height * k), 32, BOTTOM + 44, FG, 1, None, "sans")
-            fb.text("%.1f MB" % size, 32, BOTTOM + 84, DIM, 1, None, "mono")
-
-    def _slid(self, x, y, w, h, z):
-        """Draw the picture moved sideways by dx."""
-        x0, x1 = max(0, x + self.dx), min(W, x + w + self.dx)
-        if x1 - x0 < 16:
-            return
-        # its part from x0 to x1: a cut-out as wide as that, at the same scale
-        share = (x1 - x0) / w
-        mid = ((x0 + x1) / 2 - self.dx - x) / w - 0.5
-        fit = max((x1 - x0) / self.pic.width, h / self.pic.height)
-        zoom = max(1.0, (w / self.pic.width) * z / fit)
-        self.pic.draw(self.fb, x0, y, x1 - x0, h, 0, False, zoom, None, mid if share < 1 else 0, self.py)
-
-    # --- fingers ------------------------------------------------------------
-
-    def on_touch(self, touch):
-        pts = [touch.points[k] for k in sorted(touch.points)]
-        if not pts:
-            d, self._drag, self._pinch = self._drag, None, None
-            if d:
-                self._released(d)
-            return True
-        (x, y) = pts[0]
-        if len(pts) > 1:
-            dist = apart(pts[0], pts[1])
-            self._eat = True
-            self._drag = None
-            self.dx = 0
-            if dist:
-                if self._pinch is None:
-                    self._pinch = (dist, self.zoom)
-                self._set_zoom(self._pinch[1] * dist / self._pinch[0])
-        elif self._pinch is None:
-            if self._drag is None:
-                self._drag = [x, y, self.px, self.py, x, y]
-                self._eat = False
-            self._drag[4:] = [x, y]
-            self._dragged()
-        return True
-
-    def _set_zoom(self, z):
-        self.zoom = min(8.0, max(1.0, z))
-        if self.zoom == 1:
-            self.px = self.py = 0.0
-        self._clamp()
-        self._draw = True
-
-    def _clamp(self):
-        if self.pic:
-            w, h, _, pw, ph = self._box()
-            mx, my = max(0, (pw - w) / 2 / pw), max(0, (ph - h) / 2 / ph)
-            self.px, self.py = min(mx, max(-mx, self.px)), min(my, max(-my, self.py))
-
-    def _dragged(self):
-        x0, y0, px, py, x, y = self._drag
-        if abs(x - x0) > 16 or abs(y - y0) > 16:
-            self._eat = True
-        if not self._eat or not self.pic or not VY <= y0 < BOTTOM:
-            return
-        if self.zoom > 1:
-            _, _, _, pw, ph = self._box()
-            self.px, self.py = px - (x - x0) / pw, py - (y - y0) / ph
-            self._clamp()
-        else:
-            self.dx = x - x0
-        self._draw = True
-
-    def _released(self, d):
-        dx, dy = d[4] - d[0], d[5] - d[1]
-        self.dx = 0
-        self._draw = True
-        if self.zoom > 1:
-            return
-        if dy > 200 and dy > 2 * abs(dx):
-            self.app.ctx.shell.later(self.app.view_closed, self.deleted)
-        elif abs(dx) > 100 and abs(dx) > abs(dy):
-            i = self.i + (1 if dx < 0 else -1)
-            if 0 <= i < len(self.paths):
-                self._go(i)
-
-    def on_tap(self, x, y):
-        if self._eat:
-            return
-        if inside(x, y, self.BACK):
-            self.app.view_closed(self.deleted)
-        elif inside(x, y, self.DELETE):
-            self._delete()
-        elif VY <= y < BOTTOM:
-            now = time.ticks_ms()
-            if self._tap and time.ticks_diff(now, self._tap) < 350:
-                self._tap = None
-                if self.zoom > 1:
-                    self._set_zoom(1)
-                elif self.pic:
-                    _, _, _, pw, ph = self._box()
-                    self.zoom = 3.0
-                    self.px, self.py = (x - W / 2) / pw, (y - VY - VH / 2) / ph
-                    self._set_zoom(3.0)
-            else:
-                self._tap = now
-
-    def _delete(self):
-        if self._sure is None:
-            self._sure = time.ticks_add(time.ticks_ms(), 3000)
-            self._draw = True
-            return
-        self._sure = None
-        try:
-            os.remove(self.paths[self.i])
-        except OSError as e:
-            print("camera: not deleted:", e)
-            return
-        self.deleted = True
-        del self.paths[self.i]
-        if self.paths:
-            self._go(min(self.i, len(self.paths) - 1))
-        else:
-            self.app.view_closed(True)

@@ -729,6 +729,58 @@ def make_exif(which, info, flash=False, ev=0.0, white_by_hand=False, zoom=1.0, p
     return b"Exif\0\0II*\0\x08\0\0\0" + _ifd(main, 8) + sub + gps
 
 
+def read_exif(path):
+    """What a photo says about itself, as far as it does: shutter (s), iso,
+    f, focal (mm on 35 mm film), flash, place (lat, lon)."""
+    out = {}
+    try:
+        with open(path, "rb") as f:
+            data = f.read(65536)
+        at = 2
+        while data[at] == 0xFF and data[at + 1] != 0xDA:
+            size = data[at + 2] << 8 | data[at + 3]
+            if data[at + 1] == 0xE1 and data[at + 4:at + 10] == b"Exif\0\0":
+                _exif_into(out, data[at + 10:at + 2 + size])
+                break
+            at += 2 + size
+    except (OSError, IndexError, ValueError, KeyError, ZeroDivisionError):
+        pass        # (what was found until then stays)
+    return out
+
+
+def _exif_into(out, t):
+    end = "<" if t[:2] == b"II" else ">"
+
+    def read(at):
+        tags = {}
+        for i in range(struct.unpack_from(end + "H", t, at)[0]):
+            tag, kind, n = struct.unpack_from(end + "HHI", t, at + 2 + 12 * i)
+            size, code = {1: (1, "B"), 2: (1, "s"), 3: (2, "H"), 4: (4, "I"), 5: (8, "II"),
+                          10: (8, "ii")}.get(kind, (0, ""))
+            if not size or n > 64:
+                continue
+            p = at + 10 + 12 * i
+            if n * size > 4:
+                p = struct.unpack_from(end + "I", t, p)[0]
+            if kind == 2:
+                tags[tag] = bytes(t[p:p + n]).rstrip(b"\0")
+                continue
+            v = [struct.unpack_from(end + code, t, p + size * k) for k in range(n)]
+            tags[tag] = [a[0] / a[1] if a[1] else 0 for a in v] if size == 8 else [a[0] for a in v]
+        return tags
+
+    main = read(struct.unpack_from(end + "I", t, 4)[0])
+    if 0x8769 in main:
+        e = read(main[0x8769][0])
+        for name, tag in (("shutter", 0x829A), ("f", 0x829D), ("iso", 0x8827), ("focal", 0xA405), ("flash", 0x9209)):
+            if e.get(tag):
+                out[name] = e[tag][0]
+    if 0x8825 in main:
+        g = read(main[0x8825][0])
+        lat, lon = [g[k][0] + g[k][1] / 60 + g[k][2] / 3600 for k in (2, 4)]
+        out["place"] = (-lat if g.get(1) == b"S" else lat, -lon if g.get(3) == b"W" else lon)
+
+
 # --- the saved ones ---------------------------------------------------------------
 
 def photos():

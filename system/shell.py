@@ -725,6 +725,9 @@ class Shell:
             return
         self.set_active(None)
         old_fb = self.apps[old].fb if old in self.apps else self.splash(old)
+        if self.info(name).get("quick"):
+            # it slides in as it will be, not as an icon
+            self.load(name).args = self.args.pop(name, {})
         new_fb = self.pane(name)
         was_guest = self.guest
         self.animate(start, -direction * W, lambda x: self.composite_h(old_fb, new_fb, x))

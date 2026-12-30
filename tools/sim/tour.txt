@@ -33,6 +33,9 @@ wait 300
 swipe up
 wait 400
 shot 10-launcher
+pub shell "open photos"
+wait 500
+shot 11-photos
 key home
 wait 300
-shot 11-home-again
+shot 12-home-again
