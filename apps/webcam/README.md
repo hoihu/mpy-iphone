@@ -5,9 +5,13 @@ and for VLC, OBS or Home Assistant.
 
     tools/app.sh install webcam
 
-Open Webcam on the phone, switch it on, and scan the code or type the address.
-Beside the code the app shows what the camera sees; a tap fills the screen with
-it. It goes on with the display dark; the camera itself runs only while somebody
+Open Webcam on the phone, switch it on, and type the address above the picture,
+or let another phone scan it: the small QR code shows it large, with the address
+for players. The round arrow makes a new address. The screen shows what the
+camera sees; a tap takes the controls away and brings them back. An eye with a
+number says that somebody watches.
+
+It goes on with the display dark; the camera itself runs only while somebody
 watches, or the app is on the screen.
 
 The page can change the camera and the quality, take a photo and switch the
@@ -27,7 +31,7 @@ has none yet.
 | 720p | 1280x720, 3 Mbit/s | the same |
 | 1080p (front: 960p) | 1920x1080, 7 Mbit/s | 1280x960, 5 Mbit/s |
 
-Who has the address can watch, listen and change the settings; "New address" sends
+Who has the address can watch, listen and change the settings; a new address sends
 everybody away. The stream is not encrypted: it is for a Wi-Fi you trust, not
 for a port open to the internet.
 
@@ -46,8 +50,8 @@ the app: a switch, the address and its QR code (`qr.py`).
 evens out its level and makes AAC of it (64 kbit/s, Fraunhofer's encoder, see
 LICENSES). Microphones and camera run off one clock, so the two stay together.
 
-While the app is on the screen, `src/preview.c` makes a small copy of every
-other frame, which the app reads from `/run/webcam/preview`.
+While the app is on the screen, `src/preview.c` makes a copy of every other
+frame for it, which the app reads from `/run/webcam/preview`.
 
 The app hears from the system which side of the phone is up (the topic `side`)
 and tells the server, which tells the pages.

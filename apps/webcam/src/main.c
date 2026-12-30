@@ -18,7 +18,7 @@
 // value a line, and reads the state file, the same JSON, once a second:
 //   camera rear|front    quality low|medium|high
 //   side top|left|bottom|right     (of the phone, that points up)
-//   preview off|small|full    code NEW             quit (as does the end of stdin)
+//   preview on|off    code NEW             quit (as does the end of stdin)
 //   sound on|off             (may viewers hear it? also -a; a page can change it too)
 //
 // With the preview on the camera runs too, and the preview file has its small
@@ -208,14 +208,14 @@ static void from_camera(void *arg, const video_unit_t *u) {
 // all up to its one slice, which is how the encoder writes them.
 static void look(const uint8_t *frame) {
     if (preview) {
-        preview_make(frame, video.width, video.height, video.stride, rotation[front], front, preview == 2);
+        preview_make(frame, video.width, video.height, video.stride, rotation[front], front);
     }
 }
 
 static void from_file(void) {
     int64_t now = now_us();
     if (preview) {
-        preview_made_up(rotation[front], front, preview == 2);
+        preview_made_up(rotation[front], front);
     }
     while (file_next_us <= now) {
         size_t at = file_at, from = file_at;
@@ -474,7 +474,7 @@ static int set(const char *what, const char *to) {      // 0: done
         return 0;
     } else if (is(what, "side") || is(what, "preview")) {
         if (is(what, "preview")) {
-            preview = is(to, "small") ? 1 : is(to, "full") ? 2 : 0;
+            preview = is(to, "on");
             return 0;
         }
         int was = side;

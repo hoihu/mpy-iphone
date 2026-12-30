@@ -33,7 +33,7 @@ int preview_open(const char *path) {
     return 0;
 }
 
-// The frame at 1/k (1, 2 or 4) of its size, a pair of colours for every pixel.
+// The frame at 1/k (1 or 2) of its size, a pair of colours for every pixel.
 // The camera's memory is slow, not cached: of the rows, two in k are read.
 static void shrink(const uint8_t *f, int w, int h, int stride, int k) {
     uint8_t a[WIDEST], b[WIDEST];
@@ -68,16 +68,40 @@ static void shrink(const uint8_t *f, int w, int h, int stride, int k) {
     }
 }
 
-void preview_make(const uint8_t *frame, int width, int height, int stride, int rot, int mirror, int full) {
+static uint32_t mean(uint32_t a, uint32_t b) {      // of each colour
+    return (a & b) + (((a ^ b) & 0xfefefe) >> 1);
+}
+
+// Twice as wide and as high, with the means in between. Many pixels go through
+// at a time, which makes this far cheaper than nv12_to_xrgb at the full size.
+__attribute__((optimize("O3"))) static void twice(const uint32_t *restrict from, uint32_t *restrict to, int w, int h) {
+    for (int y = 0; y < h; y++) {
+        const uint32_t *restrict s = from + (size_t)y * (size_t)w;
+        uint32_t *restrict o = to + (size_t)y * (size_t)w * 4;
+        for (int x = 0; x < w - 1; x++) {
+            o[2 * x] = s[x];
+            o[2 * x + 1] = mean(s[x], s[x + 1]);
+        }
+        o[2 * w - 2] = o[2 * w - 1] = s[w - 1];
+        if (y > 0) {
+            uint32_t *restrict m = o - 2 * w;
+            const uint32_t *restrict a = m - 2 * w;
+            for (int x = 0; x < 2 * w; x++) {
+                m[x] = mean(a[x], o[x]);
+            }
+        }
+    }
+    memcpy(to + (size_t)(2 * h - 1) * (size_t)w * 2, to + (size_t)(2 * h - 2) * (size_t)w * 2, (size_t)w * 8);
+}
+
+void preview_make(const uint8_t *frame, int width, int height, int stride, int rot, int mirror) {
+    static uint32_t half[(FULL_W / 2) * (FULL_H / 2)];
     int64_t now = now_us();
     if (head == NULL || width > WIDEST || now - made_us < (PREVIEW_MS - 5) * 1000) {
         return;
     }
     made_us = now;
-    int room_w = full ? FULL_W : PREVIEW_W, room_h = full ? FULL_H : PREVIEW_H;
-    // (a quarter of 1920 is a little less than there is room for, and will do;
-    // on the whole screen the largest is a little soft: all of it would take twice as long)
-    int k = width * 9 >= 32 * room_h ? 4 : width >= 2 * room_h || width == WIDEST ? 2 : 1;
+    int k = width > 640 ? 2 : 1;
     nv12_frame_t f = { NULL, width / k, height / k, width / k, 1 };
     size_t need = (size_t)f.width * (size_t)f.height * 3;
     if (need > small_len) {
@@ -92,22 +116,23 @@ void preview_make(const uint8_t *frame, int width, int height, int stride, int r
     f.data = small;
     int tw, th;
     nv12_turned_size(&f, rot, &tw, &th);    // all of it, as large as there is room
-    int w = room_w, h = (room_w * th + tw / 2) / tw;
-    if (h > room_h) {
-        h = room_h;
-        w = (room_h * tw + th / 2) / th;
+    int w = FULL_W / 2, h = (w * th + tw / 2) / tw;
+    if (h > FULL_H / 2) {
+        h = FULL_H / 2;
+        w = (h * tw + th / 2) / th;
     }
     uint32_t n = head[0] + 1;
     n += n == 0;
-    if (nv12_to_xrgb(&f, (uint8_t *)(head + 4) + (n % 2) * FULL_W * FULL_H * 4, w * 4, w, h, rot, mirror, 256, 0, 0, NULL) < 0) {
+    if (nv12_to_xrgb(&f, (uint8_t *)half, w * 4, w, h, rot, mirror, 256, 0, 0, NULL) < 0) {
         return;
     }
-    head[1] = (uint32_t)w;
-    head[2] = (uint32_t)h;
+    twice(half, head + 4 + (n % 2) * FULL_W * FULL_H, w, h);
+    head[1] = (uint32_t)(2 * w);
+    head[2] = (uint32_t)(2 * h);
     __atomic_store_n(head, n, __ATOMIC_RELEASE);
 }
 
-void preview_made_up(int rot, int mirror, int full) {
+void preview_made_up(int rot, int mirror) {
     enum { W = 1280, H = 720 };
     static uint8_t *f;
     static int t;
@@ -124,5 +149,5 @@ void preview_made_up(int rot, int mirror, int full) {
         f[W * H + i] = (uint8_t)(90 + i / W / 6);
         f[W * H + i + 1] = 140;
     }
-    preview_make(f, W, H, W, rot, mirror, full);
+    preview_make(f, W, H, W, rot, mirror);
 }
