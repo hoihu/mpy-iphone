@@ -138,13 +138,13 @@ sensors, among much else.
   iPhone 6 (one microphone, headphones, earpiece, jack).
 - `0011` ours: Orchard's light sensor and haptic drivers stay off.
 - `0012` ours: one netfilter option off, which a checkout on a Mac cannot build.
-- `0013` ours: modules the phone never loads left out, for the 20 MB limit.
+- `0013` ours: modules the phone never loads left out, for a smaller image.
 - `0014`–`0015` ours: the `rmnet` driver, and DTR, for mobile data.
 - `0016` ours: `/dev/fb0` has room for two screens, to turn pages without tearing.
 - `0017` ours: the kernel log says what is plugged into the Lightning port
   (a camera adapter makes the phone a USB host).
 - `0018` how the motion sensors sit in the iPhone 6 (Daniele Zotta, linux#701).
-- `0019` ours: more modules left out, for the 20 MB limit.
+- `0019` ours: more modules left out, for a smaller image.
 - `0020` ours: the cameras' exposure, metering, focus, light and colours
   under control; before it a dim room came out dark.
 - `0021`–`0023` ours: USB host mode with third-party Lightning adapters too (no
@@ -558,8 +558,8 @@ tools/test-heat.sh         # check the heat control on a made-up chip
 
 - On the phone: `mpy-app restart|stop|start|reset|log [N]`; the app's
   output is in `/run/app.log`.
-- A RAM image must stay under 20 MB (`tools/boot.sh` refuses more); it is
-  at 19.8 MB.
+- A RAM image must stay under 40 MB (`tools/boot.sh` refuses more, and says
+  why); it is at 19.9 MB.
 
 Reaching the phone (`MPY_TRANSPORT=auto` takes the first that works):
 

@@ -10,9 +10,9 @@ install -m 755 "$repo/build/micropython" "$root/usr/bin/micropython"
 rm -rf "$root/usr/share/mpy-app"
 "$repo/tools/system.sh" "$root/usr/share/mpy-app"      # apps and games are packages: tools/app.sh
 # Modem: tcballard's Sahara loader and QMI probe (static builds), the boot
-# script and our MicroPython tools. The firmware is NOT baked in: it would push
-# the image past the size m1n1 takes in one upload (the proxy upload hangs on
-# the A8); modem-up fetches it from Apple's CDN over Wi-Fi (modem/fetch_fw.py).
+# script and our MicroPython tools. The firmware is NOT baked in: with it the
+# image was 45 MB, past the 40 MB that go in one upload (tools/boot.sh);
+# modem-up fetches it from Apple's CDN over Wi-Fi (modem/fetch_fw.py).
 # The per-device ticket from Apple (tools/modem/bbticket.py) is small: baked in
 # when we have it.
 rm -rf "$root/lib/firmware/apple/mav10"

@@ -31,9 +31,10 @@ the evening of 2026-12-29, Linux 7.4) plus `patches/`:
   be built from a checkout here. Nothing on the phone uses it.
 - `0013`: Orchard's defconfig without modules the iPhone 6 never loads (the
   NFS client, mac80211, USB audio, NVMe, FUSE, exFAT, IOSM, and the
-  networking Orchard added for containers and VPNs). The RAM image has to
-  stay under 20 MB, and with all of Orchard's modules it was 21.9 MB; this
-  brought it to 19.3 MB.
+  networking Orchard added for containers and VPNs). With all of
+  Orchard's modules the RAM image was 21.9 MB; this brought it to 19.3 MB. We
+  took 20 MB for the limit then; it is 40 MB (`tools/boot.sh`), so a module
+  that is wanted can come back.
 - `0014` and `0015`, mobile data over the modem: Orchard's defconfig asks for
   the `rmnet` driver but never gets it, because the Ethernet menu it is in is
   off; and `qmi_wwan` sets DTR on the modem's control interface, which the
