@@ -9,6 +9,7 @@
 #   tools/flash-system.sh undo      back to the image from before
 set -eu
 . "$(dirname "$0")/env.sh"
+claim_phone "tools/flash-system.sh"
 open_p2='set -e; mkdir -p /tmp/p2; blockdev --setrw /dev/asp0n1 2>/dev/null || true; blockdev --setrw /dev/asp0n1p2 2>/dev/null || true
 mount -t vfat -o rw /dev/asp0n1p2 /tmp/p2; cd /tmp/p2/mpy-iphone'
 close_p2='sync; cd /; umount /tmp/p2; rmdir /tmp/p2; blockdev --setro /dev/asp0n1p2 2>/dev/null || true'
@@ -26,11 +27,7 @@ fi
 t=$(mktemp -d)
 trap 'rm -rf "${t:?}"' EXIT
 phone_run "mkdir -p /tmp/p2; mount -t vfat -o ro /dev/asp0n1p2 /tmp/p2; cp /tmp/p2/mpy-iphone/initrd /run/boot-initrd; umount /tmp/p2; rmdir /tmp/p2; md5sum /run/boot-initrd" | tr -d '\r' >"$t/sum"
-case "$MPY_TRANSPORT" in
-usb) "$ORCHARD" pull /run/boot-initrd "$t/old" >/dev/null ;;
-wifi) "$ORCHARD" pull --host "$MPY_HOST" --ram /run/boot-initrd "$t/old" >/dev/null ;;
-*) "$ORCHARD" pull --serial /run/boot-initrd "$t/old" >/dev/null ;;
-esac
+phone_pull /run/boot-initrd "$t/old"
 grep -q "$(openssl md5 -r "$t/old" | cut -d' ' -f1)" "$t/sum" || { echo "the image did not arrive whole" >&2; exit 1; }
 "$repo/tools/system.sh" "$t/system"
 python3 "$repo/tools/initrd-swap.py" "$t/old" "$t/new" "$t/system" ${binary:+"$binary"}

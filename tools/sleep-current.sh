@@ -21,6 +21,7 @@
 # resolve about 12 mA).
 set -eu
 . "$(dirname "$0")/env.sh"
+claim_phone "tools/sleep-current.sh"
 pre=${1:-}
 post=${2:-}
 tmp=$(mktemp)

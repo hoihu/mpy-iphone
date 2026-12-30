@@ -1,6 +1,5 @@
-# The camera over Wi-Fi, for a browser on the computer or another phone, and for
-# VLC, OBS or Home Assistant (RTSP). The program in src/ does it all; this is its
-# switch, its address and its settings.
+# The camera over Wi-Fi, for a browser on the computer or another phone. The
+# program in src/ does it all; this is its switch, its address and its settings.
 #
 # It starts switched off. Switched on it goes on in the background and with the
 # display dark, and keeps the phone awake; the camera itself runs only while
@@ -306,10 +305,9 @@ class Main(appkit.App):
         return super().tick()
 
     # --- the pane ---------------------------------------------------------------
-    def address(self, scheme="http"):
-        usual = 80 if scheme == "http" else 554
-        port = self.state.get(scheme, usual)
-        return "%s%s/%s" % (self.ip, "" if port == usual else ":%d" % port, self.conf["code"])
+    def address(self):
+        port = self.state.get("http", 80)
+        return "%s%s/%s" % (self.ip, "" if port == 80 else ":%d" % port, self.conf["code"])
 
     def draw(self):
         """Draw it if it differs from what is there; True if it did."""
@@ -389,7 +387,8 @@ class Main(appkit.App):
     def draw_code(self):
         fb = self.fb
         fb.blend(0, 0, W, H, BG, 215)
-        rows = qr.make("http://" + self.address() + "/")
+        text = "http://" + self.address() + "/"
+        rows = qr.make(text)
         k = WIDE // (len(rows) + 8)
         size = k * (len(rows) + 8)
         x0, y0 = (W - size) // 2, (H - size) // 2 - 70
@@ -404,11 +403,6 @@ class Main(appkit.App):
                     fb.rect(x0 + (i + 4) * k, y0 + (j + 4) * k, (n - i) * k, k, 0x000000)
                 i = n + 1
         y = y0 + size + 24
-        fb.rrect(x0, y, size, 144, 32, CARD)
-        y += 28
-        for icon, text, color in (("globe", "http://" + self.address() + "/", FG), ("play", "rtsp://" + self.address("rtsp"), DIM)):
-            w, th = fb.measure(text, "sans")
-            x = (W - w - 48) // 2
-            icons.draw(fb, icon, x, y + th // 2 - 16, 32, color, CARD)
-            fb.text(text, x + 48, y, color, 1, None, "sans")
-            y += 50
+        fb.rrect(x0, y, size, BAR, 24, CARD)
+        _, th = fb.measure(text, "sans")
+        self.centred(text, y + (BAR - th) // 2, FG)

@@ -1,5 +1,4 @@
-// One picture's H.264, and how it goes on the wire: as fragments of an MP4
-// (browsers) or as RTP packets (RTSP players).
+// One picture's H.264, and how it goes on the wire: as fragments of an MP4.
 #ifndef PACK_H
 #define PACK_H
 
@@ -48,16 +47,5 @@ int mp4_head(buf_t *b, const params_t *p, int sound);
 int mp4_unit(buf_t *b, const unit_t *u, uint32_t number, uint64_t t, uint32_t dur);
 // t in 1/48000 s
 int mp4_sound(buf_t *b, const unit_t *u, uint32_t number, uint64_t t);
-
-typedef struct {
-    uint16_t seq;
-    uint32_t ssrc, packets, octets;
-} rtp_t;
-
-// Hands every packet of the picture to send(); -1 as soon as that does.
-int rtp_unit(rtp_t *r, const unit_t *u, uint32_t t, int (*send)(void *arg, const uint8_t *p, size_t n), void *arg);
-size_t rtp_report(const rtp_t *r, uint8_t out[28], int64_t wall_us, uint32_t t);
-
-void base64(char *out, const uint8_t *p, int n);    // out: 4 * ((n + 2) / 3) + 1
 
 #endif

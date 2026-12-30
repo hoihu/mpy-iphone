@@ -90,12 +90,14 @@ check) for n in $(expand "${@:-all}"); do known "$n"; check "$n"; done ;;
 build) [ $# -gt 0 ] || die "build what?"; for n in $(expand "$@"); do build "$n"; done ;;
 install)
     [ $# -gt 0 ] || die "install what?"
+    claim_phone "tools/app.sh install $*"
     for n in $(expand "$@"); do
         case "$n" in *@*) fetch "${n%@*}" "${n#*@}" ;; *) build "$n" ;; esac
         send "${n%@*}"
     done ;;
 remove)
     [ $# -gt 0 ] || die "remove what?"
+    claim_phone "tools/app.sh remove $*"
     for n in "$@"; do
         named "$n"
         phone_run "n=$n; cd $APPS && [ -d \$n ] || { echo \"\$n: not installed\"; exit 0; }
@@ -104,6 +106,7 @@ rm -rf \"$APPS/\${n:?}\" /data/var/cache/soundtrack-\${n:?}.*; sync
 echo \"\$n: removed\""
     done ;;
 list)
+    pick_phone || true
     there=$(phone_run "cd $APPS 2>/dev/null || exit 0
 for d in *; do [ -f \$d/app.json ] && echo \"\$d \$(sed -n 's/.*\"version\": *\"\\([^\"]*\\)\".*/\\1/p' \$d/app.json) \$(du -sh \$d | cut -f1)\"; done; true" 2>/dev/null) || there="?"
     printf '%-12s %-18s %-8s %s\n' NAME TITLE HERE "ON THE PHONE"

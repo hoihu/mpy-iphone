@@ -6,7 +6,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 t=$(mktemp -d "$PWD/build/test-provision.XXXXXX")
-export FAKE=$t BOX=mpy-provision-test CONTAINER_CONNECTION=podman-machine-default-root ORCHARD=$PWD/tools/provision/test/orchard MPY_TRANSPORT=usb BACKUP_DIR=$t/home DFU_WAIT=5
+export FAKE=$t BOX=mpy-provision-test CONTAINER_CONNECTION=podman-machine-default-root ORCHARD=$PWD/tools/provision/test/orchard MPY_TRANSPORT=usb BACKUP_DIR=$t/home DFU_WAIT=5 MPY_PHONES_DIR=$t/phones
+unset MPY_PHONE
 mkdir "$BACKUP_DIR"
 ID=00046c3e0badcafe SN=TESTPHONE001
 vol=
@@ -91,9 +92,11 @@ ok "erase with a wrong serial number: refused" '! box "DT=/fake/dt sh /run/prov/
 echo damage >>"$BACKUP_DIR/iPhone6-modem-files-$ID/unit/efs1.bin"
 ok "a damaged copy: refused" '! prov --yes && grep -q "not whole" "$t/log" && [ "$(disk_sum)" = "$before" ]'
 rm -rf "$BACKUP_DIR"; mkdir "$BACKUP_DIR"
+rm -rf "$t/phones"      # (the same serial number would give away that it is the same phone)
+tools/phones.py add serial=OTHER ecid=99 >/dev/null; tools/phones.py claim 1 "something else" >/dev/null
 echo 0000000000000bad >"$FAKE/ecid"; echo dfu >"$FAKE/mode"
 ok "files of another phone: refused" '! prov --yes --ecid 0bad && grep -q "belong to phone" "$t/log" && [ "$(disk_sum)" = "$before" ]'
-rm -rf "$BACKUP_DIR"; mkdir "$BACKUP_DIR"
+rm -rf "$BACKUP_DIR" "$t/phones"; mkdir "$BACKUP_DIR"
 
 echo "--- a new phone"
 fresh
@@ -102,6 +105,7 @@ b=$BACKUP_DIR/iPhone6-modem-files-$ID
 ok "saved files are the phone's" 'cmp -s $b/unit/efs1.bin $t/files/baseband/bbfs/efs1.bin && [ $(ls $b/unit/mav10 | wc -l) = 11 ] && [ -s $b/unit/factory/FSCl-TEST ]'
 ok "modem files on /data" '[ "$(box "md5sum </data/secrets/modem/efs1.bin" | cut -c1-32)" = "$(md5 -q $b/unit/efs1.bin)" ] && box "[ -e /data/secrets/modem/from-ios ] && [ -s /data/firmware/mav10/bbticket.der ]"'
 ok "nothing of another phone in the image" '! gunzip -c payload/out/apple-4k/initramfs.cpio.gz | cpio -t 2>/dev/null | grep -E "bbticket.der|sbl1.blob|tss-request"'
+ok "the phone is in the list, and has its entry" 'tools/phones.py identity 1 | grep -q "$SN.*$ID" && [ "$(box "cat /data/identity.json")" = "$(tools/phones.py identity 1)" ]'
 ok "partition types" '[ "$(box "/sbin/sfdisk -d /dev/asp0n1" | grep -cE "BC13C2FF|B921B045")" = 2 ]'
 
 echo "--- again, on a phone that has it"

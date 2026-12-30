@@ -4,6 +4,7 @@
 # which works on this Mac where the Pongo routes fail.
 set -eu
 . "$(dirname "$0")/env.sh"
+dfu_phone "tools/boot.sh" "$@"
 "$repo/tools/stage.sh"
 # orchard sends kernel, device trees, initramfs and the board's firmware (up to
 # 1.5 MB, which it adds at boot) in one upload as long as they are under 40 MiB.
@@ -17,4 +18,4 @@ if [ "$size" -gt 40000000 ] && [ -z "${MPY_FORCE_BIG:-}" ]; then
     exit 1
 fi
 exec "$ORCHARD" run "$repo/payload" --device n61 --ibss $(kernel_args) \
-    --m1n1 "$M1N1_MACHO" --loader "$M1N1_BIN" --wait "${DFU_WAIT:-900}" "$@"
+    --m1n1 "$M1N1_MACHO" --loader "$M1N1_BIN" --wait "${DFU_WAIT:-900}" $PHONE_DFU "$@"

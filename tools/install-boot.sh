@@ -4,6 +4,7 @@
 # entry, so `tools/launch.sh` can cold-boot straight from internal flash.
 set -eu
 . "$(dirname "$0")/env.sh"
+claim_phone "tools/install-boot.sh"
 
 "$repo/tools/build.sh" >/dev/null
 out="$repo/payload/out/apple-4k"

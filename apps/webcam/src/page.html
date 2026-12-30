@@ -67,7 +67,7 @@ async function play() {
   const me = ++run, stop = new AbortController()
   let url
   try {
-    if (!Source) throw Error('This browser cannot play the stream. Open the rtsp address in VLC instead.')
+    if (!Source) throw Error('This browser cannot play the stream.')
     const r = await fetch(hear ? 'live.mp4?page=2&sound' : 'live.mp4?page=2', { signal: stop.signal, cache: 'no-store' })
     if (!r.ok) throw Error((await r.text()).trim())
     const ms = new Source(), queue = []

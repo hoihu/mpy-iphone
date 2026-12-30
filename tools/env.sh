@@ -48,6 +48,34 @@ kernel_args() {
     elif [ -e "$KERNEL_DIR/.git" ]; then echo --kernel "$KERNEL_DIR"; fi
 }
 
+# Which phone, when there are several (tools/phone.sh lists them): the one named
+# by MPY_PHONE=N, else the one this thread or worktree has claimed, else the only
+# one connected. The tools never guess: with two and no name they stop.
+#   pick_phone          to look at; says so if somebody else is using it
+#   claim_phone WHY     to change something: claims it, or stops if it is taken
+# Both set PHONE (its number; empty if it is not in the list), PHONE_PORT and
+# PHONE_AT (what orchard needs to find it).
+phones() { ORCHARD="$ORCHARD" "$repo/tools/phones.py" "$@"; }
+
+pick_phone() {
+    [ -z "${PHONE_PICKED:-}" ] || [ -n "${1:-}" ] || return 0
+    if [ "$MPY_TRANSPORT" = wifi ] || { [ "$MPY_TRANSPORT" = auto ] && [ -n "${MPY_HOST:-}" ]; }; then
+        _sn=$("$ORCHARD" exec --host "$MPY_HOST" --ram -- cat /proc/device-tree/serial-number | tr -d '\0\r\n')
+        [ -n "$_sn" ] || { echo "phone: there is no answer from $MPY_HOST" >&2; return 1; }
+        _is=$(phones pick --serial "$_sn" ${1:+--claim "$1"}) || return 1
+    else
+        _is=$(phones pick ${1:+--claim "$1"}) || return 1
+    fi
+    eval "$_is"
+    PHONE_AT=${PHONE_LOCATION:+--location $PHONE_LOCATION}
+    PHONE_PICKED=1
+}
+claim_phone() { pick_phone "$1" || exit 1; }
+
+# dfu_phone WHY ARGS...: sets PHONE_DFU to the --ecid of the phone to start,
+# unless ARGS have one, and claims that phone.
+dfu_phone() { PHONE_DFU=$(phones dfu "$@") || exit 1; }
+
 # How to reach the running phone:
 #   MPY_TRANSPORT=usb     SSH over the USB network (orchard's default)
 #   MPY_TRANSPORT=wifi    SSH over Wi-Fi to MPY_HOST (the phone's Wi-Fi address);
@@ -60,10 +88,11 @@ kernel_args() {
 MPY_TRANSPORT=${MPY_TRANSPORT:-auto}
 
 pick_transport() {
+    pick_phone || return 1
     [ "$MPY_TRANSPORT" = auto ] || return 0
     if [ -n "${MPY_HOST:-}" ]; then
         MPY_TRANSPORT=wifi
-    elif nc -z -G 2 172.16.42.1 22 >/dev/null 2>&1 && "$ORCHARD" exec -- true >/dev/null 2>&1; then
+    elif nc -z -G 2 172.16.42.1 22 >/dev/null 2>&1 && "$ORCHARD" exec $PHONE_AT -- true >/dev/null 2>&1; then
         MPY_TRANSPORT=usb
     else
         MPY_TRANSPORT=serial
@@ -73,31 +102,31 @@ pick_transport() {
 
 # phone_push LOCAL REMOTE
 phone_push() {
-    pick_transport
+    pick_transport || return 1
     case "$MPY_TRANSPORT" in
-    usb) "$ORCHARD" push "$1" "$2" >/dev/null ;;
+    usb) "$ORCHARD" push $PHONE_AT "$1" "$2" >/dev/null ;;
     wifi) "$ORCHARD" push --host "$MPY_HOST" --ram "$1" "$2" >/dev/null ;;
-    serial) "$ORCHARD" push --serial "$1" "$2" >/dev/null ;;
+    serial) phones hold "$PHONE_PORT" "$ORCHARD" push $PHONE_AT --serial "$1" "$2" >/dev/null ;;
     *) echo "unknown MPY_TRANSPORT=$MPY_TRANSPORT" >&2; return 2 ;;
     esac
 }
 
 # phone_pull REMOTE LOCAL (over serial at most 16 MiB)
 phone_pull() {
-    pick_transport
+    pick_transport || return 1
     case "$MPY_TRANSPORT" in
-    usb) "$ORCHARD" pull "$1" "$2" >/dev/null ;;
+    usb) "$ORCHARD" pull $PHONE_AT "$1" "$2" >/dev/null ;;
     wifi) "$ORCHARD" pull --host "$MPY_HOST" --ram "$1" "$2" >/dev/null ;;
-    serial) "$ORCHARD" pull --serial "$1" "$2" >/dev/null ;;
+    serial) phones hold "$PHONE_PORT" "$ORCHARD" pull $PHONE_AT --serial "$1" "$2" >/dev/null ;;
     *) echo "unknown MPY_TRANSPORT=$MPY_TRANSPORT" >&2; return 2 ;;
     esac
 }
 
 # phone_run 'SHELL SCRIPT' — runs it with sh on the phone; output and status come back.
 phone_run() {
-    pick_transport
+    pick_transport || return 1
     if [ "$MPY_TRANSPORT" = serial ]; then
-        "$repo/tools/serial.py" --timeout "${MPY_TIMEOUT:-120}" "$1"
+        "$repo/tools/serial.py" --port "$PHONE_PORT" --timeout "${MPY_TIMEOUT:-120}" "$1"
         return
     fi
     # Over SSH the command line is re-split by the remote shell; a pushed
@@ -109,6 +138,20 @@ phone_run() {
     if [ "$MPY_TRANSPORT" = wifi ]; then
         "$ORCHARD" exec --host "$MPY_HOST" --ram -- sh /run/mpy-cmd.sh
     else
-        "$ORCHARD" exec -- sh /run/mpy-cmd.sh
+        "$ORCHARD" exec $PHONE_AT -- sh /run/mpy-cmd.sh
     fi
+}
+
+# The colour of the phone's case, from Apple's factory data on its flash
+# (namespace 9: records of 20 bytes, after a head of 24); phones.py names it.
+phone_colour() {
+    phone_run "dd if=/dev/asp0n9 bs=4 skip=6 count=8192 2>/dev/null | hexdump -v -e '20/1 \"%02x\" \"\\n\"' | sed -n 's/^726c43440002....\\(..\\)\\(..\\)\\(..\\).*/\\3\\2\\1/p' | head -1" | tr -d '\r\n'
+}
+
+# What the list says of this phone, for the phone itself (Settings, About)
+tag_phone() {
+    [ -n "$PHONE" ] || return 0
+    _id=$(mktemp)
+    phones identity "$PHONE" >"$_id" && phone_push "$_id" /data/identity.json
+    rm -f "$_id"
 }
