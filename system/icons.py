@@ -11,17 +11,21 @@
 #   box X Y W H R COLOR               R rounds its corners
 #   poly COLOR X Y X Y X Y ...        convex
 #   glow X Y R COLOR                  soft light, added
+#   day X Y H COLOR GROUND            today's day of the month, 1 to 31, H high,
+#                                     centred on X, on a ground of one colour
+#   weekday X Y H COLOR GROUND        the same: MON to SUN
 #
 # Colours are six hex digits, # starts a comment. The tile's own corners are
 # rounded here. An app without an icon, or with one that cannot be read, gets
 # a tile in its colour with its initial.
 import math
+import time
 
 import fbdev
 
 SMALL, MID, LARGE = 76, 104, 132    # in the launcher: on the strip, in the dock, in the grid
 DIMMED = 0x0A1020
-_done = {}          # (icon, colour, size, dim): FB
+_done = {}          # (icon, colour, size, dim, the day if it shows it): FB
 _bad = set()        # icons that cannot be read
 
 
@@ -77,6 +81,31 @@ def _line(fb, u, w, color, p):
         fb.disc(int(p[i] * u), int(p[i + 1] * u), w // 2, color)
 
 
+DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+_INK = {"clock": (39, 98), "sans_lg": (11, 28)}     # where the capitals and digits are: from the top, and how high
+
+
+def _date(fb, u, what, x, y, h, color, ground):
+    """Today, in an icon. The letters are scaled to the height wanted."""
+    t = time.localtime()
+    if t[0] < 2025:
+        return                          # the clock is not set yet: better none than a wrong one
+    text, font = ("%d" % t[2], "clock") if what == "day" else (DAYS[t[6]], "sans_lg")
+    top, ink = _INK[font]
+    w = fb.measure(text, font)[0]
+    pic = fbdev.FB(None, w, ink)
+    pic.fill(ground)
+    pic.text(text, 0, -top, color, 1, None, font)
+    k = h * u / ink
+    fb.sblit(pic, int(x * u - w * k / 2), int(y * u), int(w * k), int(h * u), 0)
+    pic.close()
+
+
+def changes(info):
+    """Whether an app's icon is another one tomorrow."""
+    return any(line.startswith(("day ", "weekday ")) for line in (info.get("icon") or "").split("\n"))
+
+
 def _shape(fb, u, what, a):
     """One line of an icon; u pixels are one of its hundred units."""
     def n(i):
@@ -110,6 +139,8 @@ def _shape(fb, u, what, a):
             fb.tri(p[0], p[1], p[i], p[i + 1], p[i + 2], p[i + 3], color(0))
     elif what == "glow":
         fb.glow(n(0), n(1), n(2), color(3))
+    elif what in ("day", "weekday"):
+        _date(fb, u, what, float(a[0]), float(a[1]), float(a[2]), color(3), color(4))
     else:
         raise ValueError(what)
 
@@ -147,7 +178,7 @@ def tile(info, size, dim=False):
     icon = info.get("icon")
     if icon in _bad:
         icon = None
-    key = (icon, info["color"], size, dim)
+    key = (icon, info["color"], size, dim, time.localtime()[:3] if icon and changes(info) else None)
     if key not in _done:
         try:
             made = _render(icon, info["color"], size, dim)

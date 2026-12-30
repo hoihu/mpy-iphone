@@ -76,6 +76,7 @@ class Main(appkit.App):
         self._gps_shown = None
         self._bat_shown = None
         self.dock = [None] * 4
+        self.today = None
         self._build()
         self.subscribe("layout", self.on_layout)
         self.subscribe("time", self.clock_tick)
@@ -146,6 +147,10 @@ class Main(appkit.App):
             self.clock_hm.set("%02d:%02d" % t[3:5], FG)
             self.clock_sec.set(":%02d" % t[5], DIM)
             self.date.set("%s, %s %d, %d" % (DAYS[t[6]], MONTHS[t[1] - 1], t[2], t[0]), DIM)
+        if t[:3] != self.today:
+            # midnight, or the clock has just been set: an icon may show the day
+            self.today = t[:3]
+            self.on_layout(self.ctx.layout())
         self.dirty = True
 
     def update_wifi(self, w):

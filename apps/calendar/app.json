@@ -1,0 +1,9 @@
+{
+  "name": "calendar",
+  "title": "Calendar",
+  "kind": "app",
+  "version": "1.0.0",
+  "api": 2,
+  "color": "FF5A4F",
+  "cpu": "medium"
+}
