@@ -6,21 +6,28 @@ and for VLC, OBS or Home Assistant.
     tools/app.sh install webcam
 
 Open Webcam on the phone, switch it on, and scan the code or type the address.
-Beside the code the app shows what the camera sees; a tap fills the screen with it. It goes on with the display
-dark; the camera itself runs only while somebody watches, or the app is on the
-screen. The page can change the camera and the quality and
-take a photo, and its picture stands upright however the phone is held (Turn
-adds a quarter turn by hand). Players take `rtsp://PHONE/CODE` or `http://PHONE/CODE/live.mp4`;
+Beside the code the app shows what the camera sees; a tap fills the screen with
+it. It goes on with the display dark; the camera itself runs only while somebody
+watches, or the app is on the screen.
+
+The page can change the camera and the quality, take a photo and switch the
+phone's microphone on, as the app can. The microphone is off at first, and runs
+only while a page listens (the speaker beside it); the app is lit then. The
+picture stands upright however the phone is held; the round arrow adds a quarter
+turn by hand. Players take `rtsp://PHONE/CODE` or `http://PHONE/CODE/live.mp4`;
 they show the camera's picture as it is, which lies on its side when the phone
 stands upright.
 
-| Quality | Rear | Front |
-|---|---|---|
-| Low | 640x360, 0.8 Mbit/s | the same |
-| Medium | 1280x720, 3 Mbit/s | the same |
-| High | 1920x1080, 7 Mbit/s | 1280x960, 5 Mbit/s |
+Sound is for the page and for `http://PHONE/CODE/live.mp4?sound`; the RTSP stream
+has none yet.
 
-Who has the address can watch and change the settings; "New address" sends
+| Quality | Back | Front |
+|---|---|---|
+| 360p | 640x360, 0.8 Mbit/s | the same |
+| 720p | 1280x720, 3 Mbit/s | the same |
+| 1080p (front: 960p) | 1920x1080, 7 Mbit/s | 1280x960, 5 Mbit/s |
+
+Who has the address can watch, listen and change the settings; "New address" sends
 everybody away. The stream is not encrypted: it is for a Wi-Fi you trust, not
 for a port open to the internet.
 
@@ -34,6 +41,10 @@ no picture passes through the CPU. `src/main.c` keeps the last four seconds and
 sends them to up to eight viewers; `src/pack.c` wraps them as fragmented MP4 or
 RTP. A viewer that cannot keep up goes on at the next key frame. `main.py` is
 the app: a switch, the address and its QR code (`qr.py`).
+
+`src/sound.c` reads the microphone beside the camera in a thread of its own,
+evens out its level and makes AAC of it (64 kbit/s, Fraunhofer's encoder, see
+LICENSES). Microphones and camera run off one clock, so the two stay together.
 
 While the app is on the screen, `src/preview.c` makes a small copy of every
 other frame, which the app reads from `/run/webcam/preview`.

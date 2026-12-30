@@ -1,10 +1,11 @@
 // The Webcam app's server: the camera as H.264 for whoever knows the code.
 //
 //   webcam -c CODE [-s STATE FILE] [-p HTTP PORT] [-r RTSP PORT] [-f FILE.h264]
-//          [-v PREVIEW FILE]
+//          [-v PREVIEW FILE] [-a]
 //
 //   http://PHONE/CODE/           a page that shows it, in any browser
-//   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4
+//   http://PHONE/CODE/live.mp4   the stream itself, an endless MP4; ?sound: with sound,
+//                                if the phone allows it
 //   http://PHONE/CODE/state      what is going on, as JSON
 //   http://PHONE/CODE/events     the same again and again, at every change
 //   rtsp://PHONE/CODE            for VLC, OBS, Home Assistant, ffmpeg
@@ -18,6 +19,7 @@
 //   camera rear|front    quality low|medium|high
 //   side top|left|bottom|right     (of the phone, that points up)
 //   preview off|small|full    code NEW             quit (as does the end of stdin)
+//   sound on|off             (may viewers hear it? also -a; a page can change it too)
 //
 // With the preview on the camera runs too, and the preview file has its small
 // pictures for the phone's own screen (preview.h).
@@ -44,10 +46,11 @@
 #include "pack.h"
 #include "page.h"
 #include "preview.h"
+#include "sound.h"
 #include "video.h"
 
-#define RING 128            // pictures kept: four seconds
-#define BEHIND 15           // so many behind, a viewer is slow
+#define RING 320            // kept: four seconds of 30 pictures and 47 packets of sound
+#define BEHIND_US 500000    // so far behind, a viewer is slow
 #define VIEWERS 8
 #define PEERS 24            // a page has two connections
 #define ASK_MS 10000        // to say what it wants
@@ -68,6 +71,8 @@ typedef struct {
     int need_key, started;
     int64_t t0_us, last_us;
     uint32_t number;
+    int listens, sound;                     // it asked for some; it was promised some
+    int64_t t0_48;                          // t0_us in samples
     // RTSP
     int describe, describe_cseq;            // an answer that waits for the first picture
     int set, playing, udp;
@@ -99,12 +104,14 @@ static char trouble[120];
 static int64_t again_ms, idle_ms, key_ms, opened_ms;
 static unsigned count_frames, count_bytes;
 static double now_fps, now_kbit;
+static int sound, sound_fd = -1, sound_on;  // wanted; its packets; some have come
+static int64_t sound_again_ms;
 static int preview;                         // the phone's own screen shows it
 static int changed;                         // something the pages want to know at once
 
 static uint8_t *file;                       // -f: made-up camera
 static size_t file_len, file_at;
-static int64_t file_next_us;
+static int64_t file_next_us, file_start_us, file_count;
 
 static int64_t now_ms(void) {
     return now_us() / 1000;
@@ -146,6 +153,52 @@ static void new_picture(const uint8_t *data, size_t len, int key, int64_t t_us) 
     head++;
 }
 
+// Listeners start over when the sound comes or goes: what the stream has is
+// said at its start. The page does it by itself.
+static void restart(void) {
+    for (int i = 0; i < PEERS; i++) {
+        if (peers[i] != NULL && peers[i]->listens && peers[i]->started && peers[i]->sound != sound_on) {
+            drop(peers[i], i);
+        }
+    }
+}
+
+static void sound_off(void) {
+    if (sound_fd >= 0) {
+        sound_stop();
+    }
+    if (sound_on) {
+        sound_on = 0;
+        restart();
+    }
+    sound_fd = -1;
+}
+
+static void from_sound(void) {
+    sound_t s;
+    while (sound_fd >= 0 && read(sound_fd, &s, sizeof(s)) == sizeof(s)) {
+        if (s.len < 0) {
+            fprintf(stderr, "webcam: sound: %s\n", strerror((int)s.at));
+            sound_off();
+            sound_again_ms = now_ms() + 2000;
+            return;
+        }
+        unit_t *u = unit_sound(s.data, (size_t)s.len, s.at);
+        if (u == NULL) {
+            continue;
+        }
+        if (!sound_on) {
+            sound_on = 1;
+            changed = 1;
+            restart();
+        }
+        count_bytes += (unsigned)s.len;
+        free(ring[head % RING]);
+        ring[head % RING] = u;
+        head++;
+    }
+}
+
 static void from_camera(void *arg, const video_unit_t *u) {
     (void)arg;
     new_picture(u->data, u->len, u->key, u->taken_us);
@@ -185,7 +238,7 @@ static void from_file(void) {
             new_picture(file + from, at - from, key, file_next_us);
         }
         file_at = at >= file_len ? 0 : at;
-        file_next_us += 33333;
+        file_next_us = file_start_us + ++file_count * 100000 / 3;
     }
 }
 
@@ -200,7 +253,8 @@ static void camera_on(void) {
     const char *what = "";
     if (file != NULL) {
         on = 1;
-        file_next_us = now_us();
+        file_next_us = file_start_us = (now_us() / 1000000 + 1) * 1000000;     // key frames when the made-up sound clicks
+        file_count = 0;
         file_at = 0;
         return;
     }
@@ -264,12 +318,12 @@ static const unit_t *pick(peer_t *p) {      // its next picture, or NULL
         p->next = head;
         p->need_key = 1;
     }
-    if (!p->need_key && head - p->next > BEHIND) {
+    if (!p->need_key && p->next < head && ring[(head - 1) % RING]->t_us - ring[p->next % RING]->t_us > BEHIND_US) {
         uint64_t k = head;
-        while (k > p->next && !ring[(k - 1) % RING]->key) {
+        while (k > p->next + 1 && !ring[(k - 1) % RING]->key) {
             k--;
         }
-        if (k > p->next) {
+        if (k > p->next + 1) {
             p->next = k - 1;
         } else {
             want_key();                     // there is none: one comes soon
@@ -277,6 +331,10 @@ static const unit_t *pick(peer_t *p) {      // its next picture, or NULL
     }
     while (p->next < head) {
         const unit_t *u = ring[p->next % RING];
+        if (u->sound && (!p->sound || !p->started || u->at48 < p->t0_48)) {
+            p->next++;
+            continue;
+        }
         if (!p->need_key || u->key) {
             p->need_key = 0;
             p->next++;
@@ -300,6 +358,10 @@ static int feed(peer_t *p) {
     if (p->kind != MP4 && !p->playing) {
         return p->kind == ANSWERED && p->out.at == p->out.len ? -1 : 0;
     }
+    if (p->listens && !p->started && sound && !sound_on && now_ms() >= sound_again_ms && now_ms() - p->since_ms < 3000) {
+        p->next = head;                     // the microphones need a moment
+        return 0;
+    }
     while (p->out.at == p->out.len) {
         const unit_t *u = pick(p);
         if (u == NULL) {
@@ -307,15 +369,23 @@ static int feed(peer_t *p) {
         }
         if (!p->started) {
             p->started = 1;
+            p->sound = sound_on && p->listens;
             p->t0_us = u->t_us;
+            p->t0_48 = u->t_us * 6 / 125;
             p->last_us = u->t_us - 33333;
             if (p->kind == MP4) {
                 buf_say(&p->out, "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nConnection: close\r\n"
-                    "X-Codec: avc1.%02x%02x%02x\r\n\r\n", params.sps[1], params.sps[2], params.sps[3]);
-                if (mp4_head(&p->out, &params) < 0) {
+                    "X-Codec: avc1.%02x%02x%02x%s\r\n\r\n", params.sps[1], params.sps[2], params.sps[3], p->sound ? ",mp4a.40.2" : "");
+                if (mp4_head(&p->out, &params, p->sound) < 0) {
                     return -1;
                 }
             }
+        }
+        if (u->sound) {
+            if (mp4_sound(&p->out, u, ++p->number, (uint64_t)(u->at48 - p->t0_48)) < 0 || push(p) < 0) {
+                return -1;
+            }
+            continue;
         }
         uint64_t t = (uint64_t)(u->t_us - p->t0_us) * 9 / 100;
         if (p->kind == MP4) {
@@ -360,13 +430,32 @@ static int watchers(void) {
     return n;
 }
 
+static unsigned page_id(void) {             // another page has another one (FNV-1a)
+    static unsigned h;
+    if (h == 0) {
+        h = 2166136261u;
+        for (unsigned i = 0; i < page_html_len; i++) {
+            h = (h ^ page_html[i]) * 16777619u;
+        }
+    }
+    return h;
+}
+
+static int listeners(void) {
+    int n = 0;
+    for (int i = 0; i < PEERS; i++) {
+        n += peers[i] != NULL && peers[i]->kind == MP4 && peers[i]->listens;
+    }
+    return n;
+}
+
 static int state(char *s, size_t n) {
     const int *size = front ? qualities[quality].front : qualities[quality].rear;
     return snprintf(s, n, "{\"on\": %s, \"viewers\": %d, \"camera\": \"%s\", \"quality\": \"%s\", \"size\": \"%dx%d\", \"turn\": %d, "
-        "\"fps\": %.1f, \"kbit\": %.0f, \"trouble\": \"%s\", \"http\": %d, \"rtsp\": %d}",
+        "\"sound\": %s, \"mic\": %s, \"fps\": %.1f, \"kbit\": %.0f, \"trouble\": \"%s\", \"page\": \"%08x\", \"http\": %d, \"rtsp\": %d}",
         on ? "true" : "false", watchers(), front ? "front" : "rear", qualities[quality].name, size[0], size[1],
         (rotation[front] + (front ? 360 - side : side)) % 360,      // the front one looks the other way
-        now_fps, now_kbit, trouble, http_port, rtsp_port);
+        sound ? "true" : "false", sound_on ? "true" : "false", now_fps, now_kbit, trouble, page_id(), http_port, rtsp_port);
 }
 
 static int set(const char *what, const char *to) {      // 0: done
@@ -379,6 +468,10 @@ static int set(const char *what, const char *to) {      // 0: done
         if (q == 3) {
             return -1;
         }
+    } else if (is(what, "sound") && (is(to, "on") || is(to, "off"))) {
+        changed |= sound != is(to, "on");
+        sound = is(to, "on");
+        return 0;
     } else if (is(what, "side") || is(what, "preview")) {
         if (is(what, "preview")) {
             preview = is(to, "small") ? 1 : is(to, "full") ? 2 : 0;
@@ -393,6 +486,7 @@ static int set(const char *what, const char *to) {      // 0: done
     }
     if (f != front || q != quality) {
         front = f;
+        sound_front(front);
         quality = q;
         camera_off();                       // it comes back for who is watching
         again_ms = 0;
@@ -437,8 +531,10 @@ static char *behind_code(char *path) {
     return bad || (*rest && *rest != '/' && *rest != '?') ? NULL : rest;
 }
 
-static void http(peer_t *p, char *method, char *path) {
-    char *rest = behind_code(path), s[600];
+static const char *header(const char *req, const char *name, char *out, size_t n);
+
+static void http(peer_t *p, char *method, char *path, const char *req) {
+    char *rest = behind_code(path), s[600], *q;
     int get = is(method, "GET");
     if (rest == NULL) {
         say(p, "404 Not Found", "There is nothing here. The address is in the Webcam app on the phone, with its code.\n");
@@ -454,17 +550,26 @@ static void http(peer_t *p, char *method, char *path) {
         int n = state(s, sizeof(s));
         buf_say(&p->out, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\ndata: %.*s\n\n", n, s);
         p->kind = EVENTS;
-    } else if (get && is(rest, "/live.mp4")) {
+    } else if (get && strncmp(rest, "/live.mp4", 9) == 0 && (rest[9] == 0 || rest[9] == '?')) {
+        // A page from before an update goes on asking, and lacks what is new. Its
+        // text for the viewer is what it gets as an answer. Pages say which they are.
+        q = rest + 9;
+        if (strstr(q, "page=") == NULL && header(req, "Sec-Fetch-Dest", s, sizeof(s)) != NULL && is(s, "empty")) {
+            say(p, "409 Conflict", "The Webcam app was updated. Please reload this page.\n");
+            return;
+        }
         if (watchers() >= VIEWERS) {
             say(p, "503 Service Unavailable", "Too many are watching already.\n");
             return;
         }
         p->kind = MP4;
+        p->listens = strstr(q, "sound") != NULL;
         p->need_key = 1;
         p->next = head;
         p->since_ms = now_ms();
         want_key();
-    } else if (is(method, "POST") && (strncmp(rest, "/set?camera=", 12) == 0 || strncmp(rest, "/set?quality=", 13) == 0)) {
+    } else if (is(method, "POST") && (strncmp(rest, "/set?camera=", 12) == 0 || strncmp(rest, "/set?quality=", 13) == 0
+        || strncmp(rest, "/set?sound=", 11) == 0)) {
         char *to = strchr(rest + 5, '=');
         *to++ = 0;
         if (set(rest + 5, to) == 0) {
@@ -639,7 +744,7 @@ static int hear(peer_t *p) {                // -1: it is gone
             }
             take(p, len + body);
         } else {
-            http(p, method, url);
+            http(p, method, url, p->in);
             p->in_len = 0;
         }
     }
@@ -743,12 +848,14 @@ int main(int argc, char **argv) {
     char line[200], s[600], state_new[210];
     const char *state_file = NULL;
     int line_len = 0, bye = 0, o;
-    while ((o = getopt(argc, argv, "c:s:p:r:f:v:")) != -1) {
+    while ((o = getopt(argc, argv, "c:s:p:r:f:v:a")) != -1) {
         if (o == 'c') {
             snprintf(code, sizeof(code), "%s", optarg);
         } else if (o == 's') {
             state_file = optarg;
             snprintf(state_new, sizeof(state_new), "%.200s.new", optarg);
+        } else if (o == 'a') {
+            sound = 1;
         } else if (o == 'v') {
             if (preview_open(optarg) < 0) {
                 perror(optarg);             // then there is none
@@ -802,8 +909,8 @@ int main(int argc, char **argv) {
     int64_t said_ms = 0;
     idle_ms = now_ms();
     while (!bye) {
-        struct pollfd f[8 + PEERS];
-        int who[8 + PEERS], n = 0, wait = 200, watching = watchers() + (preview != 0);
+        struct pollfd f[9 + PEERS];
+        int who[9 + PEERS], n = 0, wait = 200, watching = watchers() + (preview != 0);
         for (int i = 0; i < PEERS; i++) {
             watching += peers[i] != NULL && peers[i]->describe;
         }
@@ -817,6 +924,17 @@ int main(int argc, char **argv) {
             camera_off();
         } else if (!on) {
             trouble[0] = 0;
+        }
+        // The microphones are open while somebody hears them, and no longer
+        int ears = sound ? listeners() : 0;
+        if (sound_fd >= 0 && !ears) {
+            sound_off();
+            changed = 1;
+        } else if (ears && on && sound_fd < 0 && now >= sound_again_ms) {
+            sound_fd = sound_start(file != NULL);
+            if (sound_fd < 0) {
+                sound_again_ms = now + 2000;
+            }
         }
 #define LISTEN(what, ev, id) do { f[n].fd = (what); f[n].events = (ev); f[n].revents = 0; who[n++] = (id); } while (0)
         LISTEN(0, POLLIN, -1);
@@ -832,6 +950,9 @@ int main(int argc, char **argv) {
         } else if (on) {
             int64_t left = (file_next_us - now_us()) / 1000;
             wait = left < 0 ? 0 : left < wait ? (int)left + 1 : wait;
+        }
+        if (sound_fd >= 0) {
+            LISTEN(sound_fd, POLLIN, -6);
         }
         for (int i = 0; i < PEERS; i++) {
             if (peers[i] != NULL) {
@@ -885,6 +1006,7 @@ int main(int argc, char **argv) {
                 pictures = 1;
             }
         }
+        from_sound();
         if (changed || now_ms() - said_ms >= 1000) {
             tell_pages();
         }
@@ -929,6 +1051,7 @@ int main(int argc, char **argv) {
             }
         }
     }
+    sound_off();
     camera_off();
     return 0;
 }

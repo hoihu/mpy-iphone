@@ -9,49 +9,66 @@
 :root { --ink: #eef1f6; --dim: #98a3b5; --bar: rgba(16, 20, 28, .82); --line: rgba(255, 255, 255, .14); --live: #ff9f5a }
 * { box-sizing: border-box; margin: 0 }
 html, body { height: 100%; background: #07090d; color: var(--ink); font: 15px/1.4 system-ui, sans-serif; overflow: hidden }
-#stage { position: fixed; inset: 0; display: grid; place-items: center }
-video { display: block; background: #000; flex: none; transition: transform .25s, width .25s, height .25s }
+#stage { position: fixed; inset: 0; overflow: hidden }
+video { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: #000; transition: transform .25s, width .25s, height .25s }
 #say { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--dim); pointer-events: none }
-#say[hidden] { display: none }
+#say[hidden], #hint[hidden] { display: none }
+#hint { position: fixed; left: 50%; top: max(16px, env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px; background: var(--bar); border: 1px solid var(--line); border-radius: 12px }
 #bar { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; width: max-content; max-width: calc(100vw - 32px); padding: 6px; background: var(--bar); border: 1px solid var(--line); border-radius: 14px; transition: opacity .25s }
 .still #bar:not(:focus-within) { opacity: 0 }
 .still { cursor: none }
-button, select { font: inherit; color: inherit; background: transparent; border: 0; border-radius: 9px; min-height: 40px; padding: 0 12px; cursor: pointer }
-select option { color: #111; background: #fff }
-button:hover, select:hover { background: rgba(255, 255, 255, .1) }
+button { font: inherit; color: inherit; background: transparent; border: 0; border-radius: 9px; min-height: 40px; padding: 0 12px; cursor: pointer }
+button:hover { background: rgba(255, 255, 255, .1) }
 :focus-visible { outline: 2px solid var(--live); outline-offset: 1px }
-#live { display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
+#live { min-width: 86px; display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
 #live::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--dim) }
 #live.on { color: var(--ink) }
 #live.on::before { background: var(--live) }
+.icon { display: grid; place-items: center; width: 40px; padding: 0 }
+.pick { display: flex; background: rgba(255, 255, 255, .08); border-radius: 9px; padding: 3px }
+.pick button { min-height: 34px; padding: 0 10px; border-radius: 7px; color: var(--dim) }
+.pick button[aria-pressed=true] { background: var(--ink); color: #111 }
+svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+#mic[aria-pressed=true] { color: var(--live) }
+#mic[aria-pressed=true] .no, #mute.on .no, #mute:not(.on) .yes { display: none }
+button:disabled { color: var(--dim); opacity: .55; cursor: default; background: none }
+@media (max-width: 640px) { #live, .icon { order: 1 } }      /* what is chosen above, the icons below */
 @media (prefers-reduced-motion: reduce) { #bar, video { transition: none } }
 </style>
 <div id="stage"><video id="v" muted autoplay playsinline disableremoteplayback></video></div>
 <p id="say" role="status">Connecting…</p>
+<p id="hint" role="status" hidden></p>
 <div id="bar">
   <span id="live">off</span>
-  <button id="camera">Front camera</button>
-  <select id="quality" aria-label="Quality">
-    <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
-  </select>
-  <button id="turn">Turn</button>
-  <button id="photo">Photo</button>
-  <button id="full">Full screen</button>
+  <div class="pick" id="camera" role="group" aria-label="Camera">
+    <button value="rear">Back</button><button value="front">Front</button>
+  </div>
+  <div class="pick" id="quality" role="group" aria-label="Quality">
+    <button value="low">360p</button><button value="medium">720p</button><button value="high">1080p</button>
+  </div>
+  <button class="icon" id="turn" title="Turn the picture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.9 15.7A8.7 8.7 0 1 1 20 8.5M20 3.5v5h-5"/></svg></button>
+  <button class="icon" id="photo" title="Take a photo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5a2 2 0 0 1 2-2h2.5L9 4.5h6l1.5 2H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg></button>
+  <button class="icon" id="mic" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path class="no" d="M4 4l16 16"/></svg></button>
+  <button class="icon" id="mute" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="yes" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/><path class="no" d="M16 9.5l5 5M21 9.5l-5 5"/></svg></button>
+  <button class="icon" id="full" title="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
 </div>
 <script>
 const $ = id => document.getElementById(id), v = $('v')
 const Source = window.ManagedMediaSource || window.MediaSource
-let by = 0, at = 0, state = {}, run = 0, heard = 0
+let hear = false, by = 0, at = 0, state = {}, run = 0, heard = 0
 
+let hinted
+function hint(t) { $('hint').textContent = t; $('hint').hidden = false; clearTimeout(hinted); hinted = setTimeout(() => $('hint').hidden = true, 6000) }
 function say(t) { $('say').textContent = t; $('say').hidden = !t }
 
 // --- the stream: fetched as it comes, handed to the browser's own player
 async function play() {
+  v.muted = !hear
   const me = ++run, stop = new AbortController()
   let url
   try {
     if (!Source) throw Error('This browser cannot play the stream. Open the rtsp address in VLC instead.')
-    const r = await fetch('live.mp4', { signal: stop.signal, cache: 'no-store' })
+    const r = await fetch(hear ? 'live.mp4?page=2&sound' : 'live.mp4?page=2', { signal: stop.signal, cache: 'no-store' })
     if (!r.ok) throw Error((await r.text()).trim())
     const ms = new Source(), queue = []
     v.src = url = URL.createObjectURL(ms)
@@ -95,9 +112,10 @@ function follow(sb) {
   const b = sb.buffered
   if (!b.length) return
   const end = b.end(b.length - 1), late = end - v.currentTime
-  if (late > 1.2 || late < 0) v.currentTime = Math.max(b.start(b.length - 1), end - .08)
-  else v.playbackRate = late > .35 ? 1.12 : late > .18 ? 1.04 : 1
-  if (v.paused) v.play().catch(() => {})
+  if (late > 1.2 || late < 0) v.currentTime = Math.max(b.start(b.length - 1), end - (hear ? .25 : .08))
+  else if (!hear) v.playbackRate = late > .35 ? 1.12 : late > .18 ? 1.04 : 1
+  else if (late > .6 || late < .3) v.playbackRate = late > .6 ? 1.1 : 1      // seldom: Safari stumbles at each change
+  if (v.paused) v.play().catch(e => { if (e.name === 'NotAllowedError' && hear) { listenTo(false); hint('The browser did not allow the sound. Click the speaker once more.') } })
 }
 v.addEventListener('playing', () => say(''))
 document.addEventListener('visibilitychange', () => { if (!document.hidden && v.buffered.length) v.currentTime = Math.max(0, v.buffered.end(v.buffered.length - 1) - .08) })
@@ -111,7 +129,7 @@ function lay() {
   v.style.width = w * k + 'px'
   v.style.height = h * k + 'px'
   at += ((a - at) % 360 + 540) % 360 - 180      // the short way round
-  v.style.transform = `rotate(${at}deg)`
+  v.style.transform = `translate(-50%, -50%) rotate(${at}deg)`
 }
 addEventListener('resize', lay)
 v.addEventListener('resize', lay)
@@ -119,11 +137,15 @@ v.addEventListener('loadedmetadata', lay)
 
 // --- what the phone says, and is told
 function show(s) {
+  if (state.page && state.page !== s.page) return location.reload()     // the app was updated
   state = s
   $('live').className = s.on ? 'on' : ''
-  $('live').textContent = s.on ? `${s.size.split('x')[1]}p, ${Math.round(s.fps)} fps, ${(s.kbit / 1000).toFixed(1)} Mbit/s` : 'off'
-  $('camera').textContent = s.camera === 'rear' ? 'Front camera' : 'Rear camera'
-  if (document.activeElement !== $('quality')) $('quality').value = s.quality
+  $('live').textContent = s.on ? `${Math.round(s.fps)} fps` : 'off'
+  $('live').title = s.on ? `${s.size.replace('x', ' x ')}, ${(s.kbit / 1000).toFixed(1)} Mbit/s` : ''
+  for (const k of ['camera', 'quality']) for (const b of $(k).children) b.ariaPressed = b.value === s[k]
+  $('quality').lastElementChild.textContent = s.camera === 'front' ? '960p' : '1080p'
+  if (hear && !s.sound) listenTo(false)
+  ears()
   lay()
 }
 async function ask(path, how) { try { const r = await fetch(path, { cache: 'no-store', ...how }); if (r.ok) show(await r.json()) } catch {} }
@@ -135,8 +157,7 @@ function listen() {
   ear.onmessage = e => show(JSON.parse(e.data))
   ear.onerror = () => { $('live').className = ''; if (ear.readyState === 2) setTimeout(listen, 2000) }
 }
-$('camera').onclick = () => set('camera', state.camera === 'rear' ? 'front' : 'rear')
-$('quality').onchange = e => { set('quality', e.target.value); e.target.blur() }
+for (const k of ['camera', 'quality']) $(k).onclick = e => { const to = e.target.value; if (to && to !== state[k]) set(k, to) }
 $('turn').onclick = () => { by = (by + 90) % 360; lay() }
 $('full').onclick = () => document.fullscreenElement ? document.exitFullscreen()
   : document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : v.webkitEnterFullscreen?.()
@@ -151,6 +172,27 @@ $('photo').onclick = () => {
   l.download = `iphone-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.jpg`
   l.href = c.toDataURL('image/jpeg', .92)
   l.click()
+}
+// Two things: the phone's microphone, on or off for everybody, and whether
+// this page listens. Sound needs a click in every browser. The microphone
+// runs only while a page listens.
+function listenTo(on) { hear = on; ears(); play() }
+function ears() {
+  $('mic').ariaPressed = !!state.sound
+  $('mic').title = state.sound ? 'Microphone: on' : 'Microphone: off'
+  $('mute').disabled = !state.sound
+  $('mute').className = hear ? 'icon on' : 'icon'
+  $('mute').title = hear ? 'Mute' : 'Unmute'
+}
+$('mic').onclick = async () => {
+  const on = !state.sound
+  if (on) { v.muted = false; v.play().catch(() => {}) }     // inside the click: from here on the browser lets it
+  await set('sound', on ? 'on' : 'off')
+  if (on && state.sound) listenTo(true)
+}
+$('mute').onclick = () => {
+  if (!hear) { v.muted = false; v.play().catch(() => {}) }
+  listenTo(!hear)
 }
 let quiet
 function stir() { document.body.classList.remove('still'); clearTimeout(quiet); quiet = setTimeout(() => document.body.classList.add('still'), 3500) }

@@ -75,8 +75,9 @@ void preview_make(const uint8_t *frame, int width, int height, int stride, int r
     }
     made_us = now;
     int room_w = full ? FULL_W : PREVIEW_W, room_h = full ? FULL_H : PREVIEW_H;
-    // (on the whole screen the largest is a little soft: all of it would take twice as long)
-    int k = width >= 4 * room_h ? 4 : width >= 2 * room_h || width == WIDEST ? 2 : 1;
+    // (a quarter of 1920 is a little less than there is room for, and will do;
+    // on the whole screen the largest is a little soft: all of it would take twice as long)
+    int k = width * 9 >= 32 * room_h ? 4 : width >= 2 * room_h || width == WIDEST ? 2 : 1;
     nv12_frame_t f = { NULL, width / k, height / k, width / k, 1 };
     size_t need = (size_t)f.width * (size_t)f.height * 3;
     if (need > small_len) {

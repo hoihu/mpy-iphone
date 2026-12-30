@@ -10,8 +10,8 @@
 
 #include <stdint.h>
 
-#define PREVIEW_W 256           // the largest they get: beside the QR code,
-#define PREVIEW_H 456
+#define PREVIEW_W 304           // the largest they get: beside the QR code,
+#define PREVIEW_H 540
 #define FULL_W 750              // and on the whole screen
 #define FULL_H 1334
 #define PREVIEW_MS 60           // at least, from one picture to the next

@@ -6,6 +6,8 @@
 # display dark, and keeps the phone awake; the camera itself runs only while
 # somebody watches, or while this pane shows its picture. The address has a code in it, and who does not have the
 # address sees nothing. "New address" makes another and sends the viewers away.
+# Sound has a switch of its own, off at first, here and on the page; with it on,
+# the microphones run while a viewer listens, and the button is lit then.
 import json
 import os
 import struct
@@ -14,7 +16,7 @@ import time
 import appkit
 import bus
 import fbdev
-from . import qr
+from . import icons, qr
 
 W, H = appkit.W, appkit.H
 M = 32
@@ -32,18 +34,20 @@ FILE = "/data/var/webcam.json"
 HERE = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
 LETTERS = "abcdefghjkmnpqrstuvwxyz23456789"     # none that looks like another
 
-CAMERAS = (("rear", "Rear"), ("front", "Front"))
-QUALITIES = (("low", "Low"), ("medium", "Medium"), ("high", "High"))
+CAMERAS = (("rear", "Back"), ("front", "Front"))
+QUALITIES = {"rear": (("low", "360p"), ("medium", "720p"), ("high", "1080p")),      # as in src/main.c
+             "front": (("low", "360p"), ("medium", "720p"), ("high", "960p"))}
 
-POWER = (M, 116, W - 2 * M, 132)
-QR_Y, QR_SIZE = 280, 400
-VIEW = (W - M - 256, QR_Y, 256, 456)            # the camera's picture (src/preview.h)
+POWER = (M, 32, W - 2 * M, 124)
+VIEW = (W - M - 304, 180, 304, 540)             # the camera's picture (src/preview.h)
 VIEW_MS = 66
 HINT_MS = 2500                                  # on the whole screen: how to leave it
+QR_SIZE = 366
 LEFT = VIEW[0] - 16                             # what is beside it ends here
-LINE_Y = VIEW[1] + VIEW[3] + 20
-CAM_Y, QUAL_Y, NEW_Y = 940, 1050, 1160
-ROW_H = 84
+LINE_Y = VIEW[1] + VIEW[3] + 28
+ROW1, ROW2, ROW_H = 860, 960, 84
+HALF = W // 2 - M - 8                           # two things in a row
+RIGHT = W // 2 + 8
 CORNER = [20 - int((400 - (19.5 - i) ** 2) ** 0.5 + 0.5) for i in range(20)]     # what a round corner cuts off
 
 
@@ -74,6 +78,7 @@ class Server:
         self.since = time.ticks_ms()
         self.say("camera", conf["camera"])
         self.say("quality", conf["quality"])
+        self.say("sound", "on" if conf["sound"] else "off")
 
     def say(self, what, value=""):
         try:
@@ -137,6 +142,7 @@ class Main(appkit.App):
         self.conf = {
             "code": c.get("code") or new_code(),
             "camera": "front" if c.get("camera") == "front" else "rear",
+            "sound": c.get("sound") is True,
             "quality": c.get("quality") if c.get("quality") in ("low", "medium", "high") else "medium",
         }
         if c.get("code") != self.conf["code"]:
@@ -248,8 +254,9 @@ class Main(appkit.App):
             self.state = s
             # the page can change them too
             if s and time.ticks_diff(time.ticks_ms(), self.told) > 2500:
-                if (s["camera"], s["quality"]) != (self.conf["camera"], self.conf["quality"]):
-                    self.conf["camera"], self.conf["quality"] = s["camera"], s["quality"]
+                now = {k: s[k] for k in ("camera", "quality", "sound")}
+                if any(self.conf[k] != now[k] for k in now):
+                    self.conf.update(now)
                     self.save()
         self.dirty = self.draw() or self.dirty
 
@@ -268,11 +275,17 @@ class Main(appkit.App):
                 self.stop()
             else:
                 self.start()
-        elif CAM_Y <= y < CAM_Y + ROW_H:
-            self.choose("camera", CAMERAS, x)
-        elif QUAL_Y <= y < QUAL_Y + ROW_H:
-            self.choose("quality", QUALITIES, x)
-        elif NEW_Y <= y < NEW_Y + ROW_H:
+        elif ROW1 <= y < ROW1 + ROW_H and x < W // 2:
+            self.choose("camera", CAMERAS, x - M)
+        elif ROW1 <= y < ROW1 + ROW_H:
+            self.choose("quality", QUALITIES[self.conf["camera"]], x - RIGHT)
+        elif ROW2 <= y < ROW2 + ROW_H and x < W // 2:
+            self.conf["sound"] = not self.conf["sound"]
+            self.save()
+            if self.server:
+                self.told = time.ticks_ms()
+                self.server.say("sound", "on" if self.conf["sound"] else "off")
+        elif ROW2 <= y < ROW2 + ROW_H:
             self.conf["code"] = new_code()
             self.save()
             if self.server:
@@ -280,7 +293,7 @@ class Main(appkit.App):
         self.dirty = self.draw() or self.dirty
 
     def choose(self, what, options, x):
-        i = max(0, min(len(options) - 1, (x - M) * len(options) // (W - 2 * M)))
+        i = max(0, min(len(options) - 1, x * len(options) // HALF))
         self.conf[what] = options[i][0]
         self.save()
         if self.server:
@@ -315,18 +328,20 @@ class Main(appkit.App):
         on, s = self.server is not None, self.state
         viewers = s.get("viewers", 0)
         if not on:
-            words = ("Off", self.trouble or "Tap to stream the camera over Wi-Fi")
+            words = self.trouble or "The camera over Wi-Fi"
         elif s.get("trouble"):
-            words = ("On", s["trouble"][:1].upper() + s["trouble"][1:])
+            words = s["trouble"][:1].upper() + s["trouble"][1:]
         elif viewers:
-            words = ("Live", "%d watching, %d fps, %.1f Mbit/s" % (viewers, int(s["fps"] + 0.5), s["kbit"] / 1000))
+            words = "%d watching, %d fps, %.1f Mbit/s" % (viewers, int(s["fps"] + 0.5), s["kbit"] / 1000)
         else:
-            words = ("On", "Nobody is watching")
+            words = "Nobody is watching"
         changed = self.part("power", (words, on, bool(viewers)), self.draw_power)
         changed |= self.part("address", (on, self.ip, self.conf["code"], s.get("http"), s.get("rtsp")), self.draw_address)
         changed |= self.part("view", (on, bool(s.get("trouble"))), self.draw_no_view)
-        changed |= self.part("camera", self.conf["camera"], lambda v: self.draw_row(CAM_Y, CAMERAS, v))
-        changed |= self.part("quality", self.conf["quality"], lambda v: self.draw_row(QUAL_Y, QUALITIES, v))
+        c = self.conf
+        changed |= self.part("camera", c["camera"], lambda v: self.draw_choice(M, CAMERAS, v))
+        changed |= self.part("quality", (c["camera"], c["quality"]), lambda v: self.draw_choice(RIGHT, QUALITIES[v[0]], v[1]))
+        changed |= self.part("sound", (self.conf["sound"], self.conf["sound"] and s.get("mic") is True), self.draw_sound)
         changed |= self.part("new", True, self.draw_new)
         return changed
 
@@ -348,41 +363,36 @@ class Main(appkit.App):
 
     def frame(self):
         self.fb.fill(BG)
-        self.fb.text("Webcam", M, 32, FG, 1, None, "sans_lg")
 
     def draw_power(self, v):
-        (head, line), on, live = v
+        line, on, live = v
         fb = self.fb
         x, y, w, h = POWER
         body = LIVE if live else CARD
         self.box(x, y, w, h, body, LIVE if on else EDGE)
-        fb.text(head, x + 28, y + 18, INK if live else FG, 1, None, "sans_lg")
-        fb.text(line, x + 28, y + 80, INK if live else DIM, 1, None, "sans")
-        sw, sh = 96, 52                 # the switch
-        sx, sy = x + w - sw - 28, y + 22
-        fb.rrect(sx, sy, sw, sh, sh // 2, INK if live else LIVE if on else EDGE)
-        d = sh - 12
-        fb.rrect(sx + sw - d - 6 if on else sx + 6, sy + 6, d, d, d // 2, LIVE if live else INK if on else DIM)
+        fb.text("Webcam", x + 28, y + 16, INK if live else FG, 1, None, "sans_lg")
+        fb.text(line, x + 28, y + 74, INK if live else DIM, 1, None, "sans")
+        self.switch(x + w - 96 - 28, y + 20, 96, 52, on, live)
 
     def draw_address(self, v):
         on, ip = v[:2]
         fb = self.fb
-        fb.rect(0, QR_Y, VIEW[0], CAM_Y - QR_Y - 10, BG)
-        fb.rect(0, LINE_Y, W, CAM_Y - LINE_Y - 10, BG)
+        fb.rect(0, VIEW[1], VIEW[0], VIEW[3], BG)
+        fb.rect(0, VIEW[1] + VIEW[3], W, ROW1 - VIEW[1] - VIEW[3] - 8, BG)
         if not on:
-            fb.rect(VIEW[0], QR_Y, W - VIEW[0], VIEW[3], BG)
-            self.centred("Shows on any browser in the same Wi-Fi.", 440, DIM)
-            self.centred("Only people with the address can watch.", 484, DIM)
+            fb.rect(VIEW[0], VIEW[1], W - VIEW[0], VIEW[3], BG)
+            self.centred("Shows on any browser in the same Wi-Fi.", 410, DIM)
+            self.centred("Only people with the address can watch.", 454, DIM)
             return
         if not ip:
-            self.centred("No Wi-Fi", 440, FG, "sans_lg", (M + LEFT) // 2)
-            self.centred("The address comes", 510, DIM, "sans", (M + LEFT) // 2)
-            self.centred("with the connection.", 550, DIM, "sans", (M + LEFT) // 2)
+            self.centred("No Wi-Fi", 390, FG, "sans_lg", (M + LEFT) // 2)
+            self.centred("The address comes", 460, DIM, "sans", (M + LEFT) // 2)
+            self.centred("with the connection.", 500, DIM, "sans", (M + LEFT) // 2)
             return
         rows = qr.make(self.address())
         k = QR_SIZE // (len(rows) + 8)
         size = k * (len(rows) + 8)
-        x0, y0 = M, VIEW[1] + (VIEW[3] - size) // 2
+        x0, y0 = (M + LEFT - size) // 2, VIEW[1] + (VIEW[3] - size) // 2
         fb.rrect(x0, y0, size, size, 20, 0xFFFFFF)
         for j, row in enumerate(rows):
             i = 0
@@ -393,10 +403,11 @@ class Main(appkit.App):
                 if n > i:
                     fb.rect(x0 + (i + 4) * k, y0 + (j + 4) * k, (n - i) * k, k, 0x000000)
                 i = n + 1
-        y = LINE_Y
-        self.centred(self.address(), y, FG)
-        self.centred("For VLC, OBS or Home Assistant:", y + 64, DIM)
-        self.centred(self.address("rtsp"), y + 104, DIM)
+        for y, icon, text, color in ((LINE_Y, "globe", self.address(), FG), (LINE_Y + 44, "play", self.address("rtsp"), DIM)):
+            w, th = fb.measure(text, "sans")
+            x = (W - w - 44) // 2
+            icons.draw(fb, icon, x, y + th // 2 - 15, 30, color)
+            fb.text(text, x + 44, y, color, 1, None, "sans")
 
     def draw_no_view(self, v):
         if v[0]:
@@ -428,17 +439,31 @@ class Main(appkit.App):
             fb.rrect((W - w) // 2 - 28, H - 150, w + 56, 64, 32, CARD)
             self.centred("Tap to go back", H - 150 + (64 - th) // 2, FG)
 
-    def draw_row(self, y, options, chosen):
-        w = W - 2 * M
-        self.box(M, y, w, ROW_H, CARD)
+    def draw_choice(self, x, options, chosen):
+        self.box(x, ROW1, HALF, ROW_H, CARD)
         for i, (name, title) in enumerate(options):
-            x0, x1 = M + w * i // len(options), M + w * (i + 1) // len(options)
+            x0, x1 = x + HALF * i // len(options), x + HALF * (i + 1) // len(options)
             if name == chosen:
-                self.fb.rrect(x0 + 8, y + 8, x1 - x0 - 16, ROW_H - 16, 18, FG)
+                self.fb.rrect(x0 + 8, ROW1 + 8, x1 - x0 - 16, ROW_H - 16, 18, FG)
             tw, th = self.fb.measure(title, "sans")
-            self.fb.text(title, (x0 + x1 - tw) // 2, y + (ROW_H - th) // 2, INK if name == chosen else DIM, 1, None, "sans")
+            self.fb.text(title, (x0 + x1 - tw) // 2, ROW1 + (ROW_H - th) // 2, INK if name == chosen else DIM, 1, None, "sans")
 
     def draw_new(self, _):
-        self.box(M, NEW_Y, W - 2 * M, ROW_H, BG)
-        _, th = self.fb.measure("N", "sans")
-        self.centred("New address", NEW_Y + (ROW_H - th) // 2, DIM)
+        fb = self.fb
+        self.box(RIGHT, ROW2, HALF, ROW_H, CARD)
+        w, th = fb.measure("New address", "sans")
+        x = RIGHT + (HALF - w - 48) // 2
+        icons.draw(fb, "again", x, ROW2 + ROW_H // 2 - 17, 34, FG)
+        fb.text("New address", x + 48, ROW2 + (ROW_H - th) // 2, FG, 1, None, "sans")
+
+    def draw_sound(self, v):
+        on, heard = v
+        self.box(M, ROW2, HALF, ROW_H, LIVE if heard else CARD, LIVE if on else EDGE)
+        icons.draw(self.fb, "mic" if on else "mic off", M + 28, ROW2 + ROW_H // 2 - 22, 44, INK if heard else LIVE if on else FG)
+        self.switch(M + HALF - 28 - 74, ROW2 + (ROW_H - 40) // 2, 74, 40, on, heard)
+
+    def switch(self, x, y, w, h, on, live):
+        """`live`: on the bright card of something that is going on."""
+        self.fb.rrect(x, y, w, h, h // 2, INK if live else LIVE if on else EDGE)
+        d = h - 12
+        self.fb.rrect(x + w - d - 6 if on else x + 6, y + 6, d, d, d // 2, LIVE if live else INK if on else DIM)
