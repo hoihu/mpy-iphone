@@ -139,7 +139,8 @@ def on_battery(self, b):
 |---|---|
 | `time` | `time.localtime()`, every second |
 | `battery` | dict: `capacity` in percent, `charger`, ... (`sysinfo.battery()`) |
-| `gps` | dict: the GPS receiver's state and position; None without it |
+| `place` | dict, 10 times a second: `speed` in m/s, `course`, `lat`, `lon`, `accuracy`, `state`, ... (`system/place.py`) |
+| `gps` | dict: the GPS receiver's state and position, once a second; None without it |
 | `wifi` | dict: `state`, `ip`, ... (`sysinfo.wifi()`) |
 | `cell` | dict: SIM, operator, signal |
 | `light` | the light around the phone, in lux |
@@ -157,7 +158,11 @@ def on_battery(self, b):
   for quick turns, `heading` for a compass. It carries every reading of the
   gyroscope since the last message in `samples`. A game that has to react
   within less than 33 ms opens `motion.Stream` instead (`system/motion.py`).
-- `side`, `motion` and messages in the dark need `"api": 3`.
+- `place` is for what moves: GPS and motion sensors together, so it follows at
+  once and goes on for some seconds in a tunnel. It keeps all of them running;
+  who only wants to know where the phone is takes `gps`. A speed of None means
+  not known, which is not the same as 0.
+- `side`, `motion` and messages in the dark need `"api": 3`, `place` needs 4.
 - In the simulator, `pub side "left"` in the script plays the sensor.
 
 ## When the system changes

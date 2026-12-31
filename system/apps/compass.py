@@ -1,7 +1,11 @@
-# The Compass pane: a compass rose, the phone's own attitude as a small 3D
-# model, and the gyroscope as bars and as a running graph.
+# The Compass pane: a compass rose, the speed, the phone's own attitude as a
+# small 3D model, and the gyroscope as bars and as a running graph.
 #
-# All of it comes from the topic "motion" (posture.py), which finds the phone's
+# The speed is the topic "place" (place.py): the GPS and the motion sensors
+# together. The green mark on the rose is where the phone moves to, which need not
+# be where it points. A tap on the speed changes the unit, or switches the GPS on.
+#
+# All else comes from the topic "motion" (posture.py), which finds the phone's
 # own magnets while it is turned; until it has, the rose shows how to turn it. A
 # tap on the rose forgets them and starts again.
 APP = {"title": "Compass", "color": 0xFF5A5F}
@@ -26,25 +30,29 @@ import appkit
 import fbdev
 import motion
 import posture
+import settings
+import switches
 from ui import W, H, MARGIN, BG_TOP, BG_BOT, CARD, CARD_HI, LINE, FG, DIM, MUTED, ACCENT, GOOD, WARN, BAD, mix
 
 RED = 0xFF4B55          # north, and the x axis
 AXES = (("Tilt", RED), ("Roll", GOOD), ("Turn", ACCENT))
 
-CX, CY, R = W // 2, 408, 292      # the rose
+CX, CY, R = W // 2, 366, 250      # the rose
 FACE = 0x0B1426                   # its colour
-HUB = 174                         # radius of the disc with the number
+HUB = 158                         # radius of the disc with the number
 DIAL = (CX - R - 34, CY - R - 34, 2 * R + 68, 2 * R + 68)      # with the glow at north
 POINTS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
-CARDS_Y, CARDS_H = 734, 256
+SPEED_Y, SPEED_H = 656, 148
+CARDS_Y, CARDS_H = 820, 256
 HALF = (W - 2 * MARGIN - 16) // 2
 X2 = MARGIN + HALF + 16
 MODEL = (MARGIN + 116, CARDS_Y + 148)      # where the small phone turns
 SIZE = 162                                  # pixels for 150 mm
-GRAPH_Y, GRAPH_H = CARDS_Y + CARDS_H + 16, 250
+GRAPH_Y, GRAPH_H = CARDS_Y + CARDS_H + 16, 206
 PLOT = (MARGIN + 20, GRAPH_Y + 52, W - 2 * MARGIN - 40, GRAPH_H - 72)
 SAMPLES = 162           # of the graph: 3 s at 50 a second, 4 pixels each
+UNITS = {"km/h": 3.6, "mph": 2.23694, "kn": 1.94384}      # of one metre per second
 SCALES = (30, 60, 125, 250, 500, 1000, 2000)
 
 _RAD = math.pi / 180
@@ -172,23 +180,35 @@ class Main(appkit.App):
         self.rates = [0.0, 0.0, 0.0]
         self.scale = SCALES[0]
         self.pill = None
+        self.place = None       # what the topic "place" said last
+        self.speed = None       # the speed as shown, m/s: a little calmer
+        self.speed_t = 0
+        self.said = None        # the speed's card as it was drawn last
         self.static = fbdev.FB(None, W, H)
         self._draw_static(self.static)
         self.fb.blit(self.static, 0, 0)
         self._draw()
         self.subscribe("motion", self.on_motion)
+        self.subscribe("place", self.on_place)
+        self.subscribe("setting/net.speed", self.on_unit)
 
     def close(self):
         self.static = None
 
     def leave(self):
-        self.m = None
+        self.m = self.place = self.speed = None
 
     def preview(self):
         pass                    # the picture of last time: no sensors for a peek
 
     def on_tap(self, x, y):
-        if self.m and x is not None and (x - CX) ** 2 + (y - CY) ** 2 < R * R:
+        if x is not None and SPEED_Y <= y < SPEED_Y + SPEED_H:
+            if self.place and self.place["state"] == "off":
+                switches.set("gps", True)
+            else:
+                units = list(UNITS)
+                settings.set("net.speed", units[(units.index(settings.get("net.speed")) + 1) % len(units)])
+        elif self.m and x is not None and (x - CX) ** 2 + (y - CY) ** 2 < R * R:
             posture.relearn()
 
     def on_motion(self, m):
@@ -200,6 +220,21 @@ class Main(appkit.App):
                 self.trace = self.trace[-SAMPLES:]
             for i in range(3):
                 self.rates[i] += 0.4 * (m["rate"][i] - self.rates[i])
+        self.fresh = True
+
+    def on_place(self, p):
+        self.place = p
+        v = p["speed"] if p else None
+        now = time.ticks_ms()
+        if v is None or self.speed is None or v == 0:
+            self.speed = v
+        else:
+            self.speed += min(1.0, time.ticks_diff(now, self.speed_t) / 500) * (v - self.speed)
+        self.speed_t = now
+        self.fresh = True
+
+    def on_unit(self, unit):
+        self.said = None
         self.fresh = True
 
     def tick(self):
@@ -221,6 +256,7 @@ class Main(appkit.App):
         fb.disc(CX, CY, R, FACE)
         fb.ring(CX, CY, HUB + 2, 2, 0x1D2C4A)
         fb.disc(CX, CY, HUB, 0x0E1930)
+        _card(fb, MARGIN, SPEED_Y, W - 2 * MARGIN, SPEED_H, "SPEED", GOOD)
         _card(fb, MARGIN, CARDS_Y, HALF, CARDS_H, "ATTITUDE", 0xA78BFA)
         fb.glow(MODEL[0], MODEL[1], 98, 0x2A2360, 130)
         _card(fb, X2, CARDS_Y, HALF, CARDS_H, "GYROSCOPE", WARN)
@@ -240,6 +276,7 @@ class Main(appkit.App):
     def _draw(self):
         self._draw_pill()
         self._draw_dial()
+        self._draw_speed()
         self._draw_attitude()
         self._draw_rates()
         self._draw_graph()
@@ -276,6 +313,13 @@ class Main(appkit.App):
         heading = m["heading"] if m else None
         known = heading is not None and m["state"] == "ok"
         self._draw_rose(heading or 0.0, 255 if known else 70)
+        p = self.place
+        if known and p and p["course"] is not None:         # where it moves to
+            a = (p["course"] - heading) * _RAD
+            s, c = math.sin(a), -math.cos(a)
+            x, y = CX + (R + 17) * s, CY + (R + 17) * c
+            fb.disc(x, y, 14, BG_TOP)
+            fb.disc(x, y, 10, GOOD)
         # the mark at the top: where the phone points
         color = FG if known else MUTED
         fb.tri(CX - 15, CY - R - 20, CX + 15, CY - R - 20, CX, CY - R + 8, BG_TOP)
@@ -292,9 +336,62 @@ class Main(appkit.App):
             deg = int(heading + 0.5) % 360
             text = "%d" % deg
             tw, _ = fb.measure(text, "clock")
-            fb.text(text, CX - tw // 2, CY - 112, color, 1, None, "clock")
-            _soft_ring(fb, CX + tw // 2 + 10, CY - 66, 9, 3.5, color)
+            fb.text(text, CX - tw // 2 - 10, CY - 112, color, 1, None, "clock")
+            _soft_ring(fb, CX + tw // 2, CY - 66, 9, 3.5, color)
             self._center(POINTS[int(heading / 45 + 0.5) % 8], CY + 58, RED if known else MUTED, "sans_lg")
+
+    def _draw_speed(self):
+        p = self.place
+        state = p["state"] if p else "none"
+        unit = settings.get("net.speed")
+        v, number = self.speed, None
+        if v is not None:
+            v *= UNITS[unit]
+            number = "0" if v < 0.05 else "%.1f" % v if v < 9.95 else "%d" % round(v)
+        if state == "fix":
+            about, color = "GPS, within %d m" % round(p["accuracy"]), DIM
+            if number is None:
+                about = "Measuring..."
+        elif state == "guess":
+            about, color = "No GPS, estimated", WARN
+        elif state == "searching":
+            about, color = "Looking for satellites", WARN
+            if p["sats"]:
+                about = "%d satellite%s so far" % (p["sats"], "" if p["sats"] == 1 else "s")
+        elif state == "off":
+            about, color = "GPS is off. Tap to switch it on", DIM
+        else:
+            about, color = "No GPS" if p else "", MUTED
+        where = ""
+        if p and p["lat"] is not None:
+            where = "%.4f %s %.4f %s" % (abs(p["lat"]), "N" if p["lat"] >= 0 else "S", abs(p["lon"]), "E" if p["lon"] >= 0 else "W")
+        elif state == "searching":
+            where = "Best outside, or at a window"
+        now = time.ticks_ms()
+        said = number, unit, about, where
+        # (four times a second is as fast as one reads a number)
+        if said == self.said or (self.said and number and self.said[0] and time.ticks_diff(now, self.said_t) < 250):
+            return
+        self.said, self.said_t = said, now
+        fb = self.fb
+        self._back(MARGIN + 2, SPEED_Y + 46, W - 2 * MARGIN - 4, SPEED_H - 48)
+        self._back(MARGIN + 160, SPEED_Y + 4, W - 2 * MARGIN - 184, 44)
+        fb.text(about, MARGIN + 20, SPEED_Y + 58, color, 1, None, "sans")
+        fb.text(where, MARGIN + 20, SPEED_Y + 98, MUTED if not (p and p["lat"]) else DIM, 1, None, "mono")
+        if state in ("off", "none"):
+            return
+        right = W - MARGIN - 24
+        tw, _ = fb.measure(unit, "sans")
+        fb.text(unit, right - tw, SPEED_Y + 92, DIM, 1, None, "sans")
+        right -= tw + 14
+        if number is None:
+            for i in (0, 1):
+                fb.rrect(right - 34 - i * 46, SPEED_Y + 82, 32, 8, 4, MUTED)
+            return
+        tw, _ = fb.measure(number, "clock")
+        fb.text(number, right - tw, SPEED_Y - 13, FG if state == "fix" else WARN, 1, None, "clock")
+
+    said_t = 0
 
     def _center(self, text, y, color, font):
         tw, _ = self.fb.measure(text, font)

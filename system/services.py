@@ -4,13 +4,14 @@
 #   time      time.localtime(), on the second                1 s
 #   battery   sysinfo.battery()                              10 s
 #   wifi      sysinfo.wifi()                                 3 s
-#   gps       the GPS daemon's state (/run/gps.json)         2 s
+#   gps       the GPS daemon's state (/run/gps.json)         0.25 s
 #   cell      sysinfo.cell(): SIM, operator, signal          2 s
 #   system    sysinfo.system(): uptime, load, memory         3 s
 #   storage   sysinfo.storage(): /data mounted, size, free   5 s
 #   light     ambient light in lux, or None                  3 s
 #   side      which side of the phone points up              0.1 s
 #   motion    how it is held and turned (posture.py)         33 ms
+#   place     where it is and how fast it moves (place.py)   0.1 s
 #
 # A service works only while its topic has a subscriber (bus.demand): nobody
 # looking at the battery level, nobody reading it. The same switches hardware:
@@ -191,7 +192,7 @@ def setup():
     add("time", 1000, time.localtime, align=True)
     add("battery", 10000, sysinfo.battery)
     add("wifi", 3000, lambda: sysinfo.wifi(time.time()))
-    add("gps", 2000, sysinfo.gps, start=lambda: _gps_cmd("start"), stop=lambda: _gps_cmd("stop"),
+    add("gps", 250, sysinfo.gps, start=lambda: _gps_cmd("start"), stop=lambda: _gps_cmd("stop"),
         linger=LINGER_GPS * 1000)
     _cell_off()                 # one left behind by a crash
     add("cell", 2000, lambda: sysinfo.cell(time.time()), start=_cell_on, stop=_cell_off)
@@ -200,3 +201,5 @@ def setup():
     add("light", 3000, _lux)
     import posture
     posture.setup()
+    import place
+    place.setup()

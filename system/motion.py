@@ -460,6 +460,11 @@ class Fusion:
             return "learning"
         return "disturbed" if self._off > 0.9 else "ok"
 
+    @property
+    def rest(self):
+        """What is taken off the gyroscope's readings."""
+        return self.bias or self._guess
+
     def relearn(self):
         """Forget the phone's magnets and find them again."""
         self.offset = self.field = self.dip = self.strength = self.heading = None
@@ -532,7 +537,7 @@ class Fusion:
             if all(r[2][i] - r[1][i] < 0.8 and abs(r[3][i]) < 8 * r[0] for i in range(3)):
                 self.bias = self._still = [v / r[0] for v in r[3]]
             self._rest = None
-        b = self.bias or self._guess
+        b = self.rest
         self.rate = w = (g[0] - b[0], g[1] - b[1], g[2] - b[2])
         dt = 0 if self._t is None else min(0.1, (t - self._t) / 1e6)
         self._t = t
@@ -638,6 +643,7 @@ class Orientation(Fusion):
         self.file = file
         self.hz = hz
         self.streams = []
+        self.pushes = []            # the accelerometer's samples of the last update
         try:
             with open(file) as f:
                 d = json.load(f)
@@ -669,8 +675,9 @@ class Orientation(Fusion):
         if not self.streams:
             return []
         rows = self.streams[0].read(wait)
-        self.feed(self.streams[1].read(), rows, self.streams[2].read() if len(self.streams) > 2 else ())
-        b = self.bias or (0, 0, 0)
+        self.pushes = self.streams[1].read()
+        self.feed(self.pushes, rows, self.streams[2].read() if len(self.streams) > 2 else ())
+        b = self.rest
         return [(t, x - b[0], y - b[1], z - b[2]) for t, x, y, z in rows]
 
     def close(self):

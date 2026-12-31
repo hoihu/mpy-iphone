@@ -2,7 +2,9 @@
 # service (MDM9625M / Mav10 exposes PDS, not LOC) and keeps /run/gps.json up to
 # date for the app:
 #   {"state": ..., "fix": bool, "lat":, "lon":, "alt":, "acc":, "speed":,
-#    "sats_seen":, "sats_used":, "utc":, "updated": unix time}
+#    "course":, "speed_acc":, "sats_seen":, "sats_used":, "utc": (nmea.py),
+#    "t": when all of that was true, by time.ticks_us(), the clock of the
+#    motion sensors, "updated": unix time}
 #
 # As the one reader of the modem's QMI device it also asks for the cellular
 # state (cell.py) while /run/cell.on exists, and keeps /run/cell.json.
@@ -14,6 +16,7 @@ import sys
 import time
 
 import cell
+import nmea
 from qmi import PDS, Qmi, QmiError
 
 DEV = sys.argv[1] if len(sys.argv) > 1 else "/dev/cdc-wdm0"
@@ -32,9 +35,10 @@ PDS_EVENT_REPORT_IND = 0x0001
 PDS_SET_GPS_SERVICE_STATE = 0x0021
 PDS_SET_AUTO_TRACKING_STATE = 0x0031
 
-state = {"state": "starting", "fix": False, "lat": None, "lon": None, "alt": None, "acc": None,
-         "speed": None, "sats_seen": None, "sats_used": None, "utc": None, "updated": None}
-gsv_counts = {}  # constellation talker (GP, GL, ...) -> satellites in view
+LATE_US = 250000        # from a fix to its message, about
+
+state = dict(nmea.NONE, state="starting", t=None, updated=None)
+epoch = nmea.Epoch()
 tracking = False
 
 
@@ -48,47 +52,26 @@ def save(**kw):
 
 
 def clear_fix(new_state):
-    gsv_counts.clear()
-    save(state=new_state, fix=False, lat=None, lon=None, alt=None, acc=None,
-         speed=None, sats_seen=None, sats_used=None, utc=None)
+    global epoch
+    epoch = nmea.Epoch()
+    save(state=new_state, t=None, **nmea.NONE)
 
 
 def log(*a):
     print(*a)
 
 
-def nmea_coord(value, hemi):
-    if not value:
-        return None
-    dot = value.index(".")
-    deg = float(value[:dot - 2])
-    minutes = float(value[dot - 2:])
-    c = deg + minutes / 60
-    return -c if hemi in ("S", "W") else c
-
-
 def on_nmea(sentence):
-    # $GPGGA,hhmmss.ss,lat,N,lon,E,fix,sats,hdop,alt,M,...
-    # $GPGSV / $GLGSV,total_msgs,msg_num,sats_in_view,...
-    # $GPRMC,hhmmss.ss,status,lat,N,lon,E,speed_knots,course,ddmmyy,...
-    parts = sentence.split("*")[0].split(",")
-    if len(parts[0]) < 6:
+    """One dict a second, all of the same moment (nmea.py)."""
+    now = time.ticks_us()
+    n = epoch.feed(sentence)
+    if n is None:
         return
-    talker, kind = parts[0][1:3], parts[0][3:]
-    if kind == "GGA" and len(parts) > 9:
-        fixq = int(parts[6] or 0)
-        upd = {"sats_used": int(parts[7] or 0), "fix": fixq > 0}
-        if fixq > 0 and parts[2] and parts[4]:
-            upd.update(lat=nmea_coord(parts[2], parts[3]), lon=nmea_coord(parts[4], parts[5]),
-                       alt=float(parts[9]) if parts[9] else None, state="fix")
-        else:
-            upd["state"] = "searching"
-        save(**upd)
-    elif kind == "GSV" and len(parts) > 3 and parts[2] == "1":
-        gsv_counts[talker] = int(parts[3] or 0)
-        save(sats_seen=sum(gsv_counts.values()))
-    elif kind == "RMC" and len(parts) > 7 and parts[2] == "A" and parts[7]:
-        save(speed=float(parts[7]) * 0.514444)
+    if n["fix"] and not state["fix"]:
+        log("fix, told %s after %s UTC" % (time.time() % 86400, n["utc"]))
+    if n["sats_seen"] is None and n["fix"]:
+        n["sats_seen"] = state["sats_seen"]
+    save(state="fix" if n["fix"] else "searching", t=now - LATE_US, **n)
 
 
 def set_tracking(q, cid, enable):

@@ -113,7 +113,7 @@ What the wrappers add of their own, in C, with no Linux library underneath:
 | Haptic motor (DRV2604) | chip registers written from Python over the kernel's I2C bus (`/dev/i2c-1`), plus an enable line | `haptic.py` |
 | Display panel sleep, DSI link | SoC registers written through `/dev/mem` | `phone-sleep` |
 | Modem firmware load | Qualcomm's Sahara protocol in MicroPython over the USB serial port, with the firmware fetched from Apple and signed by Apple's TSS | `modem/sahara.py`, `fetch_fw.py`, `tss.py`, `personalize.py` |
-| GPS | QMI client and position daemon in MicroPython over `/dev/cdc-wdm0` | `modem/qmi.py`, `modem/gpsd.py`, `gps.py` |
+| GPS | QMI client and position daemon in MicroPython over `/dev/cdc-wdm0` | `modem/qmi.py`, `modem/gpsd.py`, `modem/nmea.py`, `gps.py` |
 
 - The GPIO lines and the modem's two USB devices are still Linux's
   (`gpiochip`, `ttyUSB`, `cdc-wdm`); what is ours is everything the chip
@@ -300,6 +300,7 @@ A shell and its apps. `main.py` only starts the shell.
 | `keyboard.py` | The keyboard on the screen, for any app |
 | `services.py` | Time, battery, Wi-Fi, GPS, system, storage, light: published on the bus |
 | `posture.py` | How the phone is held, for every app at once: the topics `side` and `motion` |
+| `place.py` | Where it is and how fast it moves, GPS and motion sensors together: the topic `place` |
 | `apps/*.py` | The apps, one module each, loaded when first shown |
 | `look.py` | The home screen's picture and what goes with it: colours, the light of the hour, glass, small pictures |
 | `letters.py` | Lettering in several faces and sizes, umlauts included (`fonts/`, made by `tools/letters/make.py`) |
@@ -351,9 +352,11 @@ The apps:
 - **Sound** (`sound`): synth pads, chord, melody, waveform scope;
   microphone levels, background recording to `/data/var/recordings`,
   playback.
-- **Compass** (`compass`): a compass rose, the phone's attitude as a small 3D
-  model that stands as the phone does, seen from the south with north marked,
-  and the gyroscope as bars and a graph of the last three seconds. The
+- **Compass** (`compass`): a compass rose, the speed, the phone's attitude as a
+  small 3D model that stands as the phone does, seen from the south with north
+  marked, and the gyroscope as bars and a graph of the last three seconds. The
+  green mark on the rose is where the phone moves to; a tap on the speed changes
+  the unit (km/h, mph, knots). The
   first time it asks to be turned every way, to find the phone's own magnets;
   a tap on the rose starts that over. The pill says how strong the field is
   (the earth's: 25 to 65 uT), or that a magnet is near.
@@ -505,6 +508,7 @@ value, so an app loaded late knows at once where things stand.
 | `light` | lux | service |
 | `side` | the side of the phone that points up: `"top"`, `"right"`, `"bottom"`, `"left"` | service (`posture.py`) |
 | `motion` | where up is, heading, turn rate, attitude, 30 times a second | service (`posture.py`) |
+| `place` | speed, course and position, from the GPS and the motion sensors together, 10 times a second | service (`place.py`) |
 | `heat` | the chip's temperature, the clock's limit, whether it is throttled | service (`heat.py`) |
 | `volume` | 0.0 to 1.0 | shell (Volume buttons) |
 | `mute` | the switch's key state | shell |
@@ -613,6 +617,7 @@ tools/test-pages.sh        # check how fbdev brings frames to the glass, on a ma
 tools/test-phones.sh       # check the list of phones and the claims, on made-up phones
 tools/test-provision.sh    # try provision.sh on a made-up phone (Mac with podman)
 tools/test-motion.sh       # check the motion sensors' library and topics, on made-up sensors
+tools/test-place.sh        # check speed and position (GPS and motion sensors), on made-up trips
 tools/wifi.sh SSID_FILE PASSWORD_FILE
 tools/sleep-current.sh     # battery current asleep (unplug, wait, Home)
 tools/heat.sh [2h]         # the temperature log: how hot each app makes the chip

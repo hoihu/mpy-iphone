@@ -11,6 +11,8 @@
 #       q         the whole attitude: motion.to_world(q, v), motion.to_phone(q, v)
 #       samples   every reading of the gyroscope since the last message, 50 a
 #                 second, its error taken off: [(t_us, x, y, z), ...]
+#       accel     and of the accelerometer, in g, as it is
+#       rest      what the gyroscope reads at rest, as taken off
 #       progress, strength, field    of the compass, see motion.Orientation
 #
 #   self.subscribe("side", self.on_side)
@@ -53,6 +55,7 @@ class Posture:
         self.again = 0
         self.side = None        # kept when nobody listens: the best guess at the start
         self.samples = []
+        self.accel = []
         self.there = True       # there are sensors
 
     def start(self, topic):
@@ -66,6 +69,7 @@ class Posture:
     def stop(self, topic):
         self.wants.discard(topic)
         self.samples = []
+        self.accel = []
         if not self.wants:
             self.close()
         elif self.o:
@@ -107,6 +111,7 @@ class Posture:
                 rows = self.o.update()
                 if "motion" in self.wants:
                     self.samples += rows
+                    self.accel += self.o.pushes
                 return self.o
             except OSError as e:
                 print("motion:", e)
@@ -116,6 +121,8 @@ class Posture:
         self.f.feed([(t,) + a] if a else (), [(t,) + g] if g else ())
         if g and "motion" in self.wants:
             self.samples.append((t,) + self.f.rate)
+            if a:
+                self.accel.append((t,) + a)
         return self.f
 
     def read_side(self):
@@ -129,12 +136,13 @@ class Posture:
     def read_motion(self):
         f = self.take()
         samples, self.samples = self.samples, []
+        accel, self.accel = self.accel, []
         if not self.there:
             return None
         if not f.up:
             return services.SAME                # the first reading is on its way
         return {"up": f.up, "rate": f.rate, "heading": f.heading, "state": f.state, "q": f.q, "samples": samples,
-                "progress": f.progress, "strength": f.strength, "field": f.field}
+                "accel": accel, "rest": f.rest, "progress": f.progress, "strength": f.strength, "field": f.field}
 
     def relearn(self):
         """Forget the phone's own magnets and find them again."""

@@ -28,7 +28,7 @@ import json
 import os
 import sys
 
-API = 3                     # what this system offers (appkit, gamekit, soundtrack, music)
+API = 4                     # what this system offers (appkit, gamekit, soundtrack, music)
 OLDEST = 1                  # ... and the oldest it still serves
 DIR = os.getenv("MPY_APPS") or "/data/apps"      # the simulator has its own
 
