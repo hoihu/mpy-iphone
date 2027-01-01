@@ -35,6 +35,16 @@ int mesh_id(const char *name) {
     return nmesh++;
 }
 
+int mesh_new(const char *name, const Vtx *v, int nv, const uint32_t *ix, int ni, int set) {
+    Mesh *m = &mesh[nmesh];
+    snprintf(m->name, sizeof m->name, "%s", name);
+    m->nv = nv; m->n = ni; m->set = set;
+    m->vb = r_vbuf(v, (size_t)nv * sizeof(Vtx));
+    m->ib = r_vbuf(ix, (size_t)ni * 4);
+    return nmesh++;
+}
+void mesh_set(int id, int set) { mesh[id].set = set; }
+
 static const char *PNAME[PK_N] = {"column", "cat", "obelisk", "sarco", "jackal", "vase1", "vase3", "urn", "pot", "chest", "bowl",
                                   "rubble", "lion", "torch", "brazier", "pedestal", NULL, "plate", NULL, "skull",
                                   "bigcol", "guard", "horus", "palm", "reed", "block", "drum"};
@@ -208,11 +218,21 @@ void draw_mesh(int id, const m4 *m, v3 at_, const float tint[4], float gloss, fl
     r_draw(mesh[id].vb, mesh[id].ib, 0, mesh[id].n, 0);
 }
 
+// where a point is on the screen (sideways, 1334 x 750); 0: behind you
+int scene_project(v3 p, float *x, float *y) {
+    const float *m = VP.m;
+    float w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15];
+    if (w < .05f) return 0;
+    *x = ((m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w * .5f + .5f) * 1334;
+    *y = ((m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w * .5f + .5f) * 750;
+    return 1;
+}
+
 void scene_static(void) {
     const Level *l = g_world->l;
     for (int i = 0; i < l->nprop; i++) {
         const Prop *p = &l->prop[i];
-        if (!seen[p->cell] || pmesh[p->kind] < 0) continue;
+        if (p->gone || !seen[p->cell] || pmesh[p->kind] < 0) continue;
         v3 d = sub(p->p, g_cam.p);
         float dist = len(d);
         if (dot(d, g_fwd) < -2.2f || (dist > 26 && p->h < 1.5f)) continue;
@@ -319,36 +339,6 @@ static void flame(v3 p, float s, float bright, int seed) {
 void scene_lights(void) {
     const Level *l = g_world->l;
     static const float white[3] = {1, 1, 1}, warm[3] = {1, .50f, .18f};
-    // webs, lit by where they hang
-    for (int i = 0; i < l->nweb; i++) {
-        const Web *w = &l->web[i];
-        v3 in = V(sinf(w->yaw), 0, cosf(w->yaw)), t = V(in.z, 0, -in.x), q = mad(w->p, in, .2f);
-        int c = at(l, cellof(q.x), cellof(q.z));
-        if (!inside(l, cellof(q.x), cellof(q.z)) || !seen[c]) continue;
-        float s = w->size, uv[4], sh[16];
-        probe_at(g_world, V(q.x, 3.0f, q.z), sh);
-        float e = sh[3] * .7f + sh[7] + sh[15] * .8f + .06f, rgb[3] = {1, .82f, .62f};
-        if (w->kind == 0) {                                  // across the corner, in three sheets
-            for (int k = 0; k < 2; k++) {
-                float z = k ? .10f : .30f;
-                v3 a = add(mad(w->p, in, .02f + z * .3f), V(0, -.01f - z * .3f, 0));
-                v3 c4[4] = {add(mad(mad(a, t, -s * .72f), in, s * .72f * (k ? 1 : .8f)), V(0, 0, 0)), add(a, V(0, 0, 0)), add(a, V(0, -s, 0)), add(mad(mad(a, t, -s * .72f), in, s * .72f), V(0, -s, 0))};
-                v3 d4[4] = {add(mad(mad(a, t, s * .72f), in, s * .72f), V(0, 0, 0)), a, add(a, V(0, -s, 0)), add(mad(mad(a, t, s * .72f), in, s * .72f), V(0, -s, 0))};
-                field(2, uv);
-                float fl[4] = {uv[2], uv[3], uv[0], uv[1]};
-                sprite_quad(k ? c4 : d4, fl, set_sprites, rgb, e * 1.1f, .85f, .8f);
-            }
-        } else if (w->kind == 1) {
-            v3 c4[4] = {add(mad(w->p, t, -s * .6f), V(0, -s, 0)), add(mad(w->p, t, s * .6f), V(0, -s, 0)), mad(mad(w->p, t, s * .6f), in, s * .5f), mad(mad(w->p, t, -s * .6f), in, s * .5f)};
-            field(3, uv);
-            sprite_quad(c4, uv, set_sprites, rgb, e, .8f, .8f);
-        } else {
-            v3 c4[4] = {add(w->p, V(-1.1f, 0, -1.1f)), add(w->p, V(1.1f, 0, -1.1f)), add(w->p, V(1.1f, 0, 1.1f)), add(w->p, V(-1.1f, 0, 1.1f))};
-            field(4, uv);
-            sprite_quad(c4, uv, set_sprites, rgb, e * 1.2f, .9f, .8f);
-        }
-    }
-    sprites_flush();
     // sunbeams: a slanted box each, seen from inside out
     static const int F[6][4] = {{0, 1, 2, 3}, {5, 4, 7, 6}, {4, 0, 3, 7}, {1, 5, 6, 2}, {3, 2, 6, 7}, {4, 5, 1, 0}};
     for (int z = 0; z < l->n; z++) for (int x = 0; x < l->n; x++) {

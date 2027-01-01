@@ -1,10 +1,19 @@
-// The architect: plans a pyramid. Rooms first, then corridors wound round
-// them, a few loops, light so that no place is dark, and then the traps.
+// The architect: plans a pyramid. It has parts one behind the other, with a
+// guardian at each way from one to the next: the gold he asks for always lies
+// before him. Rooms first, then corridors wound round them, a few loops, light
+// so that no place is dark, and then what there is to find.
 #include "maze.h"
 
 static Rng R;
 static int uf[CELLS];
 static int find(int a) { while (uf[a] != a) a = uf[a] = uf[uf[a]]; return a; }
+
+// may the wall between two places go? Only inside one part of the pyramid
+static int may(const Level *l, int x, int z) {
+    if (!inside(l, x, z) || l->c[at(l, x, z)].no) return 0;
+    int h = !(x & 1);
+    return l->c[h ? at(l, x - 1, z) : at(l, x, z - 1)].zone == l->c[h ? at(l, x + 1, z) : at(l, x, z + 1)].zone;
+}
 
 static void carve(Level *l, int x, int z) {
     Cell *c = &l->c[at(l, x, z)];
@@ -20,7 +29,7 @@ static void dfs(Level *l, int sx, int sz) {
         int x = st[n - 1][0], z = st[n - 1][1], d0 = st[n - 1][2], opt[4], k = 0;
         for (int d = 0; d < 4; d++) {
             int nx = x + 2 * DX[d], nz = z + 2 * DZ[d];
-            if (nx > 0 && nz > 0 && nx < l->n - 1 && nz < l->n - 1 && l->c[at(l, nx, nz)].kind == SOLID) opt[k++] = d;
+            if (nx > 0 && nz > 0 && nx < l->n - 1 && nz < l->n - 1 && l->c[at(l, nx, nz)].kind == SOLID && may(l, x + DX[d], z + DZ[d])) opt[k++] = d;
         }
         if (!k) { n--; continue; }
         int d = opt[rndi(&R, k)];
@@ -74,6 +83,13 @@ static Prop *prop(Level *l, int kind, v3 p, float yaw, float scale, float r, flo
     return o;
 }
 
+static void jar(Level *l, v3 p, int gold) {
+    if (l->njar >= 48 || l->nprop >= MAXPROP) return;
+    int urn = rndf(&R) < .4f;
+    l->jar[l->njar++] = (Jar){l->nprop, gold, 0};
+    prop(l, urn ? PK_URN : PK_POT, p, rndr(&R, 0, 6.28f), urn ? rndr(&R, 1.5f, 1.8f) : rndr(&R, 1.9f, 2.4f), .26f, .6f);
+}
+
 static void torch(Level *l, int x, int z, int d) {
     if (l->ntorch >= MAXTORCH) return;
     v3 c = centre(x, z), o = V(DX[d], 0, DZ[d]);
@@ -103,7 +119,7 @@ static void furnish(Level *l, Room *r) {
             if (open_(l, x, z)) dd = d;
         }
     float face = atan2f(DX[dd], DZ[dd]);               // things look at a door
-    int door[4], jar = 1;                              // corners: north-west, north-east, south-west, south-east
+    int door[4], free_ = 1;                             // corners: north-west, north-east, south-west, south-east
     for (int i = 0; i < 4; i++) {
         int cx = i & 1 ? r->x + r->w - 1 : r->x, cz = i & 2 ? r->z + r->d - 1 : r->z;
         door[i] = open_(l, cx + (i & 1 ? 1 : -1), cz) || open_(l, cx, cz + (i & 2 ? 1 : -1));
@@ -112,9 +128,10 @@ static void furnish(Level *l, Room *r) {
     for (int i = 0, n = 0; i < 4; i++) {
         static const int pick[4] = {0, 3, 1, 2};
         int c = pick[i];
+        if (r->type == R_EXIT || r->type == R_JARS) break;       // daylight is enough; or room for jars
         if (door[c] || (!big && (n == 2 || c == 2)) || (r->type == R_OASIS && n == 2)) continue;
         brazier(l, c & 1 ? x1 - 0.68f : x0 + 0.68f, c & 2 ? z1 - 0.68f : z0 + 0.68f, big ? 2.1f : 1.3f);
-        if (c == 1) jar = 0;
+        if (c == 1) free_ = 0;
         n++;
     }
     Cell *mid = &l->c[at(l, r->x + r->w / 2, r->z + r->d / 2)];
@@ -134,8 +151,28 @@ static void furnish(Level *l, Room *r) {
         }
         break;
     case R_CAT:
-        prop(l, PK_PEDESTAL, m, 0, 1.5f, 0.62f, 2.2f);
-        prop(l, PK_CAT, V(m.x, 1.08f, m.z), face, 1.25f, 0, 0);
+        prop(l, PK_PEDESTAL, m, 0, 1.5f, 0.50f, 1.08f);        // and on it, the cat itself
+        l->cat = V(m.x, 1.08f, m.z);
+        break;
+    case R_JARS:                                       // along the walls, between the doors
+        for (int d = 0; d < 4; d++) for (int i = 0; i < 3; i++) {
+            int x = d == DE ? r->x + 2 : d == DW ? r->x : r->x + i, z = d == DS ? r->z + 2 : d == DN ? r->z : r->z + i;
+            if (open_(l, x + DX[d], z + DZ[d]) || (i != 1 && rndf(&R) < .45f)) continue;
+            v3 o = V(DX[d], 0, DZ[d]), t = V(-o.z, 0, o.x);
+            jar(l, mad(mad(centre(x, z), o, S * .5f - .36f), t, rndr(&R, -.25f, .25f)), 2);
+        }
+        prop(l, PK_COLUMN, m, 0, r->h / 3.0f, .46f, r->h);
+        mid->shaft = 0;
+        l->c[at(l, r->x, r->z)].shaft = 1;
+        l->c[at(l, r->x + 2, r->z + 2)].shaft = 1;
+        break;
+    case R_EXIT:
+        mid->shaft = 2;
+        for (int i = -1; i <= 1; i += 2) {
+            prop(l, PK_PALM, V(m.x + i * 1.15f * S, 0, m.z - .55f * S), rndr(&R, 0, 6.28f), rndr(&R, .95f, 1.1f), .22f, 4);
+            for (int k = 0; k < 2; k++) prop(l, PK_REED, V(m.x + i * (1.25f + .1f * k) * S, 0, m.z + (.2f + .5f * k) * S), rndr(&R, 0, 6.28f), rndr(&R, .8f, 1.2f), 0, 0);
+        }
+        l->door = V(m.x, 0, z0 + .06f);
         break;
     case R_JACKAL:
         prop(l, PK_JACKAL, m, face, 1.25f, 0.95f, 1.8f);
@@ -196,15 +233,9 @@ static void furnish(Level *l, Room *r) {
         break;
     }
     }
-    if (r->type != R_TREASURE && r->type != R_POOL && !big && jar && !door[1]) {
-        int k = rndi(&R, 3);                            // (the south-west corner is for a diamond)
-        prop(l, k == 0 ? PK_URN : k == 1 ? PK_VASE3 : PK_POT, V(x1 - 0.6f, 0, z0 + 0.6f), rndr(&R, 0, 6), rndr(&R, 1.7f, 2.3f), 0.3f, 0.8f);
+    if (r->type != R_TREASURE && r->type != R_POOL && !big && free_ && !door[1] && r->type != R_JARS && r->type != R_EXIT && r->type != R_CAT) {
+        jar(l, V(x1 - 0.6f, 0, z0 + 0.6f), 2);
     }
-}
-
-static int trap_near(const Level *l, int x, int z, int d) {
-    for (int i = 0; i < l->ntrap; i++) if (abs(l->trap[i].x - x) + abs(l->trap[i].z - z) < d) return 1;
-    return 0;
 }
 
 // a corridor that runs straight here: 0 along x, 1 along z, -1 neither
@@ -216,84 +247,45 @@ static int straight(const Level *l, int x, int z) {
     return -1;
 }
 
-static int has_prop(const Level *l, int x, int z) {
-    for (int i = 0; i < l->nprop; i++) if (l->prop[i].cell == at(l, x, z) && l->prop[i].kind != PK_TORCH) return 1;
-    return 0;
+// gold that lies about in one part: scarabs and what is behind the secret door come on top
+int level_gold(const Level *l, int zone) {
+    int g = 0;
+    for (int i = 0; i < l->ncoin; i++) g += l->c[l->coin[i].cell].zone == zone;
+    for (int i = 0; i < l->njar; i++) if (l->c[l->prop[l->jar[i].prop].cell].zone == zone) g += l->jar[i].gold;
+    return g;
 }
 
-static void traps(Level *l) {
-    // what may come at which depth: {kind, first pyramid, weight}
-    static const int menu[][3] = {{T_ARROW_HI, 1, 10}, {T_PIT, 1, 8}, {T_DROP, 1, 6}, {T_ARROW_LO, 2, 7}, {T_SPIKES, 2, 9},
-                                  {T_SWARM, 2, 6}, {T_BLADE, 3, 9}, {T_ARROW_FAR, 3, 7}, {T_FLAME, 4, 8}, {T_BOULDER, 3, 3}};
-    static Spot spot[CELLS];
-    int k = 0, halls = 0;
-    for (int z = 1; z < l->n - 1; z++) for (int x = 1; x < l->n - 1; x++) {
-        halls += l->c[at(l, x, z)].kind == HALL;
-        if (straight(l, x, z) >= 0 && l->dist[at(l, x, z)] > 4 && !has_prop(l, x, z)) spot[k++] = (Spot){x, z};
+static int put_room(Level *l, int type, int w, int z0, int z1, int zone, int gap) {      // somewhere between two rows
+    for (int t = 0; t < 400; t++) {
+        int x = 1 + 2 * rndi(&R, (l->n - w) / 2), z = z0 + 2 * rndi(&R, (z1 - z0 - w + 1) / 2 + 1), ok = z + w - 1 <= z1;
+        for (int b = z - gap; b < z + w + gap && ok; b++) for (int a = x - gap; a < x + w + gap; a++) if (inside(l, a, b) && (l->c[at(l, a, b)].kind != SOLID || l->c[at(l, a, b)].no)) ok = 0;
+        if (!ok || l->nroom >= 24) continue;
+        Room *r = &l->room[l->nroom++];
+        *r = (Room){x, z, w, w, type, type == R_KING ? 6.0f : type == R_OASIS ? 7.0f : type == R_EXIT ? 5.6f : 4.9f};
+        for (int b = z; b < z + w; b++) for (int a = x; a < x + w; a++) {
+            Cell *c = &l->c[at(l, a, b)];
+            c->kind = ROOM; c->room = (uint8_t)l->nroom; c->h = r->h; c->zone = (uint8_t)zone;
+            uf[find(at(l, a, b))] = find(at(l, x, z));
+        }
+        return l->nroom - 1;
     }
-    for (int i = k - 1; i > 0; i--) { int j = rndi(&R, i + 1); Spot t = spot[i]; spot[i] = spot[j]; spot[j] = t; }
-    int want = (int)(halls * (l->number == 1 ? 0.055f : minf(0.075f + 0.012f * l->number, 0.16f))), boulders = 0, turn = 0;
-    int nm = sizeof menu / sizeof menu[0];
-    for (int i = 0; i < k && l->ntrap < want && l->ntrap < MAXTRAP; i++) {
-        int x = spot[i].x, z = spot[i].z, ax = straight(l, x, z);
-        if (trap_near(l, x, z, l->number < 3 ? 4 : 3)) continue;
-        int tot = 0, kind = -1;
-        for (int j = 0; j < nm; j++) if (menu[j][1] <= l->number) tot += menu[j][2] * (menu[j][1] == l->number ? 2 : 1);
-        int pick = rndi(&R, tot);
-        for (int j = 0; j < nm && kind < 0; j++) if (menu[j][1] <= l->number) {
-            pick -= menu[j][2] * (menu[j][1] == l->number ? 2 : 1);
-            if (pick < 0) kind = menu[j][0];
-        }
-        // each kind this pyramid brings anew is there for certain
-        if (turn < nm) { while (turn < nm && menu[turn][1] != l->number) turn++; if (turn < nm) kind = menu[turn++][0]; }
-        Trap t = {.kind = kind, .x = x, .z = z, .axis = ax, .t = -1, .period = 1};
-        v3 c = centre(x, z), run = ax ? V(0, 0, 1) : V(1, 0, 0), side = ax ? V(1, 0, 0) : V(0, 0, 1);
-        if (kind == T_ARROW_FAR || kind == T_BOULDER) {
-            // needs a long straight way: look along it for the far wall
-            int dx = ax ? 0 : 1, dz = ax ? 1 : 0, sg = rndf(&R) < 0.5f ? 1 : -1, n = 0;
-            for (int pass = 0; pass < 2; pass++, sg = -sg) {
-                n = 0;
-                while (open_(l, x + dx * sg * (n + 1), z + dz * sg * (n + 1)) && l->c[at(l, x + dx * sg * (n + 1), z + dz * sg * (n + 1))].kind == HALL) n++;
-                int esc = kind == T_ARROW_FAR;               // from a boulder there must be a way out to the side
-                for (int q = 1; kind == T_BOULDER && open_(l, x - dx * sg * q, z - dz * sg * q); q++)
-                    if (q > 1 && (open_(l, x - dx * sg * q + dz, z - dz * sg * q + dx) || open_(l, x - dx * sg * q - dz, z - dz * sg * q - dx))) esc = 1;
-                if (!esc) n = 0;
-                if (n >= (kind == T_BOULDER ? 4 : 3)) break;
-            }
-            if (n < (kind == T_BOULDER ? 4 : 3) || (kind == T_BOULDER && boulders >= l->number / 3)) t.kind = kind = T_ARROW_HI;
-            else {
-                t.len = n;
-                t.a = mad(c, run, sg * (n + 0.5f) * S - sg * 0.12f);        // the wall at the end
-                t.b = mul(run, (float)-sg);                                 // the way it comes
-                if (kind == T_BOULDER) boulders++;
-            }
-        }
-        if (kind == T_ARROW_HI || kind == T_ARROW_LO || kind == T_FLAME) {
-            int sg = rndf(&R) < 0.5f ? 1 : -1;
-            t.a = mad(c, side, sg * (S * 0.5f - 0.05f));
-            t.a.y = kind == T_ARROW_LO ? 0.42f : 1.42f;
-            t.b = mul(side, (float)-sg);
-            if (kind != T_FLAME) for (int q = -1; q <= 1; q++)
-                prop(l, PK_LION, add(mad(t.a, run, q * 0.72f), V(0, -0.02f, 0)), atan2f(t.b.x, t.b.z), 1, 0, 0);
-            else prop(l, PK_LION, t.a, atan2f(t.b.x, t.b.z), 1.5f, 0, 0);
-            t.period = 3.4f; t.phase = rndr(&R, 0, 3);
-        }
-        if (kind == T_PIT) l->c[at(l, x, z)].dark = 1;
-        if (kind == T_SPIKES) { t.period = rndr(&R, 2.3f, 3.0f); t.phase = rndr(&R, 0, 3); }
-        if (kind == T_BLADE) { t.period = rndr(&R, 2.3f, 2.9f); t.phase = rndr(&R, 0, 6); }
-        if (kind == T_SWARM) { t.period = rndr(&R, 4.6f, 6.0f); t.phase = rndr(&R, 0, 6); }
-        if (kind == T_ARROW_HI || kind == T_ARROW_LO || kind == T_ARROW_FAR || kind == T_BOULDER)
-            prop(l, PK_PLATE, V(c.x, 0, c.z), ax ? 1.5708f : 0, 1, 0, 0);
-        l->trap[l->ntrap++] = t;
-    }
-    // spiders walk where nothing else is
-    int ns = 1 + l->number;
-    for (int i = 0; i < k && l->nspider < ns && l->nspider < 40; i++)
-        if (!trap_near(l, spot[i].x, spot[i].z, 3) && l->dist[at(l, spot[i].x, spot[i].z)] > 6) {
-            int ok = 1;
-            for (int j = 0; j < l->nspider; j++) ok &= abs(l->spider[j].x - spot[i].x) + abs(l->spider[j].z - spot[i].z) > 4;
-            if (ok) l->spider[l->nspider++] = spot[i];
-        }
+    return -1;
+}
+
+// A guardian in the south wall of a room; he slides aside to where nothing else is.
+static void put_gate(Level *l, const Room *r, int price) {
+    int z = r->z + r->d, w = r->x >= 3, e = r->x + r->w <= l->n - 3, side = w && (!e || rndi(&R, 2)) ? -1 : 1, x = side < 0 ? r->x : r->x + r->w - 1;
+    Gate *g = &l->gate[l->ngate++];
+    *g = (Gate){x, z, side, price, 0, add(centre(x, z + 1), V(side * .80f, 0, -.45f)), 0};
+    l->c[at(l, x, z)].no = l->c[at(l, x + side, z)].no = 1;
+    for (int i = -1; i <= 1; i++) l->c[at(l, x + side, z + i)].no = 1;
+    l->c[at(l, x + 2 * side, z)].no = 1;
+    l->c[at(l, x, z + 1)].no = 2;                        // (2: a place to keep free, not a wall to keep)
+}
+
+static int blocked_(const Level *l, v3 p, float r) {
+    for (int k = 0; k < l->nprop; k++) if (l->prop[k].r > 0 && hypotf(l->prop[k].p.x - p.x, l->prop[k].p.z - p.z) < l->prop[k].r + r) return 1;
+    return 0;
 }
 
 static int make(Level *l, int number, uint32_t seed) {
@@ -301,42 +293,49 @@ static int make(Level *l, int number, uint32_t seed) {
     l->number = number;
     l->seed = seed;
     R.s = hash32(seed * 31u + (uint32_t)number * 7919u) | 1;
-    l->n = mini(13 + number * 4, 45);                  // 17, 21, 25, ...
-    int n = l->n, N = n * n;
+    int n = l->n = 23, N = n * n, mid = 14;                // the wall between the first part, in the south, and the second
     for (int i = 0; i < N; i++) uf[i] = i;
 
-    // rooms: the king's in the middle, then the great halls, then small ones where there is space
-    static const int halls_[4] = {R_OASIS, R_GUARDS, R_ABYSS, R_FOREST}, small[6] = {R_CAT, R_OBELISK, R_POOL, R_TREASURE, R_JACKAL, R_COLUMNS};
-    int nb = number == 1 ? 1 : mini(1 + (number + 1) / 2, 6), nr = 1 + nb + mini(1 + number, 11), shift = rndi(&R, 6);
-    for (int i = 0, tries = 0; i < nr && tries < 1600; tries++) {
-        int hall = i > 0 && i <= nb, type = i == 0 ? R_KING : hall ? halls_[(number - 1 + i - 1) % 4] : small[(i - nb - 1 + shift) % 6];
-        int w = i == 0 ? (n >= 25 ? 7 : 5) : hall ? (type == R_OASIS ? 5 : 7) : 3, d = hall ? (type == R_FOREST && number > 4 ? 7 : 5) : w, x, z;
-        if (hall && type != R_OASIS && rndi(&R, 2)) { int t = w; w = d; d = t; }
-        if (hall && tries > 700) { i++; tries = 0; continue; }                 // no space for this one
-        if (i == 0) x = z = ((n - w) / 2) | 1; else { x = 1 + 2 * rndi(&R, (n - w) / 2); z = 1 + 2 * rndi(&R, (n - d) / 2); }
-        int ok = x + w < n && z + d < n, gap = (tries % 700) < 250 ? 3 : 1;
-        for (int j = 0; j < l->nroom && ok; j++) {
-            Room *q = &l->room[j];
-            if (x < q->x + q->w + gap && q->x < x + w + gap && z < q->z + q->d + gap && q->z < z + d + gap) ok = 0;
-        }
-        if (!ok) continue;
-        Room *r = &l->room[l->nroom++];
-        *r = (Room){x, z, w, d, type, type == R_KING ? (w > 5 ? 7.0f : 6.0f) : type == R_OASIS ? 7.0f : hall ? 7.0f : i % 3 == 0 ? 5.6f : 4.9f};
-        for (int b = z; b < z + d; b++) for (int a = x; a < x + w; a++) {
-            Cell *c = &l->c[at(l, a, b)];
-            c->kind = ROOM; c->room = (uint8_t)l->nroom; c->h = r->h;
-            uf[find(at(l, a, b))] = find(at(l, x, z));
-        }
-        if (type == R_ABYSS) furnish(l, r), l->nprop = l->ntorch = 0;          // (its floor decides where doors may be)
-        i++;
-        if (hall) tries = 0;
+    // the rooms, from the way out to the way in
+    int ex = put_room(l, R_EXIT, 3, 1, 3, 3, 0);
+    put_gate(l, &l->room[ex], 40);
+    int ca = put_room(l, R_CAT, 3, mid - 3, mid - 1, 2, 1);
+    put_gate(l, &l->room[ca], 20);
+    Gate *g1 = &l->gate[1], *g2 = &l->gate[0];
+    if (put_room(l, R_KING, 5, 1, mid - 1, 2, 1) < 0 || put_room(l, R_OASIS, 5, 1, mid - 1, 2, 1) < 0) return 0;
+    if (put_room(l, R_JARS, 3, mid + 1, n - 2, 1, 1) < 0) return 0;
+    static const int small[3] = {R_OBELISK, R_POOL, R_COLUMNS};
+    put_room(l, small[rndi(&R, 3)], 3, mid + 1, n - 2, 1, 1);
+    for (int z = 1; z < n; z += 2) for (int x = 1; x < n; x += 2) {
+        Cell *c = &l->c[at(l, x, z)];
+        if (!c->zone) c->zone = z > mid ? 1 : 2;
     }
+    // the border between the two is no straight line
+    for (int x = 1; x < n; x += 2) {
+        int z = mid - 1;
+        if (abs(x - g1->x) < 5 || l->c[at(l, x, z)].kind != SOLID || rndf(&R) > .5f) continue;
+        l->c[at(l, x, z)].zone = 1;
+    }
+    // the secret chamber: one place of the second part, shut off from all others
+    Secret *sc = &l->secret;
+    for (int t = 0; t < 500 && !sc->x; t++) {
+        int x = 1 + 2 * rndi(&R, n / 2), z = 1 + 2 * rndi(&R, mid / 2), d = rndi(&R, 4), px = x + 2 * DX[d], pz = z + 2 * DZ[d];
+        if (!inside(l, px, pz) || l->c[at(l, x, z)].kind != SOLID || l->c[at(l, px, pz)].kind != SOLID || l->c[at(l, x, z)].zone != 2 || l->c[at(l, px, pz)].zone != 2) continue;
+        if (l->c[at(l, x, z)].no || l->c[at(l, px, pz)].no || l->c[at(l, x + DX[d], z + DZ[d])].no) continue;
+        if (abs(x - g1->x) + abs(z - g1->z) < 9 || abs(px - g2->x) + abs(pz - g2->z) < 3) continue;
+        *sc = (Secret){.x = x + DX[d], .z = z + DZ[d], .dir = d};
+        l->c[at(l, x, z)].zone = 9;
+        l->c[at(l, x, z)].no = 2;
+        l->c[at(l, px, pz)].no = 2;
+        carve(l, x, z);
+    }
+    if (!sc->x) return 0;
     for (int z = 1; z < n; z += 2) for (int x = 1; x < n; x += 2)
         if (l->c[at(l, x, z)].kind == SOLID) dfs(l, x, z);
     // doors: join what is apart, then two or three for every room
     static Spot e[CELLS];
     int ne = 0;
-    for (int z = 1; z < n - 1; z++) for (int x = 1; x < n - 1; x++) if (((x ^ z) & 1) && l->c[at(l, x, z)].kind == SOLID) e[ne++] = (Spot){x, z};
+    for (int z = 1; z < n - 1; z++) for (int x = 1; x < n - 1; x++) if (((x ^ z) & 1) && l->c[at(l, x, z)].kind == SOLID && may(l, x, z)) e[ne++] = (Spot){x, z};
     for (int i = ne - 1; i > 0; i--) { int j = rndi(&R, i + 1); Spot t = e[i]; e[i] = e[j]; e[j] = t; }
     int doors[26] = {0};
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < ne; i++) {
@@ -350,43 +349,54 @@ static int make(Level *l, int number, uint32_t seed) {
             if ((h ? d == DN || d == DS : d == DE || d == DW) && c->kind == HALL && (s == 2)) side = 1;
         }
         int go = join;
-        if (pass == 1 && room && !join) go = doors[room] < (l->room[room - 1].w > 3 ? 4 : 2) + (l->number > 5) && !side;
+        if (pass == 1 && room && !join) go = doors[room] < (l->room[room - 1].w > 3 ? 4 : 2) && !side;
         if (!go) continue;
         carve(l, x, z);
         uf[find(a)] = find(b);
         if (ra) doors[ra]++;
         if (rb) doors[rb]++;
     }
-    // some dead ends open into loops, so that you can also come round from behind
+    // most dead ends open into loops: one comes round again, and need not turn back
     for (int z = 1; z < n; z += 2) for (int x = 1; x < n; x += 2) {
-        if (l->c[at(l, x, z)].kind != HALL || nopen(l, x, z) != 1 || rndf(&R) > 0.5f) continue;
+        if (l->c[at(l, x, z)].kind != HALL || nopen(l, x, z) != 1 || rndf(&R) > 0.7f || l->c[at(l, x, z)].zone == 9) continue;
         int d0 = rndi(&R, 4);
         for (int i = 0; i < 4; i++) {
             int d = (d0 + i) & 3, mx = x + DX[d], mz = z + DZ[d], tx = x + 2 * DX[d], tz = z + 2 * DZ[d];
-            if (inside(l, tx, tz) && !open_(l, mx, mz) && l->c[at(l, tx, tz)].kind == HALL) { carve(l, mx, mz); break; }
+            if (inside(l, tx, tz) && !open_(l, mx, mz) && l->c[at(l, tx, tz)].kind == HALL && may(l, mx, mz)) { carve(l, mx, mz); break; }
         }
     }
-    // the four quarters are built each in its way, and here and there it is only a tunnel in the rock
-    int perm[4] = {0, 1, 2, 3};
+    // the ways the guardians and the slab stand in
+    for (int i = 0; i < l->ngate; i++) {
+        const Gate *g = &l->gate[i];
+        for (int k = 0; k < 2; k++) { carve(l, g->x + k * g->side, g->z); l->c[at(l, g->x + k * g->side, g->z)].zone = l->c[at(l, g->x, g->z - 1)].zone; }
+    }
+    carve(l, sc->x, sc->z);
+    l->c[at(l, sc->x, sc->z)].zone = 9;
+    l->c[at(l, sc->x, sc->z)].no = 1;
+    for (int z = 0; z < n; z++) for (int x = 0; x < n; x++) {       // what lies between two places of a part belongs to it
+        Cell *c = &l->c[at(l, x, z)];
+        if (c->kind != SOLID && !c->zone) c->zone = l->c[x & 1 ? at(l, x, z - 1) : at(l, x - 1, z)].zone;
+    }
+    // the four quarters are built each in its way; the bare rock is left for darker places
+    int perm[4] = {ST_ASHLAR, ST_PAINTED, ST_GRANITE, ST_OLD};
     for (int i = 3; i > 0; i--) { int j = rndi(&R, i + 1), t = perm[i]; perm[i] = perm[j]; perm[j] = t; }
-    float tx[6], tz[6];
-    for (int i = 0; i < 6; i++) { tx[i] = rndr(&R, 1, n - 1); tz[i] = rndr(&R, 1, n - 1); }
     for (int z = 0; z < n; z++) for (int x = 0; x < n; x++) {
         Cell *c = &l->c[at(l, x, z)];
         int q = c->room ? (l->room[c->room - 1].x + l->room[c->room - 1].w / 2 > n / 2) + 2 * (l->room[c->room - 1].z + l->room[c->room - 1].d / 2 > n / 2) : (x > n / 2) + 2 * (z > n / 2);
         c->style = (uint8_t)perm[q];
-        if (c->kind == HALL && number > 1) for (int i = 0; i < 1 + number / 2 && i < 6; i++) if (hypotf(x - tx[i], z - tz[i]) < 3.3f) c->style = ST_ROCK;
-        if (c->room) { int t = l->room[c->room - 1].type; c->stars = t == R_KING || c->style == ST_PAINTED || t == R_GUARDS; if (t == R_KING) c->style = ST_PAINTED; } else c->stars = c->style == ST_PAINTED;
+        if (c->room) { int t = l->room[c->room - 1].type; c->stars = t == R_KING || c->style == ST_PAINTED; if (t == R_KING) c->style = ST_PAINTED; } else c->stars = c->style == ST_PAINTED;
     }
-    // the start: the hall in the south that lies furthest from the middle
+    // the start: in the south, well away from the first guardian
     float bestd = -1;
     for (int x = 1; x < n; x += 2) {
         int z = n - 2;
         if (l->c[at(l, x, z)].kind != HALL) continue;
-        float s = fabsf(x - n * 0.5f) + rndr(&R, 0, 4) + (nopen(l, x, z) == 1 ? 6 : 0);
+        float s = abs(x - g1->x) + rndr(&R, 0, 4) + (nopen(l, x, z) == 1 ? 4 : 0);
         if (s > bestd) { bestd = s; l->sx = x; l->sz = z; }
     }
+    if (bestd < 0) return 0;
     flood(l, l->sx, l->sz, l->dist);
+    for (int i = 0; i < N; i++) if (l->c[i].kind != SOLID && l->dist[i] < 0) return 0;
     float far = -1;
     for (int d = 0; d < 4; d++) {                           // look down the longest way
         int k = 0;
@@ -394,54 +404,31 @@ static int make(Level *l, int number, uint32_t seed) {
         if (k > far) { far = k; l->sdir = d; }
     }
     for (int i = 0; i < l->nroom; i++) furnish(l, &l->room[i]);
-
-    // diamonds: each as far as can be from the start and from the others; dead ends first
-    int want = mini(2 + number, 12);
-    for (int g = 0; g < want; g++) {
-        float best = -1; int bx = 1, bz = 1;
-        for (int z = 1; z < n; z += 2) for (int x = 1; x < n; x += 2) {
-            const Cell *c = &l->c[at(l, x, z)];
-            if (c->kind == SOLID || c->dark || l->dist[at(l, x, z)] < 5) continue;
-            if (c->kind == ROOM) {                          // in a room: its corner by the wall
-                Room *r = &l->room[c->room - 1];
-                if (x != r->x || z != r->z + r->d - 1) continue;
-            }
-            float m = l->dist[at(l, x, z)] * 0.55f;
-            for (int j = 0; j < g; j++) {
-                float dx = l->gem[j].p.x / S - 0.5f - x, dz = l->gem[j].p.z / S - 0.5f - z;
-                m = minf(m, sqrtf(dx * dx + dz * dz));
-            }
-            m *= nopen(l, x, z) == 1 ? 1.45f : c->kind == ROOM ? 1.2f : 0.8f;
-            m *= rndr(&R, 0.9f, 1.1f);
-            if (m > best) { best = m; bx = x; bz = z; }
-        }
-        Gem *q = &l->gem[l->ngem++];
-        q->p = centre(bx, bz); q->cell = at(l, bx, bz); q->got = 0; q->kind = g % 5;
-        if (l->c[q->cell].kind == ROOM) {
-            const Room *rr = &l->room[l->c[q->cell].room - 1];
-            float o = rr->w > 3 || rr->d > 3 ? -0.45f : 0.30f;       // the great halls have a fire in this corner
-            q->p.x -= o; q->p.z += o;
-        }
-        prop(l, PK_PEDESTAL, q->p, 0, 1, 0.26f, 0.7f);
-        q->p.y = 1.16f;
+    // the guardians' bowls, and the chest
+    for (int i = 0; i < l->ngate; i++) {
+        prop(l, PK_PEDESTAL, l->gate[i].bowl, 0, 1.05f, .30f, .8f);
+        prop(l, PK_BOWL, add(l->gate[i].bowl, V(0, .74f, 0)), 0, 1.15f, 0, 0);
     }
+    int cx = sc->x - DX[sc->dir], cz = sc->z - DZ[sc->dir];
+    l->c[at(l, cx, cz)].shaft = 1;
+    sc->chest = l->nprop;
+    prop(l, PK_CHEST, mad(centre(cx, cz), V(DX[sc->dir], 0, DZ[sc->dir]), -.45f), atan2f(DX[sc->dir], DZ[sc->dir]), 1.6f, .48f, .7f);
+
     // light wells in the corridors, well apart
-    static float dw[CELLS];
-    for (int t = 0, put = 0; t < 900 && put < 1 + N / 90; t++) {
+    for (int t = 0, put = 0; t < 1500 && put < 2 + N / 55; t++) {
         int x = 1 + rndi(&R, n - 2), z = 1 + rndi(&R, n - 2), ok = 1;
-        if (l->c[at(l, x, z)].kind != HALL) continue;
+        if (l->c[at(l, x, z)].kind != HALL || l->c[at(l, x, z)].no) continue;
         for (int b = -4; b <= 4 && ok; b++) for (int a = -4; a <= 4; a++)
-            if (inside(l, x + a, z + b) && l->c[at(l, x + a, z + b)].shaft && a * a + b * b < 20) ok = 0;
+            if (inside(l, x + a, z + b) && l->c[at(l, x + a, z + b)].shaft && a * a + b * b < 14) ok = 0;
         if (ok) { l->c[at(l, x, z)].shaft = 1; put++; }
     }
-    (void)dw;
     // torches: wherever no flame and no sun is near enough in sight
     static int ord[CELLS];
     for (int i = 0; i < N; i++) ord[i] = i;
     for (int i = N - 1; i > 0; i--) { int j = rndi(&R, i + 1), t = ord[i]; ord[i] = ord[j]; ord[j] = t; }
     for (int pass = 0; pass < 2; pass++) for (int i = 0; i < N; i++) {
         int x = ord[i] % n, z = ord[i] / n;
-        if (l->c[ord[i]].kind != HALL) continue;
+        if (l->c[ord[i]].kind != HALL || l->c[ord[i]].no == 1) continue;
         if (pass == 0 && nopen(l, x, z) == 2 && straight(l, x, z) >= 0) continue;    // corners and crossings first
         v3 c = centre(x, z);
         float near_ = 1e9f;
@@ -454,71 +441,63 @@ static int make(Level *l, int number, uint32_t seed) {
                 v3 q = centre(x + a, z + b);
                 if (sees(l, c.x, c.z, q.x, q.z)) near_ = minf(near_, hypotf(q.x - c.x, q.z - c.z) + 1.5f);
             }
-        if (near_ < 2.9f * S) continue;
+        if (near_ < 2.3f * S) continue;
         int d0 = rndi(&R, 4);
         for (int k = 0; k < 4; k++) if (!open_(l, x + DX[(d0 + k) & 3], z + DZ[(d0 + k) & 3])) { torch(l, x, z, (d0 + k) & 3); break; }
     }
-    traps(l);
-    // the eye of Horus, once or twice, off the straight way
-    for (int t = 0; t < 600 && l->neye < 1 + (number > 3 || number == 1); t++) {
-        int x = 1 + 2 * rndi(&R, n / 2), z = 1 + 2 * rndi(&R, n / 2), i = at(l, x, z);
-        if (l->c[i].kind != HALL || l->dist[i] < 8 || has_prop(l, x, z) || trap_near(l, x, z, 1)) continue;
-        l->eye[l->neye++] = (Eye){V(centre(x, z).x, 1.05f, centre(x, z).z), i, 0};
+    // jars along the corridors, never two close together
+    static Spot spot[CELLS];
+    int k = 0;
+    for (int z = 1; z < n - 1; z++) for (int x = 1; x < n - 1; x++) if (straight(l, x, z) >= 0 && !l->c[at(l, x, z)].no && l->c[at(l, x, z)].zone < 3 && l->dist[at(l, x, z)] > 1) spot[k++] = (Spot){x, z};
+    for (int i = k - 1; i > 0; i--) { int j = rndi(&R, i + 1); Spot t = spot[i]; spot[i] = spot[j]; spot[j] = t; }
+    int have[3] = {0};
+    for (int i = 0; i < k; i++) {
+        int x = spot[i].x, z = spot[i].z, q = l->c[at(l, x, z)].zone, ok = have[q] < (q == 1 ? 3 : 5), ax = straight(l, x, z), sg = rndi(&R, 2) ? 1 : -1;
+        for (int j = 0; j < l->njar && ok; j++) ok = hypotf(l->prop[l->jar[j].prop].p.x - centre(x, z).x, l->prop[l->jar[j].prop].p.z - centre(x, z).z) > 7;
+        if (!ok) continue;
+        jar(l, add(centre(x, z), mul(ax ? V(sg, 0, 0) : V(0, 0, sg), S * .5f - .36f)), 2);
+        have[q]++;
+    }
+    // gold: trails of four that draw one on
+    int trail[3] = {0}, tn[3] = {0, 4, 5};
+    static uint8_t used[CELLS];
+    memset(used, 0, sizeof used);
+    for (int pass = 0; pass < 3; pass++) for (int i = 0; i < k; i++) {
+        int x = spot[i].x, z = spot[i].z, ax = straight(l, x, z), q = l->c[at(l, x, z)].zone, x1 = x + !ax, z1 = z + ax;
+        if (trail[q] >= tn[q] || l->ncoin + 4 > MAXCOIN || straight(l, x1, z1) != ax || l->c[at(l, x1, z1)].no || used[at(l, x, z)] || used[at(l, x1, z1)]) continue;
+        int close = 0, far_ = pass == 0 ? 6 : pass == 1 ? 4 : 2;
+        for (int b = -far_; b <= far_; b++) for (int a = -far_; a <= far_; a++) if (inside(l, x + a, z + b) && abs(a) + abs(b) <= far_) close |= used[at(l, x + a, z + b)];
+        if (close) continue;
+        used[at(l, x, z)] = used[at(l, x1, z1)] = 1;
+        for (int j = 0; j < 4; j++) {
+            v3 p = add(centre(x, z), mul(ax ? V(0, 0, 1) : V(1, 0, 0), (j - .5f) * 1.2f));
+            l->coin[l->ncoin++] = (Coin){.p = V(p.x, .62f, p.z), .cell = at(l, cellof(p.x), cellof(p.z))};
+        }
+        trail[q]++;
+    }
+    // golden scarabs: two before the first guardian, three behind him
+    int nb[3] = {0};
+    for (int i = k - 1; i >= 0; i--) {
+        int x = spot[i].x, z = spot[i].z, q = l->c[at(l, x, z)].zone, ok = nb[q] < 1 + q && l->dist[at(l, x, z)] > 5;
+        for (int j = 0; j < l->nbug && ok; j++) ok = abs(l->bug[j].x - x) + abs(l->bug[j].z - z) > 7;
+        if (ok && l->nbug < 16) { l->bug[l->nbug++] = (Spot){x, z}; nb[q]++; }
     }
     // odds and ends along the walls; lintels over the passages
     for (int z = 1; z < n - 1; z++) for (int x = 1; x < n - 1; x++) {
-        int i = at(l, x, z);
-        if (l->c[i].kind != HALL) continue;
-        int ax = straight(l, x, z);
+        int i = at(l, x, z), ax = straight(l, x, z);
+        if (l->c[i].kind != HALL || l->c[i].no == 1) continue;
         v3 c = centre(x, z);
         if (ax >= 0 && ((x + z) & 3) == 1 && !l->c[i].shaft) prop(l, PK_BEAM, V(c.x, HC, c.z), ax ? 0 : 1.5708f, 1, 0, 0);
-        if (trap_near(l, x, z, 1) || (x == l->sx && z == l->sz)) continue;
-        int busy = has_prop(l, x, z) && ax < 0;
-        if (ax >= 0 && !busy && rndf(&R) < 0.16f) {         // by the wall, out of the way
-            int sg = rndf(&R) < 0.5f ? 1 : -1, k = rndi(&R, 9);
-            v3 sd = ax ? V(sg, 0, 0) : V(0, 0, sg), rn = ax ? V(0, 0, 1) : V(1, 0, 0);
-            static const int kinds[9] = {PK_URN, PK_VASE3, PK_POT, PK_RUBBLE, PK_RUBBLE, PK_VASE1, PK_SKULL, PK_BLOCK, PK_BLOCK};
-            int kk = kinds[k];
-            float sc = kk == PK_RUBBLE ? rndr(&R, 0.7f, 1.0f) : kk == PK_SKULL ? 1 : kk == PK_BLOCK ? rndr(&R, .8f, 1.15f) : rndr(&R, 1.3f, 1.9f);
-            v3 p = mad(mad(c, sd, S * 0.5f - (kk == PK_RUBBLE ? 0.32f : 0.30f)), rn, rndr(&R, -0.8f, 0.8f));
-            prop(l, kk, p, rndr(&R, 0, 6.28f), sc, kk == PK_RUBBLE || kk == PK_SKULL ? 0 : kk == PK_BLOCK ? .30f : 0.20f, 0.6f);
-        }
-        if (nopen(l, x, z) == 1 && l->nweb < 90) {          // spiders like dead ends
-            for (int d = 0; d < 4; d++) if (open_(l, x + DX[d], z + DZ[d])) {
-                v3 o = V(-DX[d], 0, -DZ[d]), t = V(-o.z, 0, o.x);
-                for (int sg = -1; sg <= 1; sg += 2) if (rndf(&R) < 0.8f)
-                    l->web[l->nweb++] = (Web){add(mad(mad(c, o, S * 0.5f), t, sg * S * 0.5f), V(0, HC, 0)),
-                                              atan2f(-(o.x + t.x * sg), -(o.z + t.z * sg)), rndr(&R, 0.8f, 1.25f), 0};
-            }
-        } else if (ax >= 0 && rndf(&R) < 0.10f && l->nweb < 90) {
-            int sg = rndf(&R) < 0.5f ? 1 : -1;
-            v3 o = ax ? V(sg, 0, 0) : V(0, 0, sg), t = ax ? V(0, 0, 1) : V(1, 0, 0);
-            (void)t;
-            l->web[l->nweb++] = (Web){add(mad(c, o, S * 0.5f), V(0, HC, 0)), atan2f(-o.x, -o.z), rndr(&R, 0.6f, 0.9f), 1};
-        }
+        if (ax < 0 || l->c[i].no || (x == l->sx && z == l->sz) || rndf(&R) > 0.09f) continue;
+        int sg = rndf(&R) < 0.5f ? 1 : -1, kk = rndi(&R, 2) ? PK_RUBBLE : PK_BLOCK;      // by the wall, out of the way
+        v3 sd = ax ? V(sg, 0, 0) : V(0, 0, sg), rn = ax ? V(0, 0, 1) : V(1, 0, 0), p = mad(mad(c, sd, S * 0.5f - 0.31f), rn, rndr(&R, -0.8f, 0.8f));
+        if (!blocked_(l, p, .5f)) prop(l, kk, p, rndr(&R, 0, 6.28f), rndr(&R, 0.7f, 1.0f), kk == PK_RUBBLE ? 0 : .30f, 0.6f);
     }
-    for (int i = 0; i < l->ntrap; i++) if (l->trap[i].kind == T_DROP && l->nweb < 96) {
-        v3 c = centre(l->trap[i].x, l->trap[i].z);
-        l->web[l->nweb++] = (Web){V(c.x, HC - 0.02f, c.z), 0, 1.5f, 2};
-    }
-    // gold on the way: where it is gone you have been
-    for (int z = 1; z < n - 1; z++) for (int x = 1; x < n - 1; x++) {
-        int i = at(l, x, z);
-        if (l->c[i].kind == SOLID || l->c[i].dark || l->dist[i] < 2 || l->ncoin >= 260 || trap_near(l, x, z, 1)) continue;
-        if (l->c[i].kind == ROOM ? rndf(&R) > .22f : ((x + z) & 1) || rndf(&R) > .62f) continue;
-        v3 p = centre(x, z);
-        int free_ = 1;
-        for (int k = 0; k < l->nprop; k++) if (l->prop[k].r > 0 && hypotf(l->prop[k].p.x - p.x, l->prop[k].p.z - p.z) < l->prop[k].r + .35f) free_ = 0;
-        for (int k = 0; k < l->neye; k++) if (l->eye[k].cell == i) free_ = 0;
-        if (free_) l->coin[l->ncoin++] = (Coin){V(p.x, .62f, p.z), i, 0};
-    }
-    for (int i = 0; i < N; i++) if (l->c[i].kind != SOLID && l->c[i].dark != 3 && l->dist[i] < 0) return 0;
-    for (int g = 0; g < l->ngem; g++) if (l->dist[l->gem[g].cell] < 0) return 0;
-    return 1;
+    return level_gold(l, 1) >= l->gate[1].price + 8 && level_gold(l, 1) + level_gold(l, 2) + SECRET_GOLD >= l->gate[1].price + l->gate[0].price + 8 && trail[1] >= 3 && trail[2] >= 3;
 }
 
 void level_make(Level *l, int number, uint32_t seed) {
-    for (uint32_t t = 0; t < 40; t++) if (make(l, number, seed + t * 100003u)) return;
+    for (uint32_t t = 0; t < 60; t++) if (make(l, number, seed + t * 100003u)) return;
 }
 
 void level_print(const Level *l) {
@@ -527,16 +506,17 @@ void level_print(const Level *l) {
             const Cell *c = &l->c[at(l, x, z)];
             char ch = c->kind == SOLID ? '#' : c->dark == 3 ? '~' : c->dark == 4 ? '=' : c->kind == ROOM ? ',' : ' ';
             if (c->shaft) ch = '*';
-            for (int i = 0; i < l->ntrap; i++) if (l->trap[i].x == x && l->trap[i].z == z) ch = "HLFPSBJODW"[l->trap[i].kind];
-            for (int i = 0; i < l->nspider; i++) if (l->spider[i].x == x && l->spider[i].z == z) ch = 'x';
-            for (int i = 0; i < l->ngem; i++) if (l->gem[i].cell == at(l, x, z)) ch = 'G';
-            for (int i = 0; i < l->neye; i++) if (l->eye[i].cell == at(l, x, z)) ch = 'e';
+            for (int i = 0; i < l->njar; i++) if (l->prop[l->jar[i].prop].cell == at(l, x, z)) ch = 'j';
+            for (int i = 0; i < l->ncoin; i++) if (l->coin[i].cell == at(l, x, z)) ch = 'o';
+            for (int i = 0; i < l->nbug; i++) if (l->bug[i].x == x && l->bug[i].z == z) ch = 'b';
+            for (int i = 0; i < l->ngate; i++) if (l->gate[i].x == x && l->gate[i].z == z) ch = 'G';
+            if (l->secret.x == x && l->secret.z == z) ch = 'S';
+            if (cellof(l->cat.x) == x && cellof(l->cat.z) == z) ch = 'C';
             if (x == l->sx && z == l->sz) ch = '@';
             putchar(ch); putchar(ch);
         }
         putchar('\n');
     }
     for (int i = 0; i < l->nroom; i++) printf("%d(%dx%d) ", l->room[i].type, l->room[i].w, l->room[i].d);
-    printf("coins %d\n", l->ncoin);
-    printf("n %d rooms %d torches %d props %d gems %d traps %d spiders %d webs %d\n", l->n, l->nroom, l->ntorch, l->nprop, l->ngem, l->ntrap, l->nspider, l->nweb);
+    printf("\nn %d rooms %d torches %d props %d coins %d jars %d scarabs %d; gold by part %d %d\n", l->n, l->nroom, l->ntorch, l->nprop, l->ncoin, l->njar, l->nbug, level_gold(l, 1), level_gold(l, 2));
 }

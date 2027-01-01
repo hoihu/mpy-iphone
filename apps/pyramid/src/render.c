@@ -29,6 +29,7 @@ static VkDescriptorPool dpool;
 static VkDescriptorSetLayout dsl;
 static VkPipelineLayout pl;
 static VkPipeline pipe[P_N];
+int r_keep;
 static VkRenderPass rp_main, rp_small, rp_out;
 static VkSampler samp_rep, samp_clamp;
 static int OW, OH, MW, MH, GW, GH, TURN;                    // output, picture, glow
@@ -388,6 +389,8 @@ int r_init(int ow, int oh, int turns, float scale) {
     mkpipe(P_FLOOR, SPV(spv_wall_vert), SPV(spv_floor_frag), 1, B_NONE, 1, 1, 1, rp_main);
     mkpipe(P_PROP, SPV(spv_prop_vert), SPV(spv_prop_frag), 1, B_NONE, 1, 1, 1, rp_main);
     mkpipe(P_GEM, SPV(spv_prop_vert), SPV(spv_gem_frag), 1, B_NONE, 1, 1, 1, rp_main);
+    mkpipe(P_COAT, SPV(spv_fur_vert), SPV(spv_fur_frag), 1, B_NONE, 1, 1, 1, rp_main);
+    mkpipe(P_FUR, SPV(spv_fur_vert), SPV(spv_fur_frag), 1, B_PREMUL, 1, 0, 1, rp_main);
     mkpipe(P_WATER, SPV(spv_prop_vert), SPV(spv_water_frag), 1, B_NONE, 1, 1, 0, rp_main);
     mkpipe(P_SHAFT, SPV(spv_shaft_vert), SPV(spv_shaft_frag), 1, B_PREMUL, 1, 0, 2, rp_main);
     mkpipe(P_SPRITE, SPV(spv_sprite_vert), SPV(spv_sprite_frag), 1, B_PREMUL, 1, 0, 0, rp_main);

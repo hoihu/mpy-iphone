@@ -1,7 +1,12 @@
 # LOST PYRAMID's music and sounds (soundtrack.py plays them; how they are made:
 # sdk/music.py). "tomb": setting out, with darbuka, claps, an oud and a pipe, in
-# D. "oasis", for every other pyramid: lighter, a thumb piano and a flute, in G.
-from music import _fx_tink, bell, burst, fm, glide, hz, noise, note, sweep, voice
+# D. "oasis", while the
+# guardians are about: lighter, a thumb piano and a flute, in G.
+import array
+import math
+
+import micropython
+from music import bell, burst, fm, glide, hz, noise, note, sweep, voice
 
 
 # The pyramid: a caravan sets out. D major with a C in it, a maqsum beat (dum,
@@ -181,41 +186,11 @@ def _fx_click(bus, n):                  # the stone gives way under your foot
     sweep(bus, n, 2600, 3000, hz(140), glide(.5, 3000), 3, 2200, 10, 6)
 
 
-def _fx_bow(bus, n):                    # an arrow leaves
-    sweep(bus, n, 0, 5000, hz(320), glide(.35, 4000), 0, 1300, 20, 6)
-    burst(bus, n, 200, n - 200, 3000, 1500, 9, 3300, 900, 13)
-
-
 def _fx_thunk(bus, n):                  # ... and lands in the wall
     sweep(bus, n, 0, 4000, hz(260), glide(.4, 3000), 1, 2600, 10, 6)
     noise(bus, n, 0, 1500, 2600, 5, 0, 14)
     inc = hz(95)
     fm(bus, n, 200, n - 2000, inc, inc * 3, 1500, 8, 1400, 20, 1600, 8)
-
-
-def _fx_spikes(bus, n):                 # iron out of the floor
-    burst(bus, n, 0, 5000, 2600, 200, 8, 900, 3000, 15)
-    for i, f in enumerate((1900, 2630, 3310)):
-        inc = hz(f)
-        fm(bus, n, 500 + i * 130, n - 3000, inc, inc * 27 // 10, 1800, 8, 900, 20, 1500, 9)
-    sweep(bus, n, 300, 5000, hz(130), glide(.5, 4000), 3, 2200, 20, 7)
-
-
-def _fx_swing(bus, n):                  # the great blade goes by
-    burst(bus, n, 0, n, 3600, n // 3, 11, 300, 1500, 17)
-    voice(bus, n, 0, n - 6000, hz(61), hz(1), 0, 500, 6000, 5000, 0, 240, 0, 0)
-
-
-def _fx_chop(bus, n):
-    _fx_tink(bus, n)
-    burst(bus, n, 0, 9000, 3200, 40, 8, 2000, 300, 18)
-
-
-def _fx_gout(bus, n):                  # fire out of a stone mouth
-    s = burst(bus, n, 0, n, 3000, 3500, 0, 500, 900, 19)
-    s = burst(bus, n, 0, n, 1300, 6000, 0, 2600, 1500, s)
-    for i in range(20):
-        s = burst(bus, n, 3000 + i * 2400, 3500, 1500, 900, 7, 700 + (i * 211) % 900, 300, s)
 
 
 def _fx_rumble(bus, n):                 # something very large comes loose
@@ -232,44 +207,99 @@ def _fx_roll(bus, n):                   # a loop: the rolling stone
     grit(bus, n, 46, 2600, 1900, 7, 900, 33)
 
 
-def _fx_hiss(bus, n):                   # a spider has seen you
-    s = burst(bus, n, 0, n, 2200, 1500, 10, 3300, 2400, 22)
-    for i in range(16):
-        s = noise(bus, n, i * 620, 500, 1700 - i * 70, 4, 1, s)
-
-
-def _fx_skitter(bus, n):                # a loop: eight legs on stone
+def _fx_skitter(bus, n):                # a loop: a scarab's legs on stone
     for i in range(40):
         at = i * n // 40 + (i * i * 71) % 300
         noise(bus, n, at, 420, 1500 + (i * 577) % 1100, 3, 1, 100 + i)
         sweep(bus, n, at, 500, hz(1500 + (i * 397) % 1300), 0, 1, 380, 10, 3)
 
 
-def _fx_bite(bus, n):
-    s = noise(bus, n, 0, 1800, 3000, 5, 1, 24)
-    burst(bus, n, 700, 6000, 3000, 60, 7, 1700, 300, s)
-    sweep(bus, n, 0, 5000, hz(420), glide(.4, 5000), 0, 900, 40, 7)
+def _fx_jar(bus, n):                    # a clay jar breaks: a dull crack, then the shards
+    s = burst(bus, n, 0, 6000, 3400, 20, 8, 2600, 500, 61)
+    for at, f, a in ((0, 410, 2400), (300, 655, 1700), (2600, 980, 1300), (5200, 1240, 1100), (8300, 890, 900), (12500, 1420, 700), (17000, 1130, 450)):
+        inc = hz(f)
+        fm(bus, n, at, 2600, inc, inc * 23 // 10, 1900, 6, a, 15, 1800, 7)
+        s = noise(bus, n, at, 1200, a * 2 // 3, 5, 0, s)
 
 
-def _fx_squish(bus, n):
-    s = burst(bus, n, 0, 8000, 3600, 60, 7, 1300, 200, 25)
-    for i in range(5):
-        s = burst(bus, n, 900 + i * 1100, 1900, 2300, 100, 6, 2300 - i * 300, 500, s)
-    sweep(bus, n, 0, 5000, hz(200), glide(.35, 5000), 1, 1800, 30, 7)
+def _fx_scratch(bus, n):                # claws on a wall: three strokes
+    s = 63
+    for i in range(3):
+        at = i * 5200
+        s = burst(bus, n, at, 4200, 2600, 1200, 9, 2400 + 300 * i, 3600, s)
+        for k in range(9):
+            s = noise(bus, n, at + k * 420, 300, 900 + (k * 313) % 500, 4, 1, s)
 
 
-def _fx_ouch(bus, n):                   # a blow, and the breath out of you
-    sweep(bus, n, 0, 8000, hz(95), glide(.5, 8000), 3, 4200, 20, 8)
-    burst(bus, n, 0, 5000, 2600, 30, 7, 1700, 300, 26)
-    voice(bus, n, 1500, 5500, hz(155), hz(3), 0, 900, 900, 4000, 9, 700, 500, 0)
-    burst(bus, n, 1500, 9000, 900, 1500, 9, 1500, 700, 27)
+@micropython.viper
+def _throat(out, n: int, start: int, length: int, st, i0: int, i1: int, a0: int, a1: int, b0: int, b1: int, v0: int, v1: int):
+    """A voice: a buzz whose pitch goes from i0 to i1, through a mouth that
+    rings at two pitches (a and b, 4096ths: 2 sin(pi f / RATE)), at a loudness
+    from v0 to v1. st keeps its state from one piece to the next."""
+    o = ptr32(out)
+    z = ptr32(st)
+    ph = z[0]
+    la = (z[1] ^ 0x80000000) - 0x80000000
+    ba = (z[2] ^ 0x80000000) - 0x80000000
+    lb = (z[3] ^ 0x80000000) - 0x80000000
+    bb = (z[4] ^ 0x80000000) - 0x80000000
+    sm = (z[5] ^ 0x80000000) - 0x80000000
+    i = 0
+    while i < length:
+        q = (i << 12) // length
+        ph = (ph + i0 + (((i1 - i0) >> 12) * q)) & 0xFFFFFFFF
+        x = ((ph >> 17) & 0x7FFF) - 16384
+        sm += (x - sm) >> 2
+        f = a0 + (((a1 - a0) * q) >> 12)
+        la += (f * ba) >> 12
+        ba += (f * (((sm - la) >> 2) - (ba >> 2))) >> 12
+        f = b0 + (((b1 - b0) * q) >> 12)
+        lb += (f * bb) >> 12
+        bb += (f * (((sm - lb) >> 2) - (bb >> 2))) >> 12
+        v = v0 + (((v1 - v0) * q) >> 12)
+        p = start + i
+        if p < n:
+            o[p] += ((ba + (bb >> 1) + (sm >> 4)) * v) >> 12
+        i += 1
+    z[0] = ph
+    z[1] = la
+    z[2] = ba
+    z[3] = lb
+    z[4] = bb
+    z[5] = sm
 
 
-def _fx_dead(bus, n):                   # the light goes out
-    for m, at in ((50, 0), (45, 9000), (39, 20000)):
-        inc = note(m)
-        fm(bus, n, at, n - at - 9000, inc, inc * 2, 2200, 11, 2400, 200, 8000, 12)
-    burst(bus, n, 0, n, 3000, 400, 13, 500, 60, 28)
+def _say(bus, n, at, points):
+    """points: (samples, pitch, the mouth's two pitches, loudness), one after the other."""
+    st = array.array("i", (0,) * 6)
+    for k in range(len(points) - 1):
+        (ln, p, a, b, v), (_, p1, a1, b1, v1) = points[k], points[k + 1]
+        _throat(bus, n, at, ln, st, hz(p), hz(p1), _ring(a), _ring(a1), _ring(b), _ring(b1), v, v1)
+        at += ln
+
+
+def _ring(f):
+    return int(8192 * math.sin(math.pi * f / 48000))
+
+
+def _fx_meow(bus, n):                   # "mi-au", a small cat, a question in it
+    _say(bus, n, 0, ((2600, 520, 500, 2300, 0), (4200, 610, 620, 2900, 1500), (6000, 760, 1150, 2500, 3600), (8000, 740, 1400, 2100, 4000),
+                     (7000, 650, 1100, 1700, 3000), (5000, 590, 750, 1300, 1500), (0, 560, 600, 1100, 0)))
+    burst(bus, n, 3000, 24000, 130, 6000, 13, 2600, 1200, 65)
+
+
+def _fx_purr(bus, n):                   # out and in, out and in; high enough for a small loudspeaker
+    s = 67
+    at = 0
+    k = 0
+    while at < n - 6000:
+        part = (at * 4 // n) & 1
+        edge = at * 4 % n                   # soft where the breath turns
+        a = min(edge, n - edge, n // 4) * 4 * 3000 // n
+        s = burst(bus, n, at, 1700, a * (3 if part else 4) // 4, 120, 7, 1250 if part else 900, 420, s)
+        sweep(bus, n, at, 1500, hz(250 if part else 215), glide(.7, 1500), 1, a * 2 // 3, 100, 7)
+        at += (1950 if part else 2130) + (k * 53) % 90
+        k += 1
 
 
 def _fx_gem(bus, n):                    # found: up the scale of the place, and a shimmer
@@ -285,14 +315,7 @@ def _fx_gold(bus, n):                   # gold: two bright rings, the second a f
     noise(bus, n, 0, 300, 700, 4, 1, 51)
 
 
-def _fx_eye(bus, n):                    # the eye opens
-    for i, m in enumerate((62, 66, 69, 74, 78)):
-        inc = note(m)
-        fm(bus, n, i * 3600, 34000, inc, inc * 7 // 2, 1700, 11, 1300, 1500, 9000, 12)
-    burst(bus, n, 0, n, 700, n // 2, 0, 700, 3300, 29)
-
-
-def _fx_won(bus, n):                    # the last diamond
+def _fx_won(bus, n):                    # daylight
     for i, m in enumerate((50, 57, 62, 66, 69, 74, 78, 81)):
         inc = note(m)
         voice(bus, n, i * 5200, 62000 - i * 3000, inc, inc >> 8, 0, 620, 3000, 24000, 0, 700, 900, 3)
@@ -321,11 +344,8 @@ SOUNDS = {
     "tick": (1800, 0, _fx_tick), "paper": (12000, 0, _fx_paper), "cloth": (9000, 0, _fx_cloth),
     "slide": (26000, 0, _fx_slide), "hop": (8000, 0, _fx_hop), "land": (11000, 0, _fx_land),
     "step": (6000, 0, _fx_step), "splash": (14000, 0, _fx_splash), "click": (9000, 0, _fx_click),
-    "bow": (13000, 0, _fx_bow), "thunk": (13000, 0, _fx_thunk), "spikes": (22000, 0, _fx_spikes),
-    "swing": (30000, 0, _fx_swing), "chop": (16000, 0, _fx_chop), "flame": (60000, 0, _fx_gout),
-    "rumble": (62000, 0, _fx_rumble), "roll": (36000, 1, _fx_roll), "hiss": (15000, 0, _fx_hiss),
-    "skitter": (24000, 1, _fx_skitter), "bite": (9000, 0, _fx_bite), "squish": (11000, 0, _fx_squish),
-    "ouch": (16000, 0, _fx_ouch), "dead": (90000, 0, _fx_dead), "gem": (52000, 0, _fx_gem),
-    "coin": (21000, 0, _fx_gold), "eye": (66000, 0, _fx_eye), "won": (130000, 0, _fx_won),
-    "crackle": (48000, 1, _fx_crackle),
+    "thunk": (13000, 0, _fx_thunk), "rumble": (62000, 0, _fx_rumble), "roll": (36000, 1, _fx_roll),
+    "skitter": (24000, 1, _fx_skitter), "jar": (26000, 0, _fx_jar), "scratch": (17000, 0, _fx_scratch),
+    "meow": (34000, 0, _fx_meow), "purr": (110000, 0, _fx_purr), "gem": (52000, 0, _fx_gem),
+    "coin": (21000, 0, _fx_gold), "won": (130000, 0, _fx_won), "crackle": (48000, 1, _fx_crackle),
 }

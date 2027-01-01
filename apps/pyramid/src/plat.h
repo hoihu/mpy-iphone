@@ -12,3 +12,4 @@ int plat_threads(void);
 void plat_turned(int turns);                     // the player turned the picture round
 float plat_target(void);                        // milliseconds a frame may take, 0: any
 extern int plat_alone;                          // nobody is in charge: do not wait for word from the arcade, keep no record
+void stand_before(int what);                     // main.c, for tests

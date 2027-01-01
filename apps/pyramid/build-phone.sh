@@ -5,11 +5,13 @@
 # sdk/gpu/driver.sh). Run as `run.sh ARGS`.
 set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-podman container exists pyramid-dev || podman run -d --name pyramid-dev --platform linux/arm64 \
+box=pyramid-dev-$(echo "$repo" | cksum | cut -d" " -f1)        # one for each checkout: it sees only its own
+podman container exists $box || podman run -d --name $box --platform linux/arm64 \
     -v "$repo:/w" -w /w docker.io/library/alpine:3.22 sh -c \
     'apk add --no-cache build-base linux-headers glslang spirv-tools-dev vulkan-loader-dev vulkan-headers libdrm zlib zstd-libs expat && sleep infinity'
-podman start pyramid-dev >/dev/null
-podman exec pyramid-dev sh -eu -c '
+podman start $box >/dev/null
+[ "${1:-}" != box ] || { echo $box; exit; }
+podman exec $box sh -eu -c '
 cd /w
 [ -n "$(find apps/pyramid/shaders -newer build/pyramid/spv.h -name "*.*" 2>/dev/null)" ] || [ ! -f build/pyramid/spv.h ] && apps/pyramid/shaders/build.sh
 o=build/pyramid/phone

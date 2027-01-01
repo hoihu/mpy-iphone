@@ -1,6 +1,5 @@
-// LOST PYRAMID. You have a good map of the pyramid, but it does not say where
-// you are. Find every diamond, mind the arrows, pits and spiders; then comes
-// the next pyramid, and it is larger. See ../README.md.
+// LOST PYRAMID. Stone guardians bar the way and want gold; a cat knows where
+// things are hidden. Through to the daylight. See ../README.md.
 //
 //   pyramid -pak FILE            play
 //   pyramid -pak FILE -shot F .. one picture (dev-shots.sh)
@@ -58,11 +57,11 @@ static void build_take(void) {                               // the new one beco
 
 // ---------------------------------------------------------------- what is kept
 
-static struct { int best, reached, turn; } rec = {0, 1, 0};
+static struct { int best, reached, turn, out; } rec = {0, 1, 0, 0};      // best, reached: of version 1, kept for it; out: pyramids left by the sunny side
 static void rec_load(void) {
     FILE *f = fopen(plat_save(), "r");
     if (!f) return;
-    if (fscanf(f, "%d %d %d", &rec.best, &rec.reached, &rec.turn) < 2) rec.reached = 1;
+    if (fscanf(f, "%d %d %d %d", &rec.best, &rec.reached, &rec.turn, &rec.out) < 2) rec.reached = 1;
     rec.reached = maxi(1, mini(rec.reached, 999));
     fclose(f);
 }
@@ -71,21 +70,12 @@ static void rec_save(void) {
     snprintf(tmp, sizeof tmp, "%s.new", plat_save());
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "%d %d %d\n", rec.best, rec.reached, rec.turn);
+    fprintf(f, "%d %d %d %d\n", rec.best, rec.reached, rec.turn, rec.out);
     if (fclose(f) == 0) rename(tmp, plat_save());
 }
 
 // ---------------------------------------------------------------- screens
 
-static const char *NAMES[10] = {"THE FORGOTTEN TOMB", "HALLS OF THE JACKAL", "THE CROOKED PASSAGE", "HOUSE OF THE SERPENT", "THE SCARAB KING", "CHAMBERS OF NIGHT",
-                                "THE DROWNED PHARAOH", "A THOUSAND LAMPS", "THE PATIENT DEAD", "THE LAST DYNASTY"};
-static const char *roman(int n) {
-    static char b[24];
-    static const struct { int v; const char *s; } t[] = {{100, "C"}, {90, "XC"}, {50, "L"}, {40, "XL"}, {10, "X"}, {9, "IX"}, {5, "V"}, {4, "IV"}, {1, "I"}};
-    b[0] = 0;
-    for (int i = 0; i < 9; i++) while (n >= t[i].v && strlen(b) < 18) { strcat(b, t[i].s); n -= t[i].v; }
-    return b;
-}
 static int pic[4] = {-1, -1, -1, -1};
 static float T;
 
@@ -136,68 +126,66 @@ static void backdrop(int k, float zoom, float dim) {
 
 static const float GOLDT[4] = {1, .84f, .50f, 1}, PALE[4] = {.98f, .93f, .82f, .95f}, SOFT[4] = {.90f, .82f, .68f, .85f};
 
-static const char *dangers(int n) {
-    static const char *w[] = {"", "ARROWS, PITS AND SPIDERS", "LOW ARROWS, SPIKES AND SCARABS", "SWINGING BLADES AND A ROLLING STONE", "BREATH OF FIRE"};
-    return n < 5 ? w[n] : "ALL OF THEM, AND FASTER";
-}
-
 // ---------------------------------------------------------------- the machine plays
 
+static struct { float t, still, x, z; int calls, pets, petted, kind, led; float idle, halt, leadt, haltt; int halts, ends, was; } B;
 static void bot(Input *in) {
-    static int prev[CELLS], q[CELLS];
     memset(in, 0, sizeof *in);
     if (G.state != ST_PLAY) return;
-    int n = L.n, c = at(&L, cellof(G.p.x), cellof(G.p.z)), a = 0, b = 0, goal = -1;
-    for (int i = 0; i < n * n; i++) prev[i] = -1;
-    for (int i = 0; i < L.nprop; i++) if (L.prop[i].r > .5f) prev[L.prop[i].cell] = n * n;     // not through statues
-    prev[c] = c; q[b++] = c;
-    while (a < b && goal < 0) {
-        int k = q[a++];
-        for (int i = 0; i < L.ngem; i++) if (!L.gem[i].got && L.gem[i].cell == k) goal = k;
-        for (int d = 0; d < 4; d++) if (walk_(&L, k % n + DX[d], k / n + DZ[d])) { int o = k + DX[d] + DZ[d] * n; if (prev[o] < 0) { prev[o] = k; q[b++] = o; } }
+    int n = L.n, c = at(&L, cellof(G.p.x), cellof(G.p.z));
+    v3 t;
+    int go = B.kind = go_next(&t), goal = at(&L, cellof(t.x), cellof(t.z));
+    B.t += 1 / 30.f;
+    for (int i = 0; i < G.nbug; i++) if (!G.bug[i].got && go != GO_EXIT && G.away[at(&L, cellof(G.bug[i].p.x), cellof(G.bug[i].p.z))] >= 0 && G.away[at(&L, cellof(G.bug[i].p.x), cellof(G.bug[i].p.z))] < 4) { t = G.bug[i].p; goal = at(&L, cellof(t.x), cellof(t.z)); }
+    int after = B.led && G.cat.with && (G.cat.state == CAT_LEAD || G.cat.state == CAT_FOLLOW) && go != GO_EXIT && G.act == A_NONE && !G.giving;
+    if (after) { t = G.cat.p; t.y = 0; goal = at(&L, cellof(t.x), cellof(t.z)); }     // -led: wherever she goes
+    if (after && go == GO_GOLD) {                            // ... but what gold you see beside the way, you take
+        float best = 2.6f;
+        for (int i = 0; i < L.ncoin + L.njar; i++) {
+            if (i < L.ncoin ? L.coin[i].got : L.jar[i - L.ncoin].broken) continue;
+            v3 p = i < L.ncoin ? L.coin[i].p : L.prop[L.jar[i - L.ncoin].prop].p, e = sub(p, G.p);
+            e.y = 0;
+            if (len(e) < best && sees(&L, G.p.x, G.p.z, p.x, p.z)) { best = len(e); t = p; t.y = 0; goal = at(&L, cellof(t.x), cellof(t.z)); after = 2; }
+        }
     }
-    if (goal < 0) return;
-    int step = goal;
-    while (prev[step] != c && step != c) step = prev[step];
-    v3 t = centre(step % n, step / n);
-    if (step == goal) for (int i = 0; i < L.ngem; i++) if (!L.gem[i].got && L.gem[i].cell == goal) t = L.gem[i].p;
+    int step = way(c, goal);
+    v3 look = t;
+    if (step >= 0 && step != goal) t = centre(step % n, step / n);
     v3 d = sub(t, G.p); d.y = 0;
-    // things in the way: go round them
-    for (int i = 0; i < L.nprop; i++) if (L.prop[i].r > 0) {
+    float far = len(d);
+    for (int i = 0; i < L.nprop; i++) if (L.prop[i].r > 0) {     // things in the way: go round them
+        int jar = 0;
+        for (int k = 0; k < L.njar; k++) jar |= L.jar[k].prop == i;
         v3 e = sub(L.prop[i].p, G.p); e.y = 0;
-        float l = len(e), rr = L.prop[i].kind == PK_SARCO ? 1.7f : L.prop[i].r + .5f;
-        if (L.prop[i].kind == PK_PEDESTAL && L.prop[i].cell == goal) continue;
-        if (l < rr + .25f && dot(e, d) > 0) { v3 s = cross(V(0, 1, 0), norm(e)); if (dot(s, d) < 0) s = mul(s, -1); d = add(mul(s, 1.2f), mul(norm(e), l < rr ? -.6f : 0)); }
+        float l = len(e), rr = L.prop[i].kind == PK_SARCO ? 1.7f : L.prop[i].r + .45f;
+        if (jar || l >= rr + .25f || dot(e, d) <= 0) continue;
+        v3 s = cross(V(0, 1, 0), norm(e));
+        if (dot(s, d) < 0) s = mul(s, -1);
+        d = add(mul(s, 1.2f), mul(norm(e), l < rr ? -.6f : 0));
     }
-    float dy = wrapa(atan2f(d.x, -d.z) - G.yaw), run = 1;
+    float run = 1;
+    if (step == goal && far < .5f) {                         // there: turn to it, and tap
+        run = 0;
+        if (go == GO_GATE) look = gate_pos(&L.gate[gate_next()]);
+        if (go == GO_SECRET) look = slab_pos();
+        if (go == GO_CHEST) look = L.prop[L.secret.chest].p;
+        d = sub(look, G.p);
+        if (go == GO_EXIT) { d = V(0, 0, -1); run = 1; }
+    }
+    if (after == 1 && G.cat.state == CAT_FOLLOW) run = 0;
+    if (after == 1 && len(sub(G.cat.p, G.p)) < 1.7f) run = 0;
+    float dy = wrapa(atan2f(d.x, -d.z) - G.yaw);
     in->mx = clampf(dy / .0040f, -60, 60);
-    if (fabsf(dy) > .5f) run = .15f;
-    float u = G.v.x * G.v.x + G.v.z * G.v.z;
-    for (int s = 0; s < 2; s++) {                            // a pit: jump from its edge
-        int id = s ? c : step;
-        if (L.c[id].dark != 1) continue;
-        v3 e = sub(centre(id % n, id / n), G.p); e.y = 0;
-        float l = len(e);
-        if (l < S * .5f - PIT0 + .42f && l > .3f && dot(e, yawdir(G.yaw)) > 0 && u > 9) in->jump = 1;
-    }
-    for (int i = 0; i < L.ntrap; i++) {
-        Trap *t2 = &L.trap[i];
-        v3 e = sub(centre(t2->x, t2->z), G.p); e.y = 0;
-        float l = len(e), ahead = dot(norm(e), yawdir(G.yaw));
-        if (l > 4) continue;
-        if (t2->kind == T_ARROW_HI && t2->t >= 0 && t2->t < 1.3f && l < 1.3f) in->duck = 1;
-        if (t2->kind == T_ARROW_LO && t2->t > .3f && t2->t < 1.2f && l < 1.3f) in->jump = 1;
-        if (t2->kind == T_ARROW_FAR && t2->t >= 0 && t2->t < 2.6f) in->duck = 1;
-        if (t2->kind == T_SPIKES && ahead > .5f && l > 1.2f && l < 2.1f) { float p = fmodf(G.time + t2->phase, t2->period) / t2->period; if (p > .12f && p < .93f) run = 0; }
-        if (t2->kind == T_BLADE && ahead > .5f && l > .5f && l < 1.2f) { float x = .74f * sinf((G.time + .18f) * 6.2832f / t2->period + t2->phase); if (fabsf(x) < .45f) run = 0; }
-        if (t2->kind == T_FLAME && l < 1.6f) in->duck = 1;
-        if (t2->kind == T_DROP && t2->t >= 0 && t2->t < 5 && l < 1.8f) in->duck = 1;
-        if (t2->kind == T_SWARM && ahead > .5f && l > .7f && l < 1.5f && t2->state) run = 0;
-    }
-    for (int i = 0; i < G.nsp; i++) if (G.sp[i].alive) {
-        v3 e = sub(G.sp[i].p, G.p); e.y = 0;
-        if (len(e) < 1.3f && dot(e, yawdir(G.yaw)) > 0) in->jump = 1;
-    }
+    if (fabsf(dy) > .5f) run *= .15f;
+    if (G.act && !G.giving && fabsf(dy) < .2f && B.t > .5f) { in->act = 1; B.t = 0; }
+    if (B.led) {
+        B.idle = G.cat.with && G.cat.state == CAT_FOLLOW ? B.idle + 1 / 30.f : 0;
+        if (B.idle > 4) { in->cat = 1; B.idle = 0; B.calls++; }
+    } else if (G.cat.with && G.cat.state != CAT_PET && (int)G.time % 17 == 5 && B.t > .5f) { in->pet = 1; B.t = 0; B.pets++; }       // whatever she is doing
+    if (!B.led && G.cat.with && G.cat.state == CAT_FOLLOW && (int)G.time % 12 == 0 && B.t > .5f) { in->cat = 1; B.t = 0; B.calls++; }
+    B.still = hypotf(G.p.x - B.x, G.p.z - B.z) > .8f || run == 0 ? 0 : B.still + 1 / 30.f;
+    if (B.still == 0) { B.x = G.p.x; B.z = G.p.z; }
+    if (B.still > 3) { in->kx = (int)G.time & 2 ? 1 : -1; if (B.still > 4) B.still = 0; }       // caught on something
     in->ky = -run;
 }
 
@@ -219,17 +207,31 @@ static void ppm(const char *name, int w, int h) {
 }
 
 static struct {
-    int num, seed, noui, map, trap, torch;
-    float x, z, yaw, pitch, bot, every, wait, sd, sh, sy, demo;
-    const char *shot, *pak, *show;
+    int num, seed, noui, map, trap, torch, at, led;
+    int until;
+    float x, z, yaw, pitch, bot, every, wait, sd, sh, sy, demo, face;
+    const char *shot, *pak, *show, *cat;
 } opt = {.trap = -1, .torch = -1, .x = -1, .z = -1, .yaw = 1e9f, .sd = 1.2f, .sh = 1.3f, .pak = "pyramid.pak"};
+
+// for tests: before a guardian (1, 2), the secret door (3), the cat (4), the way out (5), a scarab (6)
+void stand_before(int what) {
+    const Secret *s = &L.secret;
+    v3 o = V(DX[s->dir], 0, DZ[s->dir]);
+    G.yaw = 0; G.v = V(0, 0, 0);
+    if (what <= 2) { const Gate *g = &L.gate[2 - what]; G.p = add(centre(g->x, g->z + 1), V(-g->side * .25f, 0, .5f)); }
+    if (what == 3) { G.p = mad(slab_pos(), o, 1.9f); G.yaw = atan2f(-o.x, o.z); }
+    if (what == 4) G.p = V(L.cat.x, 0, L.cat.z + 2.0f);
+    if (what == 5) G.p = add(L.door, V(0, 0, 5.2f));
+    if (what == 6) { G.p = G.bug[0].p; G.bug[0].p = mad(G.p, yawdir(G.yaw), 1.8f); }
+    G.safe = G.p;
+}
 
 static int headless(int ow, int oh) {
     double a = now();
     build_start(opt.num ? opt.num : 1, opt.seed);
     build_take();
     fprintf(stderr, "pyramid %d: %d x %d, built in %.2f s; %d faces, %d triangles, light map %d\n", L.number, L.n, L.n, now() - a, W.nf, W.ni / 3, W.lmh * 2);
-    game_new(L.number, opt.seed, 5, 0);
+    game_new(L.number, opt.seed);
     Input in;
     memset(&in, 0, sizeof in);
     if (opt.shot) {
@@ -243,7 +245,7 @@ static int headless(int ow, int oh) {
             G.hurtt = 99;
             break;
         }
-        if (opt.trap == T_KINDS) { G.p = mad(G.sp[0].p, V(1, 0, 0), 0); G.sp[0].p = mad(G.p, yawdir(G.yaw), 1.7f); G.hurtt = 99; }
+        if (opt.at) stand_before(opt.at);
         if (opt.torch >= 0 && opt.torch < L.ntorch) {        // before a fire, a little to the side of it
             v3 f = L.torch[opt.torch].p, c = V((cellof(f.x) + .5f) * S, 0, (cellof(f.z) + .5f) * S), d = V(f.x - c.x, 0, f.z - c.z);
             d = len(d) < .3f ? V(1, 0, 0) : norm(d);
@@ -255,7 +257,21 @@ static int headless(int ow, int oh) {
         if (opt.yaw < 1e8f) G.yaw = opt.yaw;
         G.pitch = opt.pitch;
         if (opt.noui) G.time = maxf(G.time, 30);
-        if (opt.map) { G.map = 1; G.mapt = 1; G.revealt = 5; G.pin[0].x = 5.5f; G.pin[0].y = 9.5f; G.npin = 1; L.gem[1].got = 1; G.gems = 1; }
+        if (opt.map) { G.map = 1; G.mapt = 1; G.pin[0].x = 5.5f; G.pin[0].y = 9.5f; G.npin = 1; }
+        if (opt.cat) {                                       // the cat alone, holding still: sit,move,gait,turn,nod,tail,leap,paw,low,yaw (at -sp's distance)
+            CatPose *q = &G.cat.pose;
+            float y = 2.4f;
+            memset(q, 0, sizeof *q);
+            sscanf(opt.cat, "%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &q->sit, &q->move, &q->gait, &q->turn, &q->nod, &q->tail, &q->leap, &q->paw, &q->low, &y);
+            q->t = 1;
+            G.cat.p = mad(G.p, yawdir(G.yaw), opt.sd); G.cat.yaw = y - G.yaw; G.cat.state = CAT_FOLLOW;
+        }
+        if (opt.face) {                                      // the cat's face, from as near as -sp says (and from the side)
+            float a = G.cat.yaw + opt.face - 1, y = G.cat.p.y + .385f * CATS;
+            v3 h = add(G.cat.p, V(.14f * sinf(G.cat.yaw), 0, .14f * cosf(G.cat.yaw)));
+            G.p = add(h, V(sinf(a) * opt.sd, 0, cosf(a) * opt.sd)); G.yaw = -a; G.cat.pose.turn = 0; G.cat.pose.nod = opt.sh;
+            G.eye = y + .12f; G.pitch = atan2f(-.12f, opt.sd) + opt.pitch; G.cat.pose.lids = opt.sy;
+        }
         for (int i = 0; i < 2; i++) {
             game_draw();
             if (opt.show) {
@@ -279,37 +295,60 @@ static int headless(int ow, int oh) {
         fprintf(stderr, "%d triangles, %d draws, exposure %.2f\n", r_tris, r_calls, g_exposure);
         return 0;
     }
-    int deaths = 0, lost = 0, hp = G.hearts, solved = 0, k = 0, most = 0;
-    float next = opt.every;
-    for (float t = 0; t < opt.bot; t += 1 / 30.f) {
-        bot(&in);
-        game_step(1 / 30.f, &in);
-        if (G.hearts < hp) lost += hp - G.hearts;
-        hp = G.hearts;
-        if (G.state == ST_DEAD) { deaths++; G.hearts = hp = 5; G.state = ST_PLAY; G.hurtt = 2; }
-        if (opt.every > 0 && t >= next) {
-            char nm[64];
-            next += opt.every;
-            game_draw();
-            Post p = {.hurt = G.hurt, .flash = G.flash};
-            T = t;
-            finish(&p);
-            most = maxi(most, r_tris);
-            snprintf(nm, sizeof nm, "bot_%03d.ppm", k++);
-            if (!opt.noui) ppm(nm, ow, oh);                  // -noui: only count
+    int k = 0, most = 0, done = 0, from = opt.seed, to = maxi(opt.until, opt.seed);
+    float next = maxf(opt.every, opt.wait);                  // -time: the first picture
+    for (int s = from; s <= to; s++) {                       // one pyramid after the other
+        if (s > from) { build_start(1, s); build_take(); game_new(1, s); }
+        memset(&B, 0, sizeof B);
+        B.led = opt.led;
+        float t = 0, gate1 = 0, gate2 = 0, cat = 0;
+        float far = 0, fast = 0, lost = 0, gone = 0, petd = 0;   // the cat: how far off, how fast, how long out of sight, and where she is petted
+        for (; t < opt.bot && G.state != ST_WON; t += 1 / 30.f) {
+            bot(&in);
+            game_step(1 / 30.f, &in);
+            if (!gate1 && L.gate[1].open > 0) gate1 = t;
+            if (!gate2 && L.gate[0].open > 0) gate2 = t;
+            if (!cat && G.cat.with) cat = t;
+            if (G.cat.with) {
+                v3 d = sub(G.cat.p, G.p); d.y = 0;
+                far = maxf(far, len(d)); fast = maxf(fast, G.cat.speed);
+                gone = len(d) > 2 && !sees(&L, G.p.x, G.p.z, G.cat.p.x, G.cat.p.z) ? gone + 1 / 30.f : 0;
+                lost = maxf(lost, gone);
+                if (G.cat.state == CAT_LEAD) {               // a halt: she stands for a third of a second and more
+                    B.leadt += 1 / 30.f;
+                    if (G.cat.speed < .3f) { B.halt += 1 / 30.f; B.haltt += 1 / 30.f; if (B.halt >= .33f && B.halt - 1 / 30.f < .33f) { B.halts++; } } else B.halt = 0;
+                }
+                if (B.was == CAT_LEAD && G.cat.state != CAT_LEAD && G.cat.state != CAT_PET) { B.ends++; if (G.cat.go == GO_GOLD || G.cat.state == CAT_FOLLOW) { B.halts++; } }
+                B.was = G.cat.state;
+                if (G.cat.state == CAT_PET && G.cat.t >= 0 && G.cat.t - 1 / 30.f < 0) { petd = maxf(petd, len(d)); B.petted++; }
+            }
+            if (opt.every > 0 && t >= next) {
+                char nm[64];
+                next += opt.every;
+                v3 wp = G.p; float wy = G.yaw, wn = G.pitch;
+                if (opt.face) {                              // -face ANGLE -sp DIST: beside the cat on her way
+                    float a = G.cat.yaw + opt.face - 1;
+                    G.p = add(G.cat.p, V(sinf(a) * opt.sd, .42f - G.eye, cosf(a) * opt.sd)); G.yaw = -a; G.pitch = -.06f;
+                }
+                game_draw();
+                G.p = wp; G.yaw = wy; G.pitch = wn;
+                Post p = {.hurt = G.hurt, .flash = G.flash};
+                T = t;
+                finish(&p);
+                most = maxi(most, r_tris);
+                snprintf(nm, sizeof nm, "bot_%03d.ppm", k++);
+                if (!opt.noui) ppm(nm, ow, oh);              // -noui: only count
+            }
         }
-        if (G.state == ST_WON) {
-            solved++;
-            printf("pyramid %d solved after %.0f s; %d lives lost, %d deaths, score %d\n", L.number, G.time, lost, deaths, G.score);
-            if (t + 5 >= opt.bot) break;
-            int nn = L.number + 1, sc = G.score;
-            build_start(nn, opt.seed); build_take(); game_new(nn, opt.seed, 5, sc);
-            hp = 5; lost = deaths = 0;
-        }
+        done += G.state == ST_WON;
+        printf("seed %d: the cat %.1f m off at most, out of sight for %.1f s, %.1f m/s; petted %d of %d times, from %.1f m\n", s, far, lost, fast, B.petted, B.pets, petd);
+        if (opt.led) printf("seed %d: led for %.0f s, %d halts, %.0f s standing, called %d times\n", s, B.leadt, B.halts, B.haltt, B.calls);
+        printf("seed %d: %s after %.0f s; guardians at %.0f and %.0f s, cat at %.0f s; gold %d found, %d left, %d jars, %d scarabs, secret %s%s", s, G.state == ST_WON ? "out" : "STUCK", t, gate1, gate2, cat, G.found, G.gold, G.jars, G.bugs, L.secret.taken ? "found" : "missed", G.state == ST_WON ? "\n" : "");
+        if (G.state != ST_WON) printf(", at %.1f,%.1f wanting %d, purse %d, act %d\n", G.p.x / S, G.p.z / S, B.kind, G.gold, G.act);
     }
-    printf("bot: %d solved; in pyramid %d with %d of %d diamonds, cell %d,%d, %d lives lost\n", solved, L.number, G.gems, L.ngem, cellof(G.p.x), cellof(G.p.z), lost);
+    printf("bot: %d of %d came out\n", done, to - from + 1);
     if (most) printf("at most %d triangles in a frame\n", most);
-    return 0;
+    return done <= to - from;
 }
 
 int main(int argc, char **argv) {
@@ -318,14 +357,17 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *b = i + 1 < argc ? argv[i + 1] : "";
 #define OPT(n) (!strcmp(a, n) && ++i)
-        if (OPT("-torch")) opt.torch = atoi(b); else if (OPT("-n")) opt.num = atoi(b); else if (OPT("-s")) opt.seed = atoi(b); else if (OPT("-at")) sscanf(b, "%f,%f", &opt.x, &opt.z);
+        if (OPT("-torch")) opt.torch = atoi(b); else if (OPT("-before")) opt.at = atoi(b); else if (OPT("-cat")) opt.cat = b; else if (OPT("-face")) opt.face = atof(b) + 1; else if (OPT("-until")) opt.until = atoi(b); else if (OPT("-n")) opt.num = atoi(b); else if (OPT("-s")) opt.seed = atoi(b); else if (OPT("-at")) sscanf(b, "%f,%f", &opt.x, &opt.z);
         else if (OPT("-yaw")) opt.yaw = atof(b) * .0174533f; else if (OPT("-pitch")) opt.pitch = atof(b) * .0174533f; else if (OPT("-shot")) opt.shot = b;
         else if (OPT("-turn")) turns = atoi(b); else if (OPT("-scale")) scale = atof(b); else if (OPT("-pak")) opt.pak = b;
         else if (OPT("-show")) opt.show = b; else if (OPT("-sp")) sscanf(b, "%f,%f,%f", &opt.sd, &opt.sh, &opt.sy);
         else if (OPT("-trap")) opt.trap = atoi(b); else if (OPT("-bot")) opt.bot = atof(b); else if (OPT("-demo")) opt.demo = atof(b); else if (OPT("-every")) opt.every = atof(b); else if (OPT("-time")) opt.wait = atof(b);
-        else if (!strcmp(a, "-noui")) opt.noui = 1; else if (!strcmp(a, "-map")) opt.map = 1; else if (OPT("-threads")) b_threads = atoi(b); else { fprintf(stderr, "pyramid: what is %s?\n", a); return 1; }
+        else if (!strcmp(a, "-led")) opt.led = 1; else if (!strcmp(a, "-noui")) opt.noui = 1; else if (!strcmp(a, "-map")) opt.map = 1; else if (OPT("-threads")) b_threads = atoi(b); else { fprintf(stderr, "pyramid: what is %s?\n", a); return 1; }
     }
-    if (pak_open(opt.pak)) { fprintf(stderr, "pyramid: cannot read %s\n", opt.pak); return 1; }
+    char more[400];                                          // the small pack lies beside the large one
+    const char *sl = strrchr(opt.pak, '/');
+    snprintf(more, sizeof more, "%.*smore.pak", sl ? (int)(sl - opt.pak + 1) : 0, opt.pak);
+    if (pak_open(opt.pak) || pak_open(more)) { fprintf(stderr, "pyramid: cannot read %s and %s\n", opt.pak, more); return 1; }
     int none = opt.shot || opt.bot > 0, ow = turns ? 750 : 1334, oh = turns ? 1334 : 750;
     if (!none) {
         plat_alone = opt.demo > 0;
@@ -339,6 +381,8 @@ int main(int argc, char **argv) {
     if (r_init(ow, oh, turns, scale)) return 2;
     if (scene_load()) { fprintf(stderr, "pyramid: the pack is not complete\n"); return 1; }
     actors_load();
+    things_load();
+    cat_load();
     ui_load();
     static const char *PN[4] = {"pic_title", "pic_far", "pic_near", "pic_dead"};
     for (int i = 0; i < 4; i++) { int t = r_tex(PN[i]); if (t >= 0) pic[i] = r_set(t, -1, -1, -1); }
@@ -347,7 +391,7 @@ int main(int argc, char **argv) {
     if (!opt.seed) opt.seed = (int)(time(NULL) & 0xffffff);
     if (none) return headless(ow, oh);
 
-    int state = ST_TITLE, level = opt.num ? opt.num : rec.reached, seed = opt.seed, score = 0, hearts = 5;
+    int state = ST_TITLE, level = 1, seed = opt.seed;
     double last = now();
     float st = 0, fade = 1;
     char line[96];
@@ -357,8 +401,12 @@ int main(int argc, char **argv) {
         plat_poll(&in);
         if (opt.demo > 0) {                                  // the machine plays, and presses the buttons
             if (T > opt.demo) break;
-            if (state == ST_PLAY) bot(&in); else { memset(&in, 0, sizeof in); in.enter = st > 1.5f; }
-            if (state == ST_PLAY && G.state == ST_DEAD && G.st > 1.5f) in.enter = 1;
+            if (state == ST_PLAY && opt.at) {                // ... or stays with the cat (-before 4) and pets her
+                static int there;
+                if (!there) { there = 1; stand_before(opt.at); }
+                memset(&in, 0, sizeof in); in.pet = G.cat.still > .5f && G.cat.state == CAT_FOLLOW;
+            } else if (state == ST_PLAY) bot(&in); else { memset(&in, 0, sizeof in); in.enter = st > 1.5f; }
+            if (state == ST_PLAY && G.state == ST_WON) in.enter = 1;
         }
         double t = now();
         float dt = clampf((float)(t - last), .001f, .05f);
@@ -375,19 +423,12 @@ int main(int argc, char **argv) {
         fade = maxf(0, fade - dt * 1.4f);
         p.fade = fade;
         if (state == ST_TITLE) {
-            char b[64];
             if (st > .4f && !in.n) scene_warm();             // what is loaded now need not be waited for later
             empty_frame();
             backdrop(0, 1.06f + .02f * sinf(T * .13f), 1);
             ui_rect(0, 0, SW, 196, veil);
             ui_text(SW / 2, 118, "LOST PYRAMID", 1, 104, GOLDT, 1);
-            ui_text(SW / 2, 172, "YOU HAVE A MAP. BUT WHERE ARE YOU?", 0, 30, PALE, 1);
-            snprintf(b, sizeof b, "PYRAMID %s", roman(level));
-            ui_rect(SW / 2 - 260, 520, 520, 66, veil);
-            ui_text(SW / 2, 566, b, 0, 40, PALE, 1);
-            if (level > 1 && button("<", SW / 2 - 310, 553, 78, 78, 42, 0)) level--;
-            if (level < rec.reached && button(">", SW / 2 + 310, 553, 78, 78, 42, 0)) level++;
-            if (rec.best) { snprintf(b, sizeof b, "BEST %d", rec.best); ui_text(SW - 30 - ui_width(b, 0, 30), 236, b, 0, 30, SOFT, 0); }
+            ui_text(SW / 2, 172, "THE GUARDIANS WANT GOLD. THE CAT KNOWS WHERE.", 0, 30, PALE, 1);
             if (button("TURN", SW - 100, SH - 56, 140, 64, 28, 0)) { rec.turn ^= 1; rec_save(); r_turn(rec.turn ? 3 : 1); plat_turned(rec.turn ? 3 : 1); }
             int go = button("ENTER", SW / 2, 654, 400, 96, 50, 1) || in.enter, leave = button("LEAVE", 100, SH - 56, 140, 64, 28, 0);
             finish(&p);
@@ -395,10 +436,9 @@ int main(int argc, char **argv) {
             if (go) {
                 seed = (int)(hash32(seed + level * 77 + (int)(T * 1000)) & 0xffffff);
                 build_start(level, seed);
-                state = ST_LOAD; st = 0; score = 0; hearts = 5; fade = .7f;
+                state = ST_LOAD; st = 0; fade = .7f;
             }
         } else if (state == ST_LOAD) {
-            char b[96];
             static int want;                                 // asked to go in: 1 to be shown, 2 shown
             if (st <= dt) want = 0;
             static int cold;
@@ -408,16 +448,11 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 10; k++) if (tap_[k].down && st > .5f && T - tap_[k].t < st - .4f) in.enter = 1;
             if (in.enter && !want) { want = 1; plat_fx("tick", .6f, 0); }
             empty_frame();
-            // the pyramid ahead: each a little nearer and larger than the last
-            backdrop(level < 4 ? 1 : 2, 1.02f + .10f * ((level - 1) % 3) + .012f * minf(st, 8), .85f);
+            backdrop(1, 1.02f + .012f * minf(st, 8), .95f);
             ui_rect(0, SH - 262, SW, 262, deep);
-            snprintf(b, sizeof b, "PYRAMID %s", roman(level));
-            ui_text(60, SH - 172, b, 1, 78, GOLDT, 0);
-            ui_text(62, SH - 118, NAMES[(level - 1) % 10], 0, 36, PALE, 0);
-            snprintf(b, sizeof b, "BEWARE: %s", dangers(level));
-            ui_text(62, SH - 66, b, 0, 28, SOFT, 0);
-            snprintf(b, sizeof b, "%d DIAMONDS", mini(2 + level, 12));
-            ui_text(SW - 60 - ui_width(b, 0, 40), SH - 180, b, 0, 40, PALE, 0);
+            ui_text(60, SH - 172, "INTO THE PYRAMID", 1, 70, GOLDT, 0);
+            ui_text(62, SH - 112, "GATHER GOLD FOR THE STONE JACKALS.", 0, 32, PALE, 0);
+            ui_text(62, SH - 66, "SOMEBODY WAITS BEHIND THE FIRST ONE.", 0, 32, SOFT, 0);
             // one button, which fills while the pyramid is built
             float x = SW - 390, y = SH - 136, w = 330, h = 92, full = built && !cold ? 1 : minf(progress, .98f);
             float rim[4] = {1, .78f, .42f, .9f}, bk[4] = {.04f, .025f, .015f, 1}, gold[4] = {.52f, .25f, .06f, .9f};
@@ -432,7 +467,7 @@ int main(int argc, char **argv) {
             if (go) {
                 double t1 = now();
                 build_take();
-                game_new(level, seed, hearts, score);
+                game_new(level, seed);
                 state = ST_PLAY; st = 0; fade = 1;
                 snprintf(line, sizeof line, "level %d", level);
                 plat_event(line);
@@ -440,25 +475,26 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "pyramid: number %d entered, %.2f s\n", level, last - t1);
             }
         } else {
-            int act = 0;                                     // 1 on to the next, 2 again, 3 leave
+            int act = 0;                                     // 1 another one, 3 leave
             if (G.state != ST_PAUSE) game_step(dt, &in);
             game_draw();
             p.hurt = G.hurt; p.flash = G.flash;
             if (G.state == ST_FALL) p.fade = maxf(p.fade, smooth(.1f, .7f, G.st));
-            if (G.state == ST_WON) {
-                p.flash = maxf(p.flash, .9f * smooth(.5f, 2.2f, G.st));
-                if (G.st > .3f) ui_text(SW / 2, SH * .42f, "ALL DIAMONDS FOUND", 1, 66, GOLDT, 1);
-                if (G.st > 2.6f) act = 1;
-            }
-            if (G.state == ST_DEAD) {
-                p.hurt = maxf(p.hurt, .75f * smooth(0, 1, G.st)); p.fade = maxf(p.fade, .45f * smooth(.4f, 2, G.st));
-                if (G.st > 1.0f) {
-                    char b[64];
-                    ui_text(SW / 2, 270, "THE PYRAMID KEEPS YOU", 1, 64, GOLDT, 1);
-                    snprintf(b, sizeof b, "%d OF %d DIAMONDS     SCORE %d", G.gems, L.ngem, G.score);
-                    ui_text(SW / 2, 330, b, 0, 32, PALE, 1);
-                    if (button("TRY AGAIN", SW / 2, 470, 460, 100, 48, 1) || in.enter) act = 2;
-                    if (button("LEAVE", SW / 2, 600, 300, 76, 34, 0)) act = 3;
+            if (G.state == ST_WON) {                         // out into the day
+                p.flash = maxf(p.flash, 1.6f * smooth(0, 1.1f, G.st) * smooth(2.6f, 1.4f, G.st));
+                if (G.st > 1.3f) {
+                    char b[96];
+                    ui_rect(0, 0, SW, SH, (float[4]){0, 0, 0, 1});
+                    backdrop(0, 1.06f + .02f * sinf(T * .13f), 1);
+                    ui_rect(0, 40, SW, 300, veil);
+                    ui_text(SW / 2, 140, "DAYLIGHT", 1, 104, GOLDT, 1);
+                    snprintf(b, sizeof b, "%d GOLD     %d OF %d SCARABS     %d OF %d JARS", G.found, G.bugs, G.nbug, G.jars, L.njar);
+                    ui_text(SW / 2, 216, b, 0, 36, PALE, 1);
+                    ui_text(SW / 2, 272, G.cat.with ? "AND A CAT THAT STAYS WITH YOU" : "", 0, 32, SOFT, 1);
+                    if (G.st > 2.2f) {
+                        if (button("ANOTHER PYRAMID", SW / 2, 560, 560, 100, 46, 1) || in.enter) act = 1;
+                        if (button("LEAVE", SW / 2, 672, 300, 76, 34, 0)) act = 3;
+                    }
                 }
             }
             if (G.state == ST_PAUSE) {
@@ -469,30 +505,19 @@ int main(int argc, char **argv) {
                 if (button("LEAVE", SW / 2, 520, 300, 80, 36, 0)) act = 3;
             }
             finish(&p);
-            if (act) { rec.best = maxi(rec.best, G.score); fade = .9f; }
+            if (act) { fade = .9f; if (G.state == ST_WON) { rec.out++; rec_save(); } }
             if (act == 1) {
-                score = G.score + maxi(0, (int)(60 + 45 * L.ngem - G.time)) * 5 + G.hearts * 50;     // quick and whole pays
-                hearts = maxi(G.hearts, 3);
-                rec.best = maxi(rec.best, score);
-                level++;
-                rec.reached = maxi(rec.reached, level);
-            }
-            if (act == 2) { score = G.base_score; hearts = 5; }      // another pyramid of the same size
-            if (act == 1 || act == 2) {
                 seed = (int)(hash32(seed + level) & 0xffffff);
                 build_start(level, seed);
                 state = ST_LOAD; st = 0;
             }
-            if (act == 3) { state = ST_TITLE; level = mini(level, rec.reached); }
-            if (act) { rec_save(); snprintf(line, sizeof line, "score %d", rec.best); plat_event(line); }
+            if (act == 3) { state = ST_TITLE; st = 0; }
         }
         int stride;
         const uint8_t *px = r_pixels(&stride);
         if (px) plat_show(px, stride);
     }
     r_finish();
-    snprintf(line, sizeof line, "score %d", rec.best);
-    plat_event(line);
     plat_event("bye");
     return 0;
 }

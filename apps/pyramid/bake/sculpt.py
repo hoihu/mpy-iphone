@@ -680,7 +680,7 @@ def sarco_(name, tris):
     m.save(name)
 
 
-def jackal():
+def jackal(name="jackal", tris=15000):
     """Anubis lying on his shrine."""
     m = Mesh()
     p, n, i = boxm((-.36, 0, -.72), (.36, .70, .74), .02)
@@ -719,7 +719,7 @@ def jackal():
             d = su(d, cap(a, (.155, .045, -.42), (.165, .038, -.12), .040, .032), .03) # hind feet
         d = su(d, cap(q, (0, .15, -.60), (0, -.42, -.70), .032, .040), .04)            # tail, down the shrine
         return d
-    p, n, i, ao = field(f, (-.26, T - .5, -.78), (.26, T + .92, .70), .0135, 15000)
+    p, n, i, ao = field(f, (-.26, T - .5, -.78), (.26, T + .92, .70), .0135, tris)
     q = p - np.float32([0, T, 0])
     c = np.tile(BLACK, (len(p), 1)); me = np.zeros(len(p), np.float32); ro = np.full(len(p), .66, np.float32)
     ax = np.abs(q[:, 0])
@@ -730,7 +730,7 @@ def jackal():
     for k in (inner, collar, claws, eye):
         c[k] = GOLD; me[k] = 1; ro[k] = .5
     m.add(p, n, i, c, ao=ao, metal=me, rough=ro)
-    m.save("jackal")
+    m.save(name)
 
 
 def skull():
@@ -1098,6 +1098,7 @@ def spider():
     open(OUT + "/spider_body.txt", "w").write(str(body))
 
 
-todo = sys.argv[1:] or ["grain", "scans", "column", "bigcol", "obelisk", "sarco", "jackal", "giants", "palm", "reed", "fallen", "coin", "skull", "urn", "smalls", "handtorch", "spider"]
-for f in todo:
-    globals()[f]()
+if __name__ == "__main__":
+    todo = sys.argv[1:] or ["grain", "scans", "column", "bigcol", "obelisk", "sarco", "jackal", "giants", "palm", "reed", "fallen", "coin", "skull", "urn", "smalls", "handtorch", "spider"]
+    for f in todo:
+        globals()[f]()

@@ -5,7 +5,7 @@ typedef struct { uint16_t x, y, w, h; int16_t ox, oy, adv, pad; } Glyph;
 typedef struct { char name[12]; uint16_t x, y, w, h; } Icon;
 static const Glyph *font;
 static const Icon *icons;
-static int nicon, t_map = -1, set_map = -1;
+static int nicon, t_map[2] = {-1, -1}, set_map[2] = {-1, -1}, set_signs;     // the map without and with the secret chamber
 static const uint8_t *atlas;
 static const float SIZE[2] = {34, 84};
 
@@ -17,6 +17,7 @@ void ui_load(void) {
     int t = r_tex("ui");
     set_ui = r_set(t, -1, -1, -1);
     atlas = pak_find("ui", NULL, NULL, NULL, NULL);
+    set_signs = r_set(r_tex("signs"), -1, -1, -1);
 }
 
 static void quad(int set, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, const float c[4]) {
@@ -63,6 +64,9 @@ void ui_icon(const char *name, float cx, float cy, float h, const float col[4], 
         for (int q = 0; q < 4; q++) v[k].c[q] = (uint8_t)(clampf(col[q], 0, 1) * 255 + .5f);
     }
 }
+void ui_sign(int k, float cx, float cy, float h, const float col[4]) {
+    quad(set_signs, cx - h / 2, cy - h / 2, cx + h / 2, cy + h / 2, (k + .01f) / SG_N, .01f, (k + .99f) / SG_N, .99f, col);
+}
 void ui_rect(float x, float y, float w, float h, const float col[4]) {
     const Icon *i = icon("white");
     float u = (i->x + i->w / 2) / 1024.f, v = (i->y + i->h / 2) / 1024.f;
@@ -98,7 +102,20 @@ static void stamp(uint8_t *im, const char *name, float cx, float cy, float h, co
     }
 }
 
-void ui_map_make(const Level *l) {
+// Daylight on the map: a sun with rays (a round sign would pass for a coin).
+static void daylight(uint8_t *im, float cx, float cy, float h) {
+    static const float c[3] = {.96f, .62f, .08f};
+    float R = h / 2;
+    for (int y = maxi((int)(cy - R), 0); y <= cy + R && y < MP; y++) for (int x = maxi((int)(cx - R), 0); x <= cx + R && x < MP; x++) {
+        float dx = x - cx, dy = y - cy, r = sqrtf(dx * dx + dy * dy) / R, t = atan2f(dy, dx) * 8 / 6.2831853f, off = fabsf(t - roundf(t));
+        float a = clampf((.48f - r) * R + .5f, 0, 1);
+        if (r > .58f && r < 1) a = clampf(((1 - r) * .55f - off) * r * R * .785f + .5f, 0, 1);
+        uint8_t *o = im + (y * MP + x) * 4;
+        for (int k = 0; k < 3; k++) o[k] = (uint8_t)(o[k] * (1 - a) + 255 * c[k] * a);
+    }
+}
+
+static void paint(const Level *l, int all) {
     static uint8_t im[MP * MP * 4];
     memcpy(im, pak_find("papyrus", NULL, NULL, NULL, NULL), sizeof im);
     cellpx = (MP - 2 * M0) / (float)l->n;
@@ -108,7 +125,7 @@ void ui_map_make(const Level *l) {
     for (int j = 0; j < 65; j++) for (int i = 0; i < 65; i++) { wx[j][i] = rndr(&r, -1, 1); wy[j][i] = rndr(&r, -1, 1); }
 #define SMP(t, x, y, k) ({ float a_ = (x) / (k), b_ = (y) / (k); int i_ = (int)a_ & 63, j_ = (int)b_ & 63; a_ -= (int)a_; b_ -= (int)b_; \
         lerpf(lerpf(t[j_][i_], t[j_][i_ + 1], a_), lerpf(t[j_ + 1][i_], t[j_ + 1][i_ + 1], a_), b_); })
-#define SOL(px, py) ({ int a1 = (int)floorf(((px) - M0) / cellpx), b1 = (int)floorf(((py) - M0) / cellpx); a1 < 0 || b1 < 0 || a1 >= l->n || b1 >= l->n ? -1 : l->c[b1 * l->n + a1].kind == SOLID; })
+#define SOL(px, py) ({ int a1 = (int)floorf(((px) - M0) / cellpx), b1 = (int)floorf(((py) - M0) / cellpx); a1 < 0 || b1 < 0 || a1 >= l->n || b1 >= l->n ? -1 : l->c[b1 * l->n + a1].kind == SOLID || (!all && l->c[b1 * l->n + a1].zone == 9); })
     for (int y = 0; y < MP; y++) for (int x = 0; x < MP; x++) {
         float px = x + SMP(wx, x, y, 23.f) * 1.6f + SMP(wx, x, y, 7.f) * .8f, py = y + SMP(wy, x, y, 23.f) * 1.6f + SMP(wy, x, y, 7.f) * .8f;
         int s = SOL(px, py);
@@ -131,23 +148,26 @@ void ui_map_make(const Level *l) {
         if (e) { m[0] = .30f; m[1] = .20f; m[2] = .13f; }
         for (int k = 0; k < 3; k++) o[k] = (uint8_t)clampf(o[k] * lerpf(1, m[k], fade), 0, 255);
     }
-    static const char *RI[R_TYPES] = {"sarco", "cat", "obelisk", "pool", "treasure", "column", "jackal", "guard", "forest", "abyss", "tree"};
-    static const float ink[3] = {.62f, .20f, .10f}, sun[3] = {.95f, .66f, .10f}, fire[3] = {.80f, .26f, .06f}, blue[3] = {.10f, .30f, .60f}, foot[3] = {.24f, .15f, .10f};
+    static const char *RI[R_TYPES] = {"sarco", "cat", "obelisk", "pool", "treasure", "column", "jackal", "guard", "forest", "abyss", "tree", "", "sun"};
+    static const float ink[3] = {.62f, .20f, .10f}, fire[3] = {.80f, .26f, .06f}, blue[3] = {.10f, .30f, .60f}, foot[3] = {.24f, .15f, .10f};
 #define PX(v) (M0 + (v) * cellpx)
     for (int i = 0; i < l->nroom; i++) {
         const Room *q = &l->room[i];
         const float *k = q->type == R_POOL ? blue : ink;
+        if (q->type == R_EXIT) { daylight(im, PX(q->x + q->w * .5f), PX(q->z + q->d * .5f), cellpx * 2.6f); continue; }
+        if (q->type == R_JARS) continue;                     // (one finds out)
         stamp(im, RI[q->type], PX(q->x + q->w * .5f), PX(q->z + q->d * .5f), cellpx * (mini(q->w, q->d) > 3 ? 3.4f : 2.3f), k, .92f);
     }
-    for (int i = 0; i < l->n * l->n; i++) if (l->c[i].shaft && l->c[i].kind == HALL) stamp(im, "sun", PX(i % l->n + .5f), PX(i / l->n + .5f), cellpx * .80f, sun, 1);
+    for (int i = 0; i < l->n * l->n; i++) if (l->c[i].shaft && l->c[i].kind == HALL && (all || l->c[i].zone != 9)) daylight(im, PX(i % l->n + .5f), PX(i / l->n + .5f), cellpx * .9f);
     for (int i = 0; i < l->ntorch; i++) if (!l->torch[i].brazier) stamp(im, "fire", PX(l->torch[i].p.x / S), PX(l->torch[i].p.z / S), cellpx * .72f, fire, .9f);
     stamp(im, "foot", PX(l->sx + .5f), PX(l->sz + .5f), cellpx * 1.0f, foot, 1);
-    stamp(im, "sun", MP - 48, 50, 54, sun, .95f);            // where the sunbeams come from
-    r_set_free(set_map);
-    r_tex_free(t_map);
-    t_map = r_tex_new(MP, MP, 1, im, 0);
-    set_map = r_set(t_map, -1, -1, -1);
+    if (all) stamp(im, "treasure", PX(l->secret.x - DX[l->secret.dir] + .5f), PX(l->secret.z - DZ[l->secret.dir] + .5f), cellpx * 1.1f, ink, .95f);
+    r_set_free(set_map[all]);
+    r_tex_free(t_map[all]);
+    t_map[all] = r_tex_new(MP, MP, 1, im, 0);
+    set_map[all] = r_set(t_map[all], -1, -1, -1);
 }
+void ui_map_make(const Level *l) { paint(l, 0); paint(l, 1); }
 
 #define MAPS 690.f                  // the open map on the screen
 static float mapx(void) { return -MAPS - 30 + (MAPS + 48) * G.mapt; }
@@ -163,20 +183,20 @@ static void map(void) {
     const Level *l = G.l;
     float x = mapx(), y = 30, k = MAPS / MP, a = 1;
     float w[4] = {1, 1, 1, a};
-    ui_pic(set_map, x, y, MAPS, MAPS, 0, 0, 1, 1, w);
+    ui_pic(set_map[l->secret.opening != 0], x, y, MAPS, MAPS, 0, 0, 1, 1, w);
 #define SX(c) (x + (M0 + (c) * cellpx) * k)
 #define SY(c) (y + (M0 + (c) * cellpx) * k)
     float q = maxf(cellpx * k * 1.15f, 21);
-    for (int i = 0; i < l->ngem; i++) {
-        const Gem *g = &l->gem[i];
-        const float *c = GEMCOL[g->kind];
-        float cx = SX(g->p.x / S), cy = SY(g->p.z / S);
-        if (g->got) { float d[4] = {.25f, .16f, .10f, .55f}; ui_icon("gem", cx, cy, q * .8f, d, 0); }
-        else {
-            float o[4] = {.12f, .06f, .03f, .9f}, col[4] = {c[0], c[1], c[2], 1}, p = 1 + .07f * sinf(G.time * 3 + i);
-            ui_icon("gem", cx, cy, q * 1.26f * p, o, 0);
-            ui_icon("gem", cx, cy, q * p, col, 0);
-        }
+    for (int i = 0; i < l->ncoin; i++) if (!l->coin[i].got) {
+        float o[4] = {.35f, .18f, .03f, .8f}, c[4] = {1, .76f, .20f, 1};
+        ui_icon("disc", SX(l->coin[i].p.x / S), SY(l->coin[i].p.z / S), 9, o, 0);
+        ui_icon("disc", SX(l->coin[i].p.x / S), SY(l->coin[i].p.z / S), 6.5f, c, 0);
+    }
+    for (int i = 0; i < l->ngate; i++) {
+        v3 p = gate_pos(&l->gate[i]);
+        float o[4] = {1, .93f, .78f, .9f}, c[4] = {.10f, .07f, .05f, l->gate[i].open > 0 ? .45f : 1};
+        ui_icon("disc", SX(p.x / S), SY(p.z / S), q * 1.5f, o, 0);
+        ui_icon("jackal", SX(p.x / S), SY(p.z / S), q * .95f, c, 0);
     }
     for (int i = 0; i < G.npin; i++) {                       // your own marks: a red cross
         float c[4] = {.75f, .06f, .03f, 1}, o[4] = {1, .95f, .85f, .9f}, px = SX(G.pin[i].x), py = SY(G.pin[i].y);
@@ -189,12 +209,16 @@ static void map(void) {
             for (int j = 0; j < 4; j++) { v[j].p[0] = p[j][0]; v[j].p[1] = p[j][1]; v[j].uv[0] = U; v[j].uv[1] = W; v[j].c[0] = 190; v[j].c[1] = 16; v[j].c[2] = 8; v[j].c[3] = 255; }
         }
     }
-    if (G.revealt > 0) {                                     // the eye's gift
-        float al = clampf(G.revealt, 0, 1) * (.75f + .25f * sinf(G.time * 9)), c[4] = {1, .16f, .05f, al}, g[4] = {1, .55f, .1f, al * .8f}, px = SX(G.p.x / S), py = SY(G.p.z / S);
-        float pu = fmodf(G.time * 1.2f, 1), rg[4] = {1, .2f, .05f, al * (1 - pu)};
-        ui_icon("ring", px, py, 30 + 90 * pu, rg, 0);
-        ui_icon("glow", px, py, 84, g, 0);
-        ui_icon("arrow", px, py, 34, c, G.yaw);
+    if (G.cat.with) {
+        float o[4] = {.25f, .10f, .02f, .9f}, c[4] = {1, .60f, .20f, 1};
+        ui_sign(SG_CAT, SX(G.cat.p.x / S), SY(G.cat.p.z / S), 31, o);
+        ui_sign(SG_CAT, SX(G.cat.p.x / S), SY(G.cat.p.z / S), 25, c);
+    }
+    {                                                        // you
+        float c[4] = {1, .16f, .05f, 1}, g[4] = {1, .55f, .1f, .6f}, px = SX(G.p.x / S), py = SY(G.p.z / S), pu = fmodf(G.time * .7f, 1), rg[4] = {1, .2f, .05f, .8f * (1 - pu)};
+        ui_icon("ring", px, py, 26 + 46 * pu, rg, 0);
+        ui_icon("glow", px, py, 70, g, 0);
+        ui_icon("arrow", px, py, 32, c, G.yaw);
     }
 }
 
@@ -205,7 +229,7 @@ void ui_volume(int p) { vol = p; volt = p < 0 ? 0 : G.time + 1.3f; }
 
 void ui_hud(void) {
     float in = clampf(G.time - 1.2f, 0, 1);
-    float white[4] = {1, 1, 1, .92f * in}, dark[4] = {0, 0, 0, .38f * in};
+    float dark[4] = {0, 0, 0, .38f * in};
     map();
     // the map's corner, pause
     float gold[4] = {1, .84f, .52f, .95f * in};
@@ -216,26 +240,72 @@ void ui_hud(void) {
         ui_icon("disc", SW - 44, 44, 56, dark, 0);
         ui_rect(SW - 53, 33, 6, 22, p); ui_rect(SW - 41, 33, 6, 22, p);
     }
-    // life
-    for (int i = 0; i < 5; i++) {
-        int on = i < G.hearts;
-        float c[4] = {on ? 1.f : .1f, on ? .30f : .08f, on ? .22f : .07f, (on ? 1 : .55f) * in}, x = SW - 112 - i * 38;
-        float h = 48 + (i == G.hearts && G.hurt > 0 ? 22 * G.hurt : 0) + (on && G.hearts == 1 ? 5 * sinf(G.time * 7) : 0);
-        float o[4] = {0, 0, 0, .55f * in};
-        ui_icon("ankh", x + 2, 46, h, o, 0);
-        ui_icon("ankh", x, 44, h, c, 0);
+    // your purse; it jumps a little when something goes in or out
+    static int had; static float hop;
+    if (G.gold != had) { had = G.gold; hop = G.time + .18f; }
+    {
+        char b[24];
+        snprintf(b, sizeof b, "%d", G.gold);
+        float k = 1 + .18f * clampf((hop - G.time) * 6, 0, 1), x = SW - 130, o[4] = {0, 0, 0, .5f * in}, c[4] = {1, .78f, .30f, in}, t[4] = {1, .93f, .72f, in}, w = ui_width(b, 0, 44);
+        ui_sign(SG_COIN, x - w - 36 + 2, 46, 52 * k, o);
+        ui_sign(SG_COIN, x - w - 36, 44, 50 * k, c);
+        ui_text(x - w, 60, b, 0, 44, t, 0);
     }
-    // diamonds
-    int n = G.l->ngem;
-    float x0 = SW / 2 - (n - 1) * 21;
-    if (G.mapt > .3f) x0 = SW - 330 - (n - 1) * 42;
-    for (int i = 0, k = 0; i < n; i++) {
-        const Gem *g = &G.l->gem[i];
-        const float *c = GEMCOL[g->kind];
-        float o[4] = {0, 0, 0, .55f * in}, col[4] = {c[0], c[1], c[2], in}, em[4] = {.32f, .30f, .28f, .65f * in};
-        ui_icon("gem", x0 + k * 42, 42, 42, o, 0);
-        ui_icon("gem", x0 + k * 42, 42, 36, g->got ? col : em, 0);
-        k++;
+    // what the guardian asks for, above his bowl
+    if (G.gate >= 0 && G.state == ST_PLAY && G.mapt < .3f) {
+        const Gate *g = &G.l->gate[G.gate];
+        float x, y;
+        if (scene_project(add(g->bowl, V(0, 1.45f, 0)), &x, &y)) {
+            char b[24];
+            snprintf(b, sizeof b, "%d / %d", g->paid, g->price);
+            float w = ui_width(b, 0, 46), bg[4] = {.04f, .025f, .015f, .72f}, rim[4] = {1, .78f, .42f, .9f}, c[4] = {1, .78f, .30f, 1}, t[4] = {1, .93f, .74f, 1}, part = (float)g->paid / g->price;
+            x = clampf(x, w / 2 + 70, SW - w / 2 - 230); y = clampf(y, 150, SH - 190);
+            float W = w + 96, fill[4] = {.95f, .62f, .18f, .9f};
+            ui_rect(x - W / 2 - 2, y - 38, W + 4, 80, rim);
+            ui_rect(x - W / 2, y - 36, W, 76, bg); ui_rect(x - W / 2, y - 36, W, 76, bg);
+            ui_sign(SG_COIN, x - W / 2 + 38, y - 4, 50, c);
+            ui_text(x - W / 2 + 74, y + 12, b, 0, 46, t, 0);
+            ui_rect(x - W / 2 + 10, y + 28, (W - 20) * part, 6, fill);
+        }
+    }
+    // the hand: it is there when there is something to do, and shows what
+    if (G.act && G.state == ST_PLAY && G.mapt < .3f) {
+        float a = clampf(G.actt * 6, 0, 1), k = 1 + .05f * sinf(G.time * 5), dim = G.act == A_GIVE && !G.gold ? .45f : 1;
+        float d[4] = {.30f, .15f, .04f, .78f * a}, r[4] = {1, .82f, .46f, a * dim}, c[4] = {1, .95f, .82f, a * dim}, g[4] = {1, .80f, .32f, a * dim}, pu = fmodf(G.time * .9f, 1), rg[4] = {1, .82f, .46f, a * dim * (1 - pu) * .7f};
+        ui_icon("disc", CATBX, HANDBY, 142 * k, d, 0);
+        ui_icon("ring", CATBX, HANDBY, 142 * k, r, 0);
+        ui_icon("ring", CATBX, HANDBY, 142 + 60 * pu, rg, 0);
+        if (G.act == A_GIVE) { ui_sign(SG_HAND, CATBX, HANDBY + 12, 82 * k, c); ui_sign(SG_COIN, CATBX + 4, HANDBY - 36, 44 * k, g); }
+        else ui_sign(SG_HAND, CATBX, HANDBY, 92 * k, c);
+    }
+    // the cat's button; it glows when she wants to show something
+    if (G.cat.with && (G.state == ST_PLAY || G.state == ST_FALL) && G.mapt < .5f) {
+        int on = G.callt > 0, busy = G.cat.state == CAT_LEAD || G.cat.state == CAT_SHOW;
+        float pu = fmodf(G.time * 1.1f, 1), d[4] = {busy ? .42f : 0, busy ? .22f : 0, busy ? .05f : 0, .55f}, r[4] = {1, .82f, .46f, on || busy ? 1 : .55f}, c[4] = {1, on ? .74f : .86f, on ? .34f : .66f, on || busy ? 1 : .85f}, rg[4] = {1, .74f, .30f, (1 - pu) * .9f};
+        float k = on ? 1 + .06f * sinf(G.time * 9) : 1;
+        ui_icon("disc", CATBX, CATBY, 126 * k, d, 0);
+        ui_icon("ring", CATBX, CATBY, 126 * k, r, 0);
+        if (on) ui_icon("ring", CATBX, CATBY, 126 + 70 * pu, rg, 0);
+        ui_sign(SG_CAT, CATBX, CATBY - 2, 84 * k, c);
+        // not before your eyes: a small arrow on the rim says which way to turn
+        v3 h = sub(G.cat.p, G.p);
+        int w = -1, a = at(G.l, cellof(G.p.x), cellof(G.p.z)), b = at(G.l, cellof(G.cat.p.x), cellof(G.cat.p.z)), s = sees(G.l, G.p.x, G.p.z, G.cat.p.x, G.cat.p.z);
+        if (!s && (w = way(a, b)) >= 0) h = sub(centre(w % G.l->n, w / G.l->n), G.p);
+        float e = wrapa(atan2f(h.x, -h.z) - G.yaw);
+        if (G.mapt < .1f && (!s || fabsf(e) > .62f)) ui_icon("arrow", CATBX + 84 * sinf(e), CATBY - 84 * cosf(e), 44, c, e);
+        // the hand for her: always there
+        int pet = G.cat.state == CAT_PET;
+        float q[4] = {pet ? .42f : 0, pet ? .16f : 0, pet ? .08f : 0, .5f}, p[4] = {1, .82f, .46f, pet ? 1 : .5f}, o[4] = {1, .93f, .80f, pet ? 1 : .8f}, hr[4] = {1, .45f, .40f, pet ? 1 : .9f};
+        ui_icon("disc", PETBX, CATBY, 112, q, 0);
+        ui_icon("ring", PETBX, CATBY, 112, p, 0);
+        ui_sign(SG_HAND, PETBX - 5, CATBY + 5, 64, o); ui_sign(SG_HEART, PETBX + 27, CATBY - 26, 29, hr);
+    }
+    // she likes it
+    if (G.cat.state == CAT_PET) for (int i = 0; i < 5; i++) {
+        float u = G.cat.t * .75f - i * .22f, x, y;
+        if (u <= 0 || u >= 1 || !scene_project(add(G.cat.p, V(0, .75f, 0)), &x, &y)) continue;
+        float c[4] = {1, .40f, .36f, sinf(u * 3.14f)};
+        ui_sign(SG_HEART, x + 46 * sinf(i * 2.4f + u * 3), y - 30 - 130 * u, 30 + 14 * sinf(i * 1.7f), c);
     }
     if (G.time < volt) {
         float a = clampf((volt - G.time) * 3, 0, 1), b[4] = {0, 0, 0, .5f * a}, c[4] = {1, .84f, .52f, .9f * a};
@@ -255,16 +325,14 @@ void ui_hud(void) {
         }
     }
     // the first steps: where the thumbs go
-    if (G.l->number == 1 && G.time < 9.5f && G.time > 2.0f && G.state == ST_PLAY) {
-        float a = smooth(2, 2.6f, G.time) * smooth(9.5f, 8.7f, G.time) * .8f, c[4] = {1, 1, 1, a * .8f}, t = G.time * 2.2f, y = 560;
+    if (G.time < 8.5f && G.time > 2.0f && G.state == ST_PLAY) {
+        float a = smooth(2, 2.6f, G.time) * smooth(8.5f, 7.7f, G.time) * .8f, c[4] = {1, 1, 1, a * .8f}, t = G.time * 2.2f, y = 560;
         float pr = 96 + 12 * sinf(t * 1.4f);
         ui_icon("ring", 210, y, pr + 70, c, 0);
         ui_icon("disc", 210, y, pr, c, 0);
         ui_text(210, y + 142, "HOLD: WALK", 0, 34, c, 1);
-        float ph = fmodf(G.time, 4.5f);
-        float dx = ph < 1.5f ? 90 * sinf(ph * 4.2f) : 0, dy = ph > 1.5f && ph < 3 ? -130 * smooth(1.6f, 1.9f, ph) : ph >= 3 ? 130 * smooth(3.1f, 3.4f, ph) : 0;
-        ui_icon("disc", 1090 + dx, y - 30 + dy, 74, c, 0);
-        ui_text(1090, y + 142, ph < 1.5f ? "LOOK" : ph < 3 ? "FLICK UP: JUMP" : "FLICK DOWN: DUCK", 0, 34, c, 1);
+        ui_icon("disc", 1090 + 90 * sinf(t), y - 30, 74, c, 0);
+        ui_text(1090, y + 142, "LOOK", 0, 34, c, 1);
         c[3] = a;
         ui_text(150, 70, "MAP", 0, 34, c, 0);
     }
@@ -273,12 +341,4 @@ void ui_hud(void) {
         float d[4] = {1, 1, 1, .13f};
         ui_icon("disc", G.sx0, G.sy0, 104, d, 0);
     }
-    // what it is worth so far
-    if (in > 0) {
-        char b[24];
-        snprintf(b, sizeof b, "%d", G.score);
-        float c[4] = {1, .84f, .52f, .9f * in};
-        ui_text(SW - 28 - ui_width(b, 0, 30), 104, b, 0, 30, c, 0);
-    }
-    (void)white;
 }

@@ -1,7 +1,7 @@
 #ifdef __APPLE__
 // A window on the Mac, to play without a phone. A mouse button is a finger;
 // or W A S D and the arrow keys (right click: look with the mouse), Space to
-// jump, C or Shift to duck, M for the map, Esc to pause.
+// jump, E for the hand, Q for the cat, M for the map, Esc to pause.
 #include "plat.h"
 #include <SDL.h>
 #include <unistd.h>
@@ -83,14 +83,16 @@ int plat_init(int *w, int *h, int *turn) {
     SDL_AudioSpec sp = {.freq = 48000, .format = AUDIO_S16SYS, .channels = 1, .samples = 512, .callback = mix};
     dev = SDL_OpenAudioDevice(NULL, 0, &sp, NULL, 0);
     script_load();
-    if (dev) { SDL_PauseAudioDevice(dev, 0); plat_loop(0, "tomb", .35f, 0); }
+    if (dev) { SDL_PauseAudioDevice(dev, 0); plat_loop(0, "oasis", .35f, 0); }
     return 0;
 }
 // PYRAMID_SCRIPT: fingers from a file, for tests without a window (with
 // SDL_VIDEODRIVER=dummy). A line each, times in seconds, sideways coordinates:
 //   T drag ID X0 Y0 X1 Y1 SECS    a finger comes down, moves, goes up
 //   T shot NAME                   the picture, as NAME.ppm
-//   T win                         every diamond is found
+//   T win                         out into the day
+//   T before N                    stand before something: see -before in main.c
+//   T gold N                      in the purse
 //   T quit
 static struct { float t, x0, y0, x1, y1, d; int id, kind; char name[40]; } act[200];
 static int nact;
@@ -109,6 +111,8 @@ static void script(Input *in) {
         if (act[i].kind == 1 && u >= 0) { snprintf(want, sizeof want, "%s", act[i].name); act[i].kind = 9; }
         if (act[i].kind == 2 && u >= 0) quit = 1;
         if (act[i].kind == 3 && u >= 0) { G.state = ST_WON; G.st = 0; act[i].kind = 9; }
+        if (act[i].kind == 4 && u >= 0) { stand_before(act[i].id); act[i].kind = 9; }
+        if (act[i].kind == 5 && u >= 0) { G.gold = act[i].id; act[i].kind = 9; }
     }
 }
 static void script_load(void) {
@@ -123,6 +127,8 @@ static void script_load(void) {
         else if (!strcmp(w, "shot") && sscanf(l + n, "%39s", act[nact].name) == 1) act[nact++].kind = 1;
         else if (!strcmp(w, "quit")) act[nact++].kind = 2;
         else if (!strcmp(w, "win")) act[nact++].kind = 3;
+        else if (!strcmp(w, "before") && sscanf(l + n, "%d", &act[nact].id) == 1) act[nact++].kind = 4;
+        else if (!strcmp(w, "gold") && sscanf(l + n, "%d", &act[nact].id) == 1) act[nact++].kind = 5;
     }
     if (f) fclose(f);
 }
@@ -140,7 +146,10 @@ void plat_poll(Input *in) {
             case SDLK_SPACE: in->jump = 1; break;
             case SDLK_m: in->map = 1; break;
             case SDLK_ESCAPE: in->esc = 1; if (look) { look = 0; SDL_SetRelativeMouseMode(0); } break;
-            case SDLK_RETURN: in->enter = 1; break;
+            case SDLK_RETURN: in->enter = in->act = 1; break;
+            case SDLK_e: in->act = 1; break;
+            case SDLK_q: in->cat = 1; break;
+            case SDLK_f: in->pet = 1; break;
         }
     }
     const Uint8 *k = SDL_GetKeyboardState(NULL);
@@ -158,7 +167,7 @@ void plat_show(const uint8_t *p, int stride) {
         fprintf(f, "P6\n%d %d\n255\n", W, H);
         for (int i = 0; i < W * H; i++) { uint8_t q[3] = {p[i * 4 + 2], p[i * 4 + 1], p[i * 4]}; fwrite(q, 3, 1, f); }
         fclose(f);
-        printf("%.1f s: %s; hearts %d, gems %d, at %.1f %.1f y %.2f, yaw %.0f, duck %.1f, state %d\n", clock_, n, G.hearts, G.gems, G.p.x / S, G.p.z / S, G.p.y, G.yaw * 57.3f, G.ducked, G.state);
+        printf("%.1f s: %s; gold %d, act %d, at %.1f %.1f y %.2f, yaw %.0f, duck %.1f, state %d\n", clock_, n, G.gold, G.act, G.p.x / S, G.p.z / S, G.p.y, G.yaw * 57.3f, G.ducked, G.state);
     }
     SDL_UpdateTexture(tx, NULL, p, stride);
     SDL_RenderClear(ren);

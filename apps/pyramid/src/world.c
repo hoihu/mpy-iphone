@@ -276,7 +276,7 @@ static void floor_(const Face *f) {
     static const float TILE[5] = {3.6f, 2.4f, 2.4f, 2.9f, 2.4f};
     float ts = 1 / TILE[f->mat - M_FLOOR];
     int trap = 0;
-    for (int i = 0; i < l->ntrap; i++) if (at(l, l->trap[i].x, l->trap[i].z) == f->cell && l->trap[i].kind != T_DROP) trap = 1;
+    for (int i = 0; i < l->ntrap; i++) if (at(l, l->trap[i].x, l->trap[i].z) == f->cell) trap = 1;
     float gx[K + 1], gz[K + 1];
     if (q->dark >= 3) { abyss(f); return; }
     int cx = f->cell % l->n, cz = f->cell / l->n, axis = 0;

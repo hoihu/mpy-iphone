@@ -13,7 +13,7 @@ typedef struct { float m[12], lr[4], lg[4], lb[4], k[4], tint[4]; } Push;     //
 typedef struct { float hurt, flash, fade, glow, time; } Post;
 typedef struct { float p[2], uv[2]; uint8_t c[4]; } UiVtx;
 
-enum { P_WALL, P_FLOOR, P_PROP, P_GEM, P_WATER, P_SHAFT, P_SPRITE, P_DOWN, P_BLUR, P_POST, P_UI, P_N };
+enum { P_WALL, P_FLOOR, P_PROP, P_GEM, P_COAT, P_FUR, P_WATER, P_SHAFT, P_SPRITE, P_DOWN, P_BLUR, P_POST, P_UI, P_N };
 
 int r_init(int out_w, int out_h, int turns, float scale);  // the output, how it is turned, and the picture's size against it
 void r_turn(int turns);                                     // the other way round (1 or 3)
@@ -41,8 +41,9 @@ void r_finish(void);                                        // wait for the GPU
 void r_target(float ms);                                    // draw fewer pixels when a frame takes longer (0: always all)
 float r_scale(void);
 extern int r_tris, r_calls;                                 // the A8's tiler has room for some 70 000 triangles a frame
-#define TRI_FULL 56000                                      // from here on things that can be spared are left out
-#define TRI_HARD 63000                                      // and from here on everything but the torch in the hand
+extern int r_keep;                                           // kept back for what comes last (the cat): set for each frame
+#define TRI_FULL (56000 - r_keep)                           // from here on things that can be spared are left out
+#define TRI_HARD (63000 - r_keep)                                      // and from here on everything but the torch in the hand
 
 // the pack
 int pak_open(const char *path);

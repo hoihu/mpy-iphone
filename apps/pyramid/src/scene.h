@@ -18,6 +18,9 @@ void scene_begin(const Cam *c);            // the frame's constants, the walls
 void scene_static(void);                   // columns, statues, vases ...
 void scene_lights(void);                   // last: sunbeams, flames, dust
 int mesh_id(const char *name);
+int mesh_new(const char *name, const Vtx *v, int nv, const uint32_t *ix, int ni, int set);     // made here, not in the pack
+void mesh_set(int mesh, int set);
+int scene_project(v3 p, float *x, float *y);
 // a mesh lit by the air where it stands; tex -1: its own
 void draw_mesh(int mesh, const m4 *m, v3 lightat, const float tint[4], float gloss, float metal, float glow, int pipe);
 void sprite(v3 p, float w, float h, int field, const float rgb[3], float bright, float alpha, float solid, float rot);

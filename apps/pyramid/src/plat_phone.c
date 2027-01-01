@@ -6,7 +6,7 @@
 //   /run/pyramid.ctl   written by the arcade: play (every second), pause or quit,
 //                      and the volume. Without news for five seconds of play, or
 //                      half an hour of pause, the game ends.
-//   /run/pyramid.out   lines for the arcade: level N, score N, buzz MS PERCENT,
+//   /run/pyramid.out   lines for the arcade: level N, buzz MS PERCENT,
 //                      bye
 //   /run/soundtrack.fx the arcade's sound player (soundtrack.py): four bytes an
 //                      effect; PYRAMID_FX lists its effects by number

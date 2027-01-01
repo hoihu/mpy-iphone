@@ -1,16 +1,16 @@
-# LOST PYRAMID: a labyrinth in a pyramid, seen through your own eyes. You have
-# a good map, but it does not say where you are; every diamond found opens the
-# way to a larger pyramid.
+# LOST PYRAMID: a labyrinth in a pyramid, seen through your own eyes. Stone
+# jackals bar the way until they are given gold; a cat comes along and knows
+# where things are hidden.
 #
 # The game itself is a program of its own (src/, in C), because it draws
 # with the phone's GPU: it is part of the package (bin/, data/), and
 # shows its pictures on the screen and reads the fingers directly. This module
 # is its stand-in at the arcade: it starts it, tells it when to pause, plays
-# its vibrations, and keeps the score.
+# its music and its vibrations.
 #
 #   /run/pyramid.ctl   to the game: "play" (again every second), "pause" or
 #                      "quit", and the volume in percent
-#   /run/pyramid.out   from the game: "level N", "score N", "buzz MS PERCENT",
+#   /run/pyramid.out   from the game: "level N", "buzz MS PERCENT",
 #                      "bye" when it ends
 import math
 import os
@@ -20,7 +20,7 @@ import fbdev
 import soundtrack
 from gamekit import W, H, text_center, neon_text
 
-MUSIC = "tomb"
+MUSIC = "oasis"
 DIR = __file__.rsplit("/", 1)[0]
 CTL = "/run/pyramid.ctl"
 OUT = "/run/pyramid.out"
@@ -99,8 +99,6 @@ class Game:
             try:
                 if w[0] == "buzz":
                     self.kit.buzz.pulse(int(w[1]), int(w[2]) / 100)
-                elif w[0] == "score":
-                    self.score = max(self.score, int(w[1]))
                 elif w[0] == "level":
                     self.level = int(w[1])
                 elif w[0] == "bye":
@@ -109,7 +107,7 @@ class Game:
                 pass
 
     def music(self):
-        return "oasis" if self.level and self.level % 2 == 0 else MUSIC
+        return MUSIC
 
     def step(self, dt, touch):
         if self.missing:

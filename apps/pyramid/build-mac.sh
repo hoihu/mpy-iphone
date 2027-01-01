@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 B=build/pyramid
 if [ ! -f $B/spv.h ] || [ -n "$(find apps/pyramid/shaders -newer $B/spv.h -name '*.*')" ]; then
-    podman exec pyramid-dev apps/pyramid/shaders/build.sh
+    podman exec -w /w "$(apps/pyramid/build-phone.sh box | tail -1)" apps/pyramid/shaders/build.sh
 fi
 M=$(brew --prefix molten-vk)
 cc -O2 -g -std=gnu11 -Wall -Wno-gnu -Wno-missing-field-initializers -I$B -I$M/libexec/include -I$M/include $(sdl2-config --cflags 2>/dev/null || true) \

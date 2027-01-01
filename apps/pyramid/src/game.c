@@ -1,7 +1,8 @@
 #include "game.h"
 
 Game G;
-static Rng R;
+Rng g_rng;
+#define R g_rng
 static const v3 UP = {0, 1, 0};
 
 #define RAD 0.30f
@@ -19,19 +20,19 @@ static float near_(v3 p, float range) {
     if (!sees(G.l, G.p.x, G.p.z, p.x, p.z)) k *= .35f;
     return k * k;
 }
-static void fxat(const char *n, v3 p, float range, float loud, float pitch) {
+void fxat(const char *n, v3 p, float range, float loud, float pitch) {
     float k = near_(p, range) * loud;
     if (k > .02f) plat_fx(n, k, pitch);
 }
 
-static void puff(v3 p, v3 v, float size, float life, int kind, float r, float g, float b) {
+void puff(v3 p, v3 v, float size, float life, int kind, float r, float g, float b) {
     for (int i = 0; i < 260; i++) if (G.part[i].life <= 0) {
         G.part[i].p = p; G.part[i].v = v; G.part[i].size = size; G.part[i].life = G.part[i].max = life; G.part[i].kind = kind;
         G.part[i].rgb[0] = r; G.part[i].rgb[1] = g; G.part[i].rgb[2] = b;
         return;
     }
 }
-static void burst(v3 p, int n, float sp, float size, float life, int kind, float r, float g, float b) {
+void burst(v3 p, int n, float sp, float size, float life, int kind, float r, float g, float b) {
     for (int i = 0; i < n; i++) {
         v3 d = norm(V(rndr(&R, -1, 1), rndr(&R, -.3f, 1), rndr(&R, -1, 1)));
         puff(p, mul(d, sp * rndr(&R, .4f, 1)), size * rndr(&R, .6f, 1.3f), life * rndr(&R, .6f, 1.2f), kind, r, g, b);
@@ -75,7 +76,7 @@ static float floor_at(float x, float z) {
 }
 
 // Push a circle out of the walls and the things that stand about.
-static void collide(v3 *p, float r, float feet, int props) {
+void collide(v3 *p, float r, float feet, int props) {
     const Level *l = G.l;
     for (int pass = 0; pass < 2; pass++) {
         int cx = cellof(p->x), cz = cellof(p->z);
@@ -110,18 +111,18 @@ static void collide(v3 *p, float r, float feet, int props) {
             }
             if (d2 < q * q && d2 > 1e-6f) { float d = sqrtf(d2); p->x += dx * (q - d) / d; p->z += dz * (q - d) / d; }
         }
+        things_collide(p, r, feet);
     }
 }
 
 void hurt(int n, v3 from) {
     if (G.hurtt > 0 || G.state != ST_PLAY) return;
-    G.hearts -= n;
-    G.hurtt = 1.5f; G.hurt = 1; G.shake = maxf(G.shake, .7f);
+    G.hurtt = 1.5f; G.shake = maxf(G.shake, .6f);
     v3 d = sub(G.p, from); d.y = 0;
     G.v = add(G.v, mul(norm(d), 2.4f));
-    plat_fx("ouch", .9f, 0);
-    plat_buzz(160, 1);
-    if (G.hearts <= 0) { G.hearts = 0; G.state = ST_DEAD; G.st = 0; G.map = 0; plat_fx("dead", .9f, 0); }
+    spill(G.p, n * 4);
+    plat_fx("thunk", .8f, -5);
+    plat_buzz(120, .8f);
 }
 
 static float tall(void) { return lerpf(H_STAND, H_DUCK, G.ducked); }
@@ -147,6 +148,12 @@ static void look(float dx, float dy, float dt) {
     G.lookidle = 0;
 }
 
+static int on_cat(float x, float y) {                        // a finger on the cat herself
+    float cx, cy, d = len(sub(G.cat.p, G.p));
+    return G.cat.with && !G.map && sees(G.l, G.p.x, G.p.z, G.cat.p.x, G.cat.p.z) && scene_project(add(G.cat.p, V(0, .32f, 0)), &cx, &cy)
+        && hypotf(x - cx, y - cy) < clampf(330 / maxf(d, .1f), 60, 260);
+}
+
 static void hands(float dt, const Input *in) {
     int live[8] = {0};
     for (int i = 0; i < in->n; i++) {
@@ -162,6 +169,8 @@ static void hands(float dt, const Input *in) {
             int role = RO_NEW;
             if (f->x < 150 && f->y < 130) { role = RO_UI; G.map = !G.map; plat_fx("paper", .5f, G.map ? 0 : -3); }
             else if (f->x > SW - 120 && f->y < 120) { role = RO_UI; G.state = ST_PAUSE; G.st = 0; return; }
+            else if (G.cat.with && !G.map && hypotf(f->x - CATBX, f->y - CATBY) < 78) { role = RO_UI; cat_call(); }
+            else if (G.cat.with && !G.map && hypotf(f->x - PETBX, f->y - CATBY) < 70) { role = RO_UI; cat_pet(); }
             else if (G.map && ui_map_hit(f->x, f->y, &mu, &mv)) role = G.stick ? RO_MAP : RO_STICK;
             else if (f->x < SW * .44f && !G.stick) role = RO_STICK;
             if (role == RO_STICK) { G.stick = 1; G.walkt = 0; G.sx0 = f->x; G.sy0 = f->y; }
@@ -182,14 +191,14 @@ static void hands(float dt, const Input *in) {
             G.walkt += dt;
             G.stickx = 0; G.sticky = -lerpf(.58f, 1, smooth(.25f, .9f, G.walkt));
         } else if (G.touch[k].role == RO_NEW || G.touch[k].role == RO_LOOK) {
-            // a flick up or down, seen while it happens
+            // a flick up, seen while it happens
             int first = 0;
             while (first < *nh - 1 && G.time - G.touch[k].h[first].t > .12f) first++;
             float gx = f->x - G.touch[k].h[first].x, gy = f->y - G.touch[k].h[first].y;
-            if (G.gestt <= 0 && fabsf(gy) > 44 && fabsf(gy) > 1.6f * fabsf(gx)) {
+            if (G.gestt <= 0 && gy < -44 && -gy > 1.6f * fabsf(gx)) {
                 G.touch[k].role = RO_GEST;
                 G.gestt = .22f;
-                if (gy < 0) { jump(); G.touch[k].mvx = -1; } else { duck_on(9); G.touch[k].mvx = -2; }
+                jump(); G.touch[k].mvx = -1;
             } else if (G.touch[k].role == RO_NEW) {
                 if (fabsf(f->x - G.touch[k].x0) > 9 || G.touch[k].t > .14f) {
                     G.touch[k].role = RO_LOOK;
@@ -197,8 +206,7 @@ static void hands(float dt, const Input *in) {
                 }
             } else if (dx || dy) look(dx, dy, dt);
         } else if (G.touch[k].role == RO_GEST) {
-            // the finger that ducked or jumped may go on: up again to stand, sideways to look
-            if (G.touch[k].mvx == -2 && f->y < G.touch[k].h[0].y - 60) { G.duckt = 0; G.touch[k].role = RO_LOOK; }
+            // the finger that jumped may go on sideways, to look
             if (dx) look(dx, 0, dt);
         }
     }
@@ -215,14 +223,16 @@ static void hands(float dt, const Input *in) {
             }
             if (role == RO_STICK) { G.stick = 0; G.stickx = G.sticky = 0; }
         }
-        if (role == RO_NEW && G.touch[k].t < .2f && mv < 16) jump();     // a tap
-        if (role == RO_GEST && G.duck && G.duckt > 5) G.duckt = maxf(.62f - G.touch[k].t, .18f);
+        if ((role == RO_NEW || role == RO_LOOK) && G.touch[k].t < .3f && mv < 18) { if (on_cat(G.touch[k].x, G.touch[k].y)) cat_pet(); else things_act(); }     // a tap
         G.touch[k].role = RO_NONE;
     }
     if (in->kx || in->ky) { G.stickx = in->kx; G.sticky = in->ky; } else if (!G.stick) G.stickx = G.sticky = 0;
     if (in->mx || in->my) look(in->mx, in->my, dt);
     if (in->jump) jump();
     if (in->duck) duck_on(.12f);
+    if (in->act) { if (G.act) things_act(); else cat_pet(); }
+    if (in->pet) cat_pet();
+    if (in->cat) cat_call();
     if (in->map) { G.map = !G.map; plat_fx("paper", .5f, 0); }
     if (in->esc) { G.state = ST_PAUSE; G.st = 0; }
 }
@@ -231,6 +241,7 @@ static void hands(float dt, const Input *in) {
 
 static void you(float dt) {
     float fx = sinf(G.yaw), fz = -cosf(G.yaw), rx = cosf(G.yaw), rz = sinf(G.yaw);
+    if (G.cat.state == CAT_PET && G.cat.t < 1) G.stickx = G.sticky = 0;      // one stands still to pet a cat
     float amt = clampf(hypotf(G.stickx, G.sticky), 0, 1);
     float sp = RUN * (G.ducked > .5f ? .42f : 1);
     if (G.sticky > .2f) sp *= .7f;                           // backwards slower
@@ -339,11 +350,6 @@ v3 boulder_pos(const Trap *t) {
     return q;
 }
 
-float drop_y(float t) {
-    const float up = HC - .25f;
-    return t < 0 ? HC - .02f : t < .5f ? up - (up - 1.38f) * smooth(0, .5f, t) : t < 3.4f ? 1.38f + .05f * sinf(t * 5) : 1.38f + (up - 1.38f) * smooth(3.4f, 5.6f, t);
-}
-
 static void trap_step(int i, float dt) {
     Trap *t = &G.l->trap[i];
     v3 c = centre(t->x, t->z), run = t->axis ? V(0, 0, 1) : V(1, 0, 0), side = t->axis ? V(1, 0, 0) : V(0, 0, 1);
@@ -421,15 +427,6 @@ static void trap_step(int i, float dt) {
         if (t->state && fabsf(a) < .52f && u < front && u > back && G.p.y < .10f) hurt(1, mad(c, run, a > 0 ? -.5f : .5f));
         break;
     }
-    case T_DROP:
-        if (t->t < 0) {
-            float ahead = dot(V(sinf(G.yaw), 0, -cosf(G.yaw)), norm(sub(c, G.p)));
-            if (dist < 3.0f && ahead > .3f && G.p.y < .4f && sees(G.l, G.p.x, G.p.z, c.x, c.z)) { t->t = 0; fxat("hiss", V(c.x, 2, c.z), 9, .9f, 0); hint(T_DROP, "DUCK!", 1); }
-            break;
-        }
-        t->t += dt;
-        if (t->t > 9) t->t = -1;
-        break;
     case T_BOULDER:
         if (t->t < 0) {
             if (t->state == 0 && on) { t->t = 0; t->state = 1; plat_fx("rumble", 1, 0); plat_buzz(300, .7f); G.shake = .8f; game_say("RUN!", 0, 1.4f); }
@@ -480,104 +477,9 @@ static void arrows(float dt) {
     }
 }
 
-// ---------------------------------------------------------------- spiders
-
-enum { SP_ROAM, SP_CHASE, SP_REAR, SP_LEAP, SP_REST };
-
-static void squash(Spider *s) {
-    s->alive = 0; s->squash = 1; s->t = 0;
-    G.score += 50;
-    fxat("squish", s->p, 9, .9f, 0);
-    plat_buzz(60, .8f);
-    burst(add(s->p, V(0, .1f, 0)), 16, 1.6f, .10f, .7f, 2, .35f, .45f, .10f);
-    G.vy = 3.0f; G.ground = 0;
-    game_say("+50", 0, .7f);
-}
-
-static void spiders(float dt) {
-    const Level *l = G.l;
-    float loud = 0;
-    for (int i = 0; i < G.nsp; i++) {
-        Spider *s = &G.sp[i];
-        if (!s->alive) { s->t += dt; continue; }
-        v3 d = sub(G.p, s->p);
-        float h = d.y; d.y = 0;
-        float dist = len(d);
-        if (dist > 16) continue;
-        int see = dist < 5.5f && G.p.y > -.5f && sees(l, s->p.x, s->p.z, G.p.x, G.p.z);
-        float sp = 0, want = s->yaw;
-        s->t += dt;
-        switch (s->state) {
-        case SP_ROAM: {
-            v3 g = sub(s->goal, s->p);
-            if (len(g) < .12f || s->t > 5) {                 // on to the next cell, seldom back
-                int cx = cellof(s->p.x), cz = cellof(s->p.z), o[4], n = 0;
-                for (int q = 0; q < 4; q++) if (open_(l, cx + DX[q], cz + DZ[q]) && l->c[at(l, cx + DX[q], cz + DZ[q])].dark == 0 && l->c[at(l, cx + DX[q], cz + DZ[q])].kind == HALL && q != ((s->dir + 2) & 3)) o[n++] = q;
-                if (n) s->dir = o[rndi(&R, n)]; else s->dir = (s->dir + 2) & 3;
-                int nx = cx + DX[s->dir], nz = cz + DZ[s->dir];
-                if (open_(l, nx, nz) && l->c[at(l, nx, nz)].dark == 0) s->goal = add(centre(nx, nz), V(rndr(&R, -.6f, .6f), 0, rndr(&R, -.6f, .6f)));
-                s->t = 0;
-            }
-            want = atan2f(g.x, g.z); sp = .75f;
-            if (see) { s->state = SP_CHASE; s->t = 0; if (s->seen <= 0) fxat("hiss", s->p, 9, .8f, 2); s->seen = 4; hint(T_BOULDER, "JUMP OVER IT!", 2); }
-            break;
-        }
-        case SP_CHASE:
-            want = atan2f(d.x, d.z);
-            sp = minf(1.7f + .14f * l->number, 2.7f);
-            if (!see && s->t > 2.5f) { s->state = SP_ROAM; s->t = 9; s->goal = s->p; }
-            if (see) s->t = 0;
-            if (dist < 1.25f && see) { s->state = SP_REAR; s->t = 0; fxat("hiss", s->p, 7, .6f, 5); }
-            break;
-        case SP_REAR:                                        // the warning: it lifts its front legs
-            want = atan2f(d.x, d.z);
-            if (s->t > lerpf(.55f, .34f, clampf(l->number / 8.f, 0, 1))) { s->state = SP_LEAP; s->t = 0; s->v = mul(norm(d), 4.3f); }
-            break;
-        case SP_LEAP:
-            s->p = add(s->p, mul(s->v, dt));
-            s->p.y = maxf(0, .55f * sinf(clampf(s->t / .42f, 0, 1) * 3.14f));
-            if (s->t > .42f) { s->state = SP_REST; s->t = 0; s->p.y = 0; }
-            break;
-        case SP_REST:
-            if (s->t > 1.15f) { s->state = SP_CHASE; s->t = 0; }
-            break;
-        }
-        s->seen -= dt;
-        s->yaw = wrapa(s->yaw + clampf(wrapa(want - s->yaw), -dt * 6, dt * 6));
-        if (sp > 0) {
-            float al = cosf(wrapa(want - s->yaw));
-            sp *= clampf(al, 0, 1);
-            v3 q = add(s->p, mul(V(sinf(s->yaw), 0, cosf(s->yaw)), sp * dt));
-            int cx = cellof(q.x), cz = cellof(q.z);
-            if (!(open_(l, cx, cz) && l->c[at(l, cx, cz)].dark)) s->p = q; else if (s->state == SP_ROAM) { s->t = 9; }
-            loud = maxf(loud, near_(s->p, 7) * minf(sp / 2, 1));
-        }
-        for (int j = 0; j < i; j++) if (G.sp[j].alive) {     // not into each other
-            v3 e = sub(s->p, G.sp[j].p); e.y = 0;
-            float q = len(e);
-            if (q < .6f && q > .01f) s->p = mad(s->p, e, (.6f - q) / q * .5f);
-        }
-        collide(&s->p, .30f, s->p.y, 1);
-        s->moving += (clampf(sp * 1.4f, 0, 1) - s->moving) * (1 - expf(-dt * 10));
-        s->gait += dt * (sp * 3.4f + (s->state == SP_REAR ? 1.5f : 0));
-        s->pitch += ((s->state == SP_REAR ? 1.f : 0.f) - s->pitch) * (1 - expf(-dt * 14));
-        if (dist < .50f && G.state == ST_PLAY) {
-            if (G.vy < -.5f && h > .10f + s->p.y) squash(s);
-            else if (h < .38f + s->p.y && s->state != SP_REST) { fxat("bite", s->p, 9, .8f, 0); hurt(1, s->p); s->state = SP_REST; s->t = 0; s->p.y = 0; }
-        }
-    }
-    // the ones that hang
-    for (int i = 0; i < l->ntrap; i++) if (l->trap[i].kind == T_DROP && l->trap[i].t >= 0) {
-        float y = drop_y(l->trap[i].t);
-        v3 c = centre(l->trap[i].x, l->trap[i].z);
-        if (hypotf(G.p.x - c.x, G.p.z - c.z) < .46f && G.p.y + tall() > y - .12f && G.p.y < y) { fxat("bite", c, 9, .8f, 0); hurt(1, c); }
-    }
-    plat_loop(1, "skitter", loud * .8f, 0);
-}
-
 // ---------------------------------------------------------------- the pyramid's own time
 
-void game_new(int number, uint32_t seed, int hearts, int score) {
+void game_new(int number, uint32_t seed) {
     Level *l = G.l; World *w = G.w;
     int keep[T_KINDS];
     memcpy(keep, G.hints, sizeof keep);
@@ -585,23 +487,20 @@ void game_new(int number, uint32_t seed, int hearts, int score) {
     memcpy(G.hints, keep, sizeof keep);
     G.l = l; G.w = w;
     R.s = hash32(seed + number) | 1;
-    G.hearts = hearts; G.score = G.base_score = score;
     G.p = G.safe = centre(l->sx, l->sz);
     G.yaw = atan2f(DX[l->sdir], -DZ[l->sdir]);
     G.eye = 1.62f; G.ground = 1;
     G.state = ST_PLAY;
-    for (int i = 0; i < l->nspider; i++) {
-        v3 p = centre(l->spider[i].x, l->spider[i].z);
-        G.sp[G.nsp++] = (Spider){.p = p, .goal = p, .alive = 1, .scale = rndr(&R, .9f, 1.2f), .yaw = rndr(&R, -3, 3), .t = 9, .dir = rndi(&R, 4)};
-    }
     G.time = 1;
+    things_new();
+    cat_new();
     ui_volume(-1);
 }
 
 void game_step(float dt, const Input *in) {
     G.st += dt;
     G.time += dt;
-    G.gestt -= dt; G.msgt -= dt; G.hurtt -= dt; G.revealt -= dt;
+    G.gestt -= dt; G.msgt -= dt; G.hurtt -= dt;
     G.hurt = maxf(0, G.hurt - dt * 1.1f);
     G.flash = maxf(0, G.flash - dt * 1.9f);
     G.shake = maxf(0, G.shake - dt * 1.5f);
@@ -615,53 +514,16 @@ void game_step(float dt, const Input *in) {
             G.p = G.safe; G.p.y = 0; G.v = V(0, 0, 0); G.vy = 0; G.ground = 1; G.state = ST_PLAY; G.st = 0; G.hurtt = 1.5f;
             G.stick = 0; memset(G.touch, 0, sizeof G.touch);
         }
-    } else { G.v = mul(G.v, expf(-dt * 5)); if (G.state == ST_DEAD) G.eye += (.28f - G.eye) * (1 - expf(-dt * 4)); }
+    } else G.v = mul(G.v, expf(-dt * 5));
     for (int i = 0; i < G.l->ntrap; i++) {
         float d = hypotf((G.l->trap[i].x + .5f) * S - G.p.x, (G.l->trap[i].z + .5f) * S - G.p.z);
         if (d < 16 || (G.l->trap[i].kind == T_BOULDER && G.l->trap[i].t >= 0)) trap_step(i, dt);
     }
     arrows(dt);
-    spiders(dt);
-    // diamonds
-    if (G.state == ST_PLAY) for (int i = 0; i < G.l->ngem; i++) {
-        Gem *g = &G.l->gem[i];
-        if (g->got || hypotf(g->p.x - G.p.x, g->p.z - G.p.z) > .85f) continue;
-        g->got = 1; G.gems++;
-        G.score += 100 * G.l->number;
-        G.flash = .55f;
-        int left = G.l->ngem - G.gems;
-        if (G.hearts < 5) G.hearts++;
-        plat_fx("gem", .9f, 0);
-        plat_buzz(90, .7f);
-        const float *c = GEMCOL[g->kind];
-        for (int k = 0; k < 46; k++) {
-            v3 d = norm(V(rndr(&R, -1, 1), rndr(&R, -.2f, 1.2f), rndr(&R, -1, 1)));
-            puff(g->p, mul(d, rndr(&R, .5f, 2.4f)), rndr(&R, .04f, .13f), rndr(&R, .6f, 1.5f), 1, c[0], c[1], c[2]);
-        }
-        char b[48];
-        if (left) { snprintf(b, sizeof b, left == 1 ? "ONE DIAMOND LEFT" : "%d DIAMONDS LEFT", left); game_say(b, 0, 2.2f); }
-        else { G.state = ST_WON; G.st = 0; G.map = 0; plat_fx("won", 1, 0); }
-    }
-    // gold: the quicker one follows the other, the higher it rings
-    G.streakt -= dt;
-    if (G.streakt <= 0) G.streak = 0;
-    if (G.state == ST_PLAY) for (int i = 0; i < G.l->ncoin; i++) {
-        Coin *c = &G.l->coin[i];
-        float dx = c->p.x - G.p.x, dz = c->p.z - G.p.z;
-        if (c->got || dx * dx + dz * dz > .75f * .75f || G.p.y > 1.3f) continue;
-        static const float up[8] = {0, 2, 4, 7, 9, 12, 14, 16};
-        c->got = 1; G.coins++; G.score += 10;
-        plat_fx("coin", .55f, up[mini(G.streak, 7)]);
-        G.streak++; G.streakt = 4;
-        for (int k = 0; k < 9; k++) puff(c->p, mul(norm(V(rndr(&R, -1, 1), rndr(&R, 0, 1.4f), rndr(&R, -1, 1))), rndr(&R, .4f, 1.3f)), rndr(&R, .03f, .07f), rndr(&R, .3f, .7f), 1, 1, .74f, .32f);
-    }
-    for (int i = 0; i < G.l->neye; i++) {
-        Eye *e = &G.l->eye[i];
-        if (e->got || hypotf(e->p.x - G.p.x, e->p.z - G.p.z) > .7f) continue;
-        e->got = 1; G.revealt = 7; G.map = 1;
-        plat_fx("eye", .9f, 0);
-        game_say("THE EYE SHOWS YOU WHERE YOU ARE", 0, 3);
-    }
+    things_step(dt);
+    cat_step(dt);
+    // out into the day
+    if (G.state == ST_PLAY && hypotf(G.p.x - G.l->door.x, G.p.z - G.l->door.z) < 1.25f) { G.state = ST_WON; G.st = 0; G.map = 0; plat_fx("won", 1, 0); }
     for (int i = 0; i < 260; i++) if (G.part[i].life > 0) {
         G.part[i].life -= dt;
         G.part[i].p = add(G.part[i].p, mul(G.part[i].v, dt));
@@ -687,11 +549,14 @@ void game_draw(void) {
     float sh = G.shake * G.shake;
     c.yaw = G.yaw + sh * .035f * sinf(G.time * 47); c.pitch = G.pitch + sh * .03f * sinf(G.time * 53 + 1) + G.hurt * .03f;
     c.roll = c.bobside * .006f + G.hurt * .05f + (G.slide > 0 ? .035f : 0);
-    if (G.state == ST_DEAD) { c.roll = .55f * smooth(0, .8f, G.st); c.pitch += .1f * smooth(0, .8f, G.st); }
     // never through the wall
     scene_begin(&c);
+    v3 to = sub(add(G.cat.p, V(0, .3f, 0)), c.p);
+    float far = len(to);
+    r_keep = far < 2 || (far < 14 && dot(to, yawdir(G.yaw)) > far * .2f) ? 10000 : 0;
     scene_static();
     actors_draw();
+    r_keep = 0;
     scene_lights();
     ui_hud();
 }
